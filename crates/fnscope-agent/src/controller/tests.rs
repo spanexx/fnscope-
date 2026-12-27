@@ -1020,6 +1020,69 @@ fn session_tasks_are_carried_into_the_first_prompt() {
 }
 
 #[test]
+fn raw_instrument_tool_trace_is_retried_then_plain_answer_sticks() {
+    let raw = "instrument: todo_write\n{\"tasks\":[{\"title\":\"Ship it\",\"status\":\"completed\"}]}\nsystem: All tasks complete.";
+    let mut model = Scripted::new(vec![
+        ModelReply::Final(raw.to_owned()),
+        ModelReply::Final("Done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s18b",
+        18,
+        "build",
+        "Answer me",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.answer, "Done.");
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(model.transcripts.len(), 2);
+    assert!(model.transcripts[1]
+        .iter()
+        .any(|message| message.content.contains("Never print `instrument:`")));
+    assert!(!outcome
+        .transcript
+        .iter()
+        .any(|message| message.content.contains("instrument: todo_write")));
+}
+
+#[test]
+fn raw_instrument_tool_trace_retries_are_bounded_and_seal_an_error() {
+    let raw = "instrument: todo_write\n{\"tasks\":[]}";
+    let mut model = Scripted::new(vec![
+        ModelReply::Final(raw.to_owned()),
+        ModelReply::Final(raw.to_owned()),
+        ModelReply::Final(raw.to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s18c",
+        18,
+        "build",
+        "Answer me",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Error);
+    assert_eq!(model.transcripts.len(), 3);
+    assert!(outcome.answer.contains("raw tool-call text"));
+    assert!(!outcome.answer.contains("instrument:"));
+    assert!(!outcome
+        .transcript
+        .iter()
+        .any(|message| message.content.contains("instrument: todo_write")));
+}
+
+#[test]
 fn an_empty_provider_reply_is_retried_once() {
     struct EmptyOnce {
         calls: usize,

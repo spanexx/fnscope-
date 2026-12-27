@@ -5,13 +5,14 @@
 //! call reuses the exact registry, schemas and dispatcher the built-in agent uses.
 
 use crate::agent::code_mode::{code_run_spec, CodeContext, CodeTool, CODE_TOOL_NAME};
+use crate::agent::permission::ServerPermission;
 use crate::agent::run;
 use crate::agent::ui_bridge::{BridgeError, UiBridgeTransport, UiCommand, UiCommandResult};
 use async_trait::async_trait;
 use fnscope_agent::tool_names::resolve_tool_name;
 use fnscope_agent::{
-    AllowAll, CancelToken, NoopObserver, Tool, ToolCall, ToolContent, ToolDispatcher,
-    ToolObservation, ToolOrigin, ToolRegistry, ToolSpec,
+    CancelToken, NoopObserver, Tool, ToolCall, ToolContent, ToolDispatcher, ToolObservation,
+    ToolOrigin, ToolRegistry, ToolSpec,
 };
 use fnscope_store::Store;
 use serde_json::{json, Value};
@@ -58,6 +59,10 @@ pub struct McpContext {
     pub mode: String,
     /// Access level for calls that carry none (`full` for the stateless MCP route).
     pub access: String,
+    /// Per-session allowlist; empty allows every tool.
+    pub allowed_tools: Vec<String>,
+    /// Hard read-only flag applied to every call and nested script call.
+    pub read_only: bool,
     /// Coordinator that syncs Code Mode file mutations back into the graph.
     pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
 }
@@ -97,7 +102,11 @@ fn tool_entry(spec: &ToolSpec) -> Value {
 pub fn list_tools(ctx: &McpContext) -> Value {
     if ctx.tool_mode == "code" {
         let registry = ctx.registry();
-        return json!({ "tools": [tool_entry(&code_run_spec(&registry, &ctx.mode))] });
+        return json!({ "tools": [tool_entry(&code_run_spec(
+            &registry,
+            &ctx.mode,
+            &ctx.allowed_tools
+        ))] });
     }
     let registry = ctx.registry();
     let tools: Vec<Value> = registry
@@ -170,7 +179,22 @@ pub fn call_tool_with_mode_access(
         name: dispatch_name.clone(),
         args: arguments,
     };
-    let mut gate = AllowAll;
+    // The same policy a direct call uses, not a blanket allow: plan denies
+    // mutations, limited asks, full allows standard mutations. Both stateless
+    // routes (REST and MCP JSON-RPC) have no UI prompt channel, so an Ask must
+    // fail closed instead of waiting 600s for an answer nobody can send.
+    let gate_mode = crate::agent::mode::normalize_mode(bridge_override(mode, ctx.mode.as_str()));
+    let gate_access =
+        crate::agent::mode::normalize_access(bridge_override(access, ctx.access.as_str()));
+    let mut gate = ServerPermission::for_session_with_headless(
+        &ctx.tool_scope_id,
+        &gate_mode,
+        &gate_access,
+        Arc::clone(&ctx.store),
+        &ctx.session_id,
+        true,
+    )
+    .with_policy(&ctx.allowed_tools, ctx.read_only);
     let mut observer = NoopObserver;
     let mut dispatcher =
         ToolDispatcher::new(&registry, &mut gate, &mut observer).with_scope(&ctx.tool_scope_id);
@@ -185,6 +209,17 @@ pub fn call_tool_with_mode_access(
         }
     }
     observation_json(&observation)
+}
+
+/// Normalizes an optional request policy override at the bridge boundary.
+///
+/// An empty/whitespace override means "not supplied": use the context default.
+/// Non-empty values go through the one shared normalizer (§32 mode/access).
+fn bridge_override<'a>(value: Option<&'a str>, fallback: &'a str) -> &'a str {
+    value
+        .map(str::trim)
+        .filter(|candidate| !candidate.is_empty())
+        .unwrap_or(fallback)
 }
 
 /// Runs the one executable Code Mode tool, or rejects any other name.
@@ -216,19 +251,13 @@ fn call_code_tool(
         ));
     }
     // An empty override is "not supplied"; the context default is the policy the
-    // stateless MCP route has always used (build/full).
-    let mode = mode
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(ctx.mode.as_str());
-    // `ServerPermission` compares the mode exactly, so `PLAN` must not slip a
-    // mutating nested call past the read-only gate.
-    let mode = mode.to_ascii_lowercase();
-    let access = access
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(ctx.access.as_str())
-        .to_ascii_lowercase();
+    // stateless MCP route has always used (build/full). The shared normalizer
+    // canonicalizes both spellings, so `PLAN`/`LIMITED` reach the same gate,
+    // listing and manifest rules as their lowercase forms.
+    let raw_mode = bridge_override(mode, ctx.mode.as_str());
+    let mode = crate::agent::mode::normalize_mode(raw_mode);
+    let raw_access = bridge_override(access, ctx.access.as_str());
+    let access = crate::agent::mode::normalize_access(raw_access);
     let call = ToolCall {
         id: call_id,
         name: CODE_TOOL_NAME.to_owned(),
@@ -247,6 +276,9 @@ fn call_code_tool(
             access,
             rescan: ctx.rescan.clone(),
             project_scope_id: ctx.scope_id.clone(),
+            headless: true,
+            allowed_tools: ctx.allowed_tools.clone(),
+            read_only: ctx.read_only,
         },
     );
     let started = std::time::Instant::now();
@@ -454,8 +486,123 @@ mod tests {
             session_id: String::new(),
             mode: "build".to_owned(),
             access: "full".to_owned(),
+            allowed_tools: Vec::new(),
+            read_only: false,
             rescan: None,
         }
+    }
+
+    #[test]
+    fn plan_mode_over_the_mcp_route_denies_mutations_and_keeps_reads() {
+        let root = temp_dir("plan-gate");
+        let ctx = test_context(&root, "mcp");
+        let denied = call_tool_with_mode_access(
+            &ctx,
+            "blueprint.upsertSchema",
+            json!({ "schema": { "name": "Room" } }),
+            Some(" PLAN "),
+            Some(" FULL "),
+        );
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert_eq!(denied["error"]["kind"], "permission", "{denied}");
+        let listed = call_tool_with_mode_access(
+            &ctx,
+            "workspace.list_dir",
+            json!({ "path": "." }),
+            Some(" plan "),
+            Some("full"),
+        );
+        assert_eq!(listed["ok"], true, "{listed}");
+    }
+
+    #[test]
+    fn limited_access_without_a_live_ui_fails_closed_over_the_mcp_route() {
+        let root = temp_dir("limited-gate");
+        let ctx = test_context(&root, "mcp");
+        // No browser turn is attached to a stateless RPC call, so the route asks
+        // nobody and fails closed instead of hanging for the 600s timeout.
+        let rejected = call_tool_with_mode_access(
+            &ctx,
+            "blueprint.upsertSchema",
+            json!({ "schema": { "name": "Room" } }),
+            Some("build"),
+            Some(" LIMITED "),
+        );
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        assert_eq!(
+            rejected["error"]["kind"], "permission_unavailable",
+            "{rejected}"
+        );
+    }
+
+    #[test]
+    fn allowlist_and_read_only_apply_over_the_stateless_mcp_route() {
+        let root = temp_dir("policy-gate");
+        std::fs::write(root.join("hello.txt"), "hello").expect("fixture");
+        let mut ctx = test_context(&root, "mcp");
+        ctx.allowed_tools = vec!["workspace.list_dir".to_owned()];
+        let allowed = call_tool_with_mode_access(
+            &ctx,
+            "workspace.list_dir",
+            json!({ "path": "." }),
+            Some("build"),
+            Some("full"),
+        );
+        assert_eq!(allowed["ok"], true, "{allowed}");
+        for name in ["workspace.write_file", "workspace.read_file"] {
+            let args = if name == "workspace.read_file" {
+                json!({ "path": "hello.txt" })
+            } else {
+                json!({ "path": "hello.txt", "content": "x" })
+            };
+            let denied = call_tool_with_mode_access(&ctx, name, args, Some("build"), Some("full"));
+            assert_eq!(denied["ok"], false, "{name}: {denied}");
+            assert_eq!(denied["error"]["kind"], "permission", "{name}: {denied}");
+            assert_eq!(denied["tool"], name, "{name}: {denied}");
+            assert!(denied["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains(&format!("permission denied: {name}")));
+        }
+        ctx.allowed_tools = Vec::new();
+        ctx.read_only = true;
+        let mutated = call_tool_with_mode_access(
+            &ctx,
+            "workspace.write_file",
+            json!({ "path": "src/new.ts", "content": "x" }),
+            Some("build"),
+            Some("full"),
+        );
+        assert_eq!(mutated["ok"], false, "{mutated}");
+        assert_eq!(mutated["error"]["kind"], "permission", "{mutated}");
+        assert!(!root.join("src/new.ts").exists());
+        let read = call_tool_with_mode_access(
+            &ctx,
+            "workspace.list_dir",
+            json!({ "path": "." }),
+            Some("build"),
+            Some("full"),
+        );
+        assert_eq!(read["ok"], true, "{read}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn code_mode_description_hides_tools_outside_the_allowlist() {
+        let root = temp_dir("code-policy");
+        let mut ctx = test_context(&root, "code");
+        ctx.allowed_tools = vec!["workspace.read_file".to_owned()];
+        let listed = list_tools(&ctx);
+        let description = listed["tools"][0]["description"].as_str().unwrap_or("");
+        assert!(
+            description.contains("fnscope.workspace.read_file("),
+            "{description}"
+        );
+        assert!(
+            !description.contains("fnscope.workspace.write_file("),
+            "{description}"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -569,6 +716,8 @@ mod tests {
             session_id: session.id.clone(),
             mode: "build".to_owned(),
             access: "full".to_owned(),
+            allowed_tools: Vec::new(),
+            read_only: false,
             rescan: None,
         };
         let init = handle_traced_json_rpc(
@@ -675,6 +824,8 @@ mod tests {
             session_id: String::new(),
             mode: "build".to_owned(),
             access: "full".to_owned(),
+            allowed_tools: Vec::new(),
+            read_only: false,
             rescan: None,
         };
         let result = call_tool(&ctx, "ui.switchView", json!({ "view": "map" }));
@@ -698,7 +849,7 @@ mod tests {
         let tools = listed["tools"].as_array().expect("tools");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], CODE_TOOL_NAME);
-        let spec = code_run_spec(&ctx.registry(), &ctx.mode);
+        let spec = code_run_spec(&ctx.registry(), &ctx.mode, &ctx.allowed_tools);
         assert_eq!(tools[0]["description"], spec.description);
         assert_eq!(tools[0]["inputSchema"], spec.parameters);
         let rpc = handle_json_rpc(
@@ -777,7 +928,7 @@ mod tests {
                            return { kind: error.kind, message: error.message };\n\
                          }"
             }),
-            Some("plan"),
+            Some(" PLAN "),
             None,
         );
         assert_eq!(result["ok"], true, "{}", result["summary"]);

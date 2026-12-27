@@ -1,0 +1,41 @@
+/**
+ * Pure sticker placement: docked/closed stickers stay on the panel's outer edge
+ * (or viewport right edge), while floating and pop-out panels pin them inside
+ * the panel's left edge with popovers opening to the right.
+ */
+export interface StickerPlacementInput {
+  inline: boolean;
+  panelOpen: boolean;
+  panelWidth: number;
+}
+
+export interface StickerPlacementLayout {
+  placement: 'inline' | 'edge';
+  rootClass: string;
+  panelClass: string;
+  buttonClass: string;
+  style: { right: number } | undefined;
+}
+
+export function stickerPlacementLayout({
+  inline,
+  panelOpen,
+  panelWidth,
+}: StickerPlacementInput): StickerPlacementLayout {
+  if (inline) {
+    return {
+      placement: 'inline',
+      rootClass: 'absolute left-0 z-30 flex flex-row-reverse items-start',
+      panelClass: 'ml-1',
+      buttonClass: 'rounded-r-md border-l-0',
+      style: undefined,
+    };
+  }
+  return {
+    placement: 'edge',
+    rootClass: `fixed z-30 flex items-start ${panelOpen ? '' : 'right-0'}`,
+    panelClass: 'mr-1',
+    buttonClass: 'rounded-l-md border-r-0',
+    style: panelOpen ? { right: panelWidth } : undefined,
+  };
+}

@@ -17,7 +17,10 @@ Markdown or JSON with message ids and tool calls.
 - Both formats start with the same metadata: session id, scope id/label/root, export time, mode,
   access and the focused function when one is active.
 - Every message carries its archive ref (`mN`) or a stable `local-N` fallback, role, content,
-  status, context, reply reference and the tool calls resolved from its events.
+  status, origin, context, reply reference and the tool calls resolved from its events.
+- Export refreshes the raw archive through the existing session GET before building, so
+  focus-hidden rows, empty placeholders and watcher origins are preserved; an optimistic local
+  prompt is paired with its archived row instead of exporting twice.
 - Tool calls carry the agent scope id, `callId`, tool name, arguments preview, risk, reason,
   permission decision, observation (`ok`, summary, simulated, duration, output, child scope) and
   failure when one exists.
@@ -94,7 +97,8 @@ with the server's id.
 ### UI
 
 - `AssistantPanel` adds a `Download` icon and a small `role="menu"` popover.
-- The download uses a `Blob` and a temporary `<a download>`; no server route.
+- The download uses a `Blob` and a temporary `<a download>`; no new server route.
+- The panel refreshes the archive with the existing `GET /api/scopes/{id}/assistant/session`.
 - The menu closes on outside click, Escape or choosing a format.
 - The icon is disabled with no turns; the menu items are ordinary buttons with visible focus
   rings.

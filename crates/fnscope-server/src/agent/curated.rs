@@ -163,6 +163,7 @@ fn external_defaults() -> EngineCapabilities {
         images: false,
         resume: true,
         subagents: false,
+        read_only: false,
     }
 }
 

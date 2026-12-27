@@ -30,7 +30,10 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 27;
+pub const STORE_SCHEMA_VERSION: i64 = 29;
+
+/// Owner key of the human's primary assistant session in a project.
+pub const MAIN_SESSION_OWNER: &str = "main";
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -161,13 +164,15 @@ pub struct GraphChangeSummary {
     pub changed_paths: Vec<String>,
 }
 
-/// One continuous assistant conversation per canonical project root.
+/// One continuous assistant conversation per canonical project and owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssistantSession {
     /// Stable `as_<hex>` identity.
     pub id: String,
-    /// Canonical project root; unique so a scope has one thread.
+    /// Canonical project root; unique together with `owner_key`.
     pub scope_id: String,
+    /// `main` for the human thread, or `watcher:<id>` for a watcher session.
+    pub owner_key: String,
     /// Deterministic index JSON; cleared by Clear Working Focus.
     pub culture_notes: String,
     /// `deterministic` or `llm`.
@@ -213,6 +218,8 @@ pub struct AssistantMessage {
     pub usage_json: Option<String>,
     /// Wall time the engine spent on this turn in milliseconds.
     pub duration_ms: Option<i64>,
+    /// Who authored the turn when not the human, e.g. `watcher:<profile_id>`.
+    pub origin: Option<String>,
 }
 
 /// One session in a project's session tree: the main assistant, a sub-agent or a watcher.
@@ -780,13 +787,15 @@ impl Store {
             );
             CREATE TABLE IF NOT EXISTS assistant_sessions (
                 id TEXT PRIMARY KEY,
-                scope_id TEXT NOT NULL UNIQUE,
+                scope_id TEXT NOT NULL,
+                owner_key TEXT NOT NULL DEFAULT 'main',
                 culture_notes TEXT NOT NULL DEFAULT '',
                 compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
                 token_ceiling INTEGER NOT NULL DEFAULT 200000,
                 focus_seq INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                UNIQUE(scope_id, owner_key)
             );
             CREATE TABLE IF NOT EXISTS assistant_messages (
                 id TEXT PRIMARY KEY,
@@ -803,6 +812,7 @@ impl Store {
                 model TEXT,
                 usage_json TEXT,
                 duration_ms INTEGER,
+                origin TEXT,
                 UNIQUE(session_id, seq)
             );
             CREATE INDEX IF NOT EXISTS assistant_messages_session_seq
@@ -1254,6 +1264,11 @@ impl Store {
                 "duration_ms",
                 "ALTER TABLE assistant_messages ADD COLUMN duration_ms INTEGER",
             ),
+            (
+                "assistant_messages",
+                "origin",
+                "ALTER TABLE assistant_messages ADD COLUMN origin TEXT",
+            ),
         ] {
             let exists = connection
                 .prepare(&format!("PRAGMA table_info({table})"))?
@@ -1341,6 +1356,45 @@ impl Store {
                 CREATE INDEX agent_scopes_session ON agent_scopes(session_id, assistant_seq);
                 CREATE INDEX agent_events_scope_seq ON agent_events(session_id, scope_id, seq);
                 CREATE INDEX agent_traces_scope_seq ON agent_traces(session_id, scope_id, seq);
+                "#,
+            )?;
+            transaction.commit()?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
+        }
+        let assistant_sessions_have_owner = connection
+            .prepare("PRAGMA table_info(assistant_sessions)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|name| name == "owner_key");
+        if !assistant_sessions_have_owner {
+            // Schema 28: one session per `(scope_id, owner_key)` so a persistent
+            // watcher session can coexist with the human thread. Existing rows
+            // belong to the human and migrate as `main`.
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(
+                r#"
+                CREATE TABLE assistant_sessions_v28 (
+                    id TEXT PRIMARY KEY,
+                    scope_id TEXT NOT NULL,
+                    owner_key TEXT NOT NULL DEFAULT 'main',
+                    culture_notes TEXT NOT NULL DEFAULT '',
+                    compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
+                    token_ceiling INTEGER NOT NULL DEFAULT 200000,
+                    focus_seq INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(scope_id, owner_key)
+                );
+                INSERT INTO assistant_sessions_v28
+                    (id, scope_id, owner_key, culture_notes, compaction_mode,
+                     token_ceiling, focus_seq, created_at, updated_at)
+                SELECT id, scope_id, 'main', culture_notes, compaction_mode,
+                       token_ceiling, focus_seq, created_at, updated_at
+                FROM assistant_sessions;
+                DROP TABLE assistant_sessions;
+                ALTER TABLE assistant_sessions_v28 RENAME TO assistant_sessions;
                 "#,
             )?;
             transaction.commit()?;
@@ -3144,15 +3198,45 @@ impl Store {
         Ok(projects)
     }
 
-    /// Returns the scope's one assistant session, creating it with contract defaults.
+    /// Returns the scope's human assistant session, creating it with contract defaults.
     pub fn get_or_create_assistant_session(&self, scope_id: &str) -> Result<AssistantSession> {
         self.get_or_create_assistant_session_with_defaults(scope_id, 200_000, "deterministic")
     }
 
-    /// Creates a session with the supplied defaults, but never rewrites an existing row.
+    /// Creates a session for the human thread with supplied defaults, never rewriting existing rows.
     pub fn get_or_create_assistant_session_with_defaults(
         &self,
         scope_id: &str,
+        token_ceiling: i64,
+        compaction_mode: &str,
+    ) -> Result<AssistantSession> {
+        self.get_or_create_assistant_session_for_owner_with_defaults(
+            scope_id,
+            MAIN_SESSION_OWNER,
+            token_ceiling,
+            compaction_mode,
+        )
+    }
+
+    /// Returns the session for one `(scope, owner)`, creating it with contract defaults.
+    pub fn get_or_create_assistant_session_for_owner(
+        &self,
+        scope_id: &str,
+        owner_key: &str,
+    ) -> Result<AssistantSession> {
+        self.get_or_create_assistant_session_for_owner_with_defaults(
+            scope_id,
+            owner_key,
+            200_000,
+            "deterministic",
+        )
+    }
+
+    /// Creates a session for one `(scope, owner)`, never rewriting an existing row.
+    pub fn get_or_create_assistant_session_for_owner_with_defaults(
+        &self,
+        scope_id: &str,
+        owner_key: &str,
         token_ceiling: i64,
         compaction_mode: &str,
     ) -> Result<AssistantSession> {
@@ -3162,27 +3246,29 @@ impl Store {
         if !matches!(compaction_mode, "deterministic" | "llm") {
             bail!("compaction mode must be deterministic or llm");
         }
+        let owner_key = normalize_session_owner(owner_key)?;
         let mut connection = self.lock();
-        if let Some(session) = read_assistant_session(&connection, scope_id)? {
+        if let Some(session) = read_assistant_session(&connection, scope_id, &owner_key)? {
             return Ok(session);
         }
         let transaction = connection.transaction()?;
         let now = Utc::now().to_rfc3339();
         transaction.execute(
             "INSERT INTO assistant_sessions
-                 (id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
-                  created_at, updated_at)
-             VALUES (?1, ?2, '', ?3, ?4, 0, ?5, ?5)
-             ON CONFLICT(scope_id) DO NOTHING",
+                 (id, scope_id, owner_key, culture_notes, compaction_mode, token_ceiling,
+                  focus_seq, created_at, updated_at)
+             VALUES (?1, ?2, ?3, '', ?4, ?5, 0, ?6, ?6)
+             ON CONFLICT(scope_id, owner_key) DO NOTHING",
             params![
                 new_assistant_id("as"),
                 scope_id,
+                owner_key,
                 compaction_mode,
                 token_ceiling,
                 now
             ],
         )?;
-        let session = read_assistant_session(&transaction, scope_id)?
+        let session = read_assistant_session(&transaction, scope_id, &owner_key)?
             .context("assistant session disappeared during create")?;
         transaction.commit()?;
         Ok(session)
@@ -3246,7 +3332,33 @@ impl Store {
             model: None,
             usage_json: None,
             duration_ms: None,
+            origin: None,
         })
+    }
+
+    /// Stamps one archived message with the author when it was not the human.
+    pub fn set_assistant_origin(
+        &self,
+        session_id: &str,
+        seq: i64,
+        origin: Option<&str>,
+    ) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE assistant_messages
+             SET origin = ?3
+             WHERE session_id = ?1 AND seq = ?2",
+            params![session_id, seq, origin],
+        )?;
+        if changed == 0 {
+            bail!(
+                "unknown assistant message: {} in {session_id}",
+                message_ref(seq)
+            );
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Records which `#mN` a user turn replies to, with a frozen excerpt.
@@ -3358,7 +3470,7 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
                     reply_to_seq, reply_snippet, model, usage_json, duration_ms,
-                    created_at
+                    created_at, origin
              FROM assistant_messages
              WHERE session_id = ?1
              ORDER BY seq ASC
@@ -3425,7 +3537,7 @@ impl Store {
             let mut statement = connection.prepare(
                 "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
                         reply_to_seq, reply_snippet, model, usage_json, duration_ms,
-                        created_at
+                        created_at, origin
                  FROM assistant_messages
                  WHERE session_id = ?1 AND LOWER(content) LIKE ?2 ESCAPE '\\'
                  ORDER BY seq ASC
@@ -3471,8 +3583,8 @@ impl Store {
         }
         let session = transaction
             .query_row(
-                "SELECT id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
-                        created_at, updated_at
+                "SELECT id, scope_id, owner_key, culture_notes, compaction_mode, token_ceiling,
+                        focus_seq, created_at, updated_at
                  FROM assistant_sessions WHERE id = ?1",
                 [session_id],
                 map_assistant_session,
@@ -3533,10 +3645,35 @@ impl Store {
         Ok(())
     }
 
-    /// Reads one session by its canonical scope key without creating it.
+    /// Reads the human session by its canonical scope key without creating it.
     pub fn get_assistant_session(&self, scope_id: &str) -> Result<Option<AssistantSession>> {
+        self.get_assistant_session_for_owner(scope_id, MAIN_SESSION_OWNER)
+    }
+
+    /// Reads one `(scope, owner)` session without creating it.
+    pub fn get_assistant_session_for_owner(
+        &self,
+        scope_id: &str,
+        owner_key: &str,
+    ) -> Result<Option<AssistantSession>> {
+        let owner_key = normalize_session_owner(owner_key)?;
         let connection = self.lock();
-        read_assistant_session(&connection, scope_id)
+        read_assistant_session(&connection, scope_id, &owner_key)
+    }
+
+    /// Deletes one `(scope, owner)` session and cascades its messages and bindings.
+    pub fn delete_assistant_session_for_owner(
+        &self,
+        scope_id: &str,
+        owner_key: &str,
+    ) -> Result<bool> {
+        let owner_key = normalize_session_owner(owner_key)?;
+        let connection = self.lock();
+        let deleted = connection.execute(
+            "DELETE FROM assistant_sessions WHERE scope_id = ?1 AND owner_key = ?2",
+            params![scope_id, owner_key],
+        )?;
+        Ok(deleted > 0)
     }
 
     /// Returns the external session bound to one conversation for one engine.
@@ -3650,7 +3787,7 @@ impl Store {
             .query_row(
                 "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
                         reply_to_seq, reply_snippet, model, usage_json, duration_ms,
-                        created_at
+                        created_at, origin
                  FROM assistant_messages WHERE session_id = ?1 AND seq = ?2",
                 params![session_id, seq],
                 map_assistant_message,
@@ -3870,6 +4007,20 @@ impl Store {
         Ok(stored)
     }
 
+    /// Deletes one project's agent session row for an owner key, when it exists.
+    pub fn delete_agent_session_by_owner(
+        &self,
+        project_scope_id: &str,
+        owner_key: &str,
+    ) -> Result<bool> {
+        let connection = self.lock();
+        let deleted = connection.execute(
+            "DELETE FROM agent_sessions WHERE project_scope_id = ?1 AND owner_key = ?2",
+            params![project_scope_id, owner_key],
+        )?;
+        Ok(deleted > 0)
+    }
+
     /// Lists a project's sessions with the main session first, then created_at ascending.
     pub fn list_agent_sessions(&self, project_scope_id: &str) -> Result<Vec<AgentSession>> {
         let connection = self.lock();
@@ -4043,8 +4194,16 @@ impl Store {
              SET name = COALESCE(?2, name),
                  enabled = COALESCE(?3, enabled),
                  engine_id = COALESCE(?4, engine_id),
-                 model = COALESCE(?5, model),
-                 thinking = COALESCE(?6, thinking),
+                 model = CASE
+                     WHEN ?5 IS NULL THEN model
+                     WHEN TRIM(?5) = '' THEN NULL
+                     ELSE TRIM(?5)
+                 END,
+                 thinking = CASE
+                     WHEN ?6 IS NULL THEN thinking
+                     WHEN TRIM(?6) = '' THEN NULL
+                     ELSE TRIM(?6)
+                 END,
                  instructions = COALESCE(?7, instructions),
                  allowed_tools_json = COALESCE(?8, allowed_tools_json),
                  mode = COALESCE(?9, mode),
@@ -4123,6 +4282,58 @@ impl Store {
                  last_finding = NULL,
                  updated_at = excluded.updated_at",
             params![project_scope_id, watcher_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Records one executed watcher turn in a project without changing enablement.
+    ///
+    /// Creates the state row enabled when it is absent; an existing row keeps its
+    /// enabled flag and only refreshes the mapped session, counter and last finding.
+    pub fn record_watcher_scope_run(
+        &self,
+        project_scope_id: &str,
+        watcher_id: &str,
+        last_session_id: Option<&str>,
+        consecutive_turns: i64,
+        last_finding: Option<&str>,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        connection.execute(
+            "INSERT INTO watcher_scope_state
+                 (project_scope_id, watcher_id, enabled, last_session_id,
+                  consecutive_turns, last_finding, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)
+             ON CONFLICT(project_scope_id, watcher_id) DO UPDATE SET
+                 last_session_id = excluded.last_session_id,
+                 consecutive_turns = excluded.consecutive_turns,
+                 last_finding = excluded.last_finding,
+                 updated_at = excluded.updated_at",
+            params![
+                project_scope_id,
+                watcher_id,
+                last_session_id,
+                consecutive_turns,
+                last_finding,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Resets every watcher's consecutive-turn counter for one project.
+    ///
+    /// A human turn starts a fresh run streak, so `max_consecutive_turns` only
+    /// caps automatic continuations that happened without human activity.
+    pub fn reset_watcher_turns_for_project(&self, project_scope_id: &str) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        connection.execute(
+            "UPDATE watcher_scope_state
+             SET consecutive_turns = 0, updated_at = ?2
+             WHERE project_scope_id = ?1 AND consecutive_turns != 0",
+            params![project_scope_id, now],
         )?;
         Ok(())
     }
@@ -6023,8 +6234,23 @@ impl Store {
         Ok(deleted > 0)
     }
 
-    /// Creates a user-owned annotation; agents never call this path.
+    /// Creates a user-owned annotation; agents use `create_annotation_note`.
     pub fn create_annotation(&self, root: &Path, input: &Annotation) -> Result<Annotation> {
+        self.create_annotation_with_author(root, input, "user")
+    }
+
+    /// Creates an open assistant-authored annotation note for follow-up work.
+    pub fn create_annotation_note(&self, root: &Path, input: &Annotation) -> Result<Annotation> {
+        self.create_annotation_with_author(root, input, "agent")
+    }
+
+    /// Shared creator; `author` is fixed by the calling route or tool, never input.
+    fn create_annotation_with_author(
+        &self,
+        root: &Path,
+        input: &Annotation,
+        author: &str,
+    ) -> Result<Annotation> {
         let target_kind = input.target_kind.trim().to_ascii_lowercase();
         if !matches!(
             target_kind.as_str(),
@@ -6049,7 +6275,7 @@ impl Store {
             "INSERT INTO annotations
              (project_id, id, target_kind, target_id, target_name, title, body, status, author,
               change_id, resolved_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', 'user', NULL, NULL, ?8, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, NULL, NULL, ?9, ?9)",
             params![
                 project_id,
                 id,
@@ -6062,6 +6288,7 @@ impl Store {
                     .filter(|text| !text.is_empty()),
                 title,
                 body,
+                author,
                 now,
             ],
         )?;
@@ -6078,7 +6305,7 @@ impl Store {
             title: title.to_owned(),
             body: body.to_owned(),
             status: "open".to_owned(),
-            author: "user".to_owned(),
+            author: author.to_owned(),
             change_id: None,
             resolved_by: None,
             created_at: now.clone(),
@@ -6086,8 +6313,8 @@ impl Store {
         })
     }
 
-    /// Lists annotations, optionally filtered by `open`, `stale`, `resolved`,
-    /// `dismissed`, `active` (`open` + `stale`) or `all`.
+    /// Lists annotations, optionally filtered by `open`, `stale`, `in_progress`,
+    /// `resolved`, `dismissed`, `active` (`open` + `stale` + `in_progress`) or `all`.
     pub fn list_annotations(&self, root: &Path, filter: Option<&str>) -> Result<Vec<Annotation>> {
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
@@ -6263,6 +6490,47 @@ impl Store {
         if changed == 0 {
             return Ok(None);
         }
+        drop(connection);
+        self.get_annotation(root, id)
+    }
+
+    /// Agent-scoped status change: only the agent's own notes may move between
+    /// `open` and `in_progress`, starting from one of those two states. Humans
+    /// keep `resolved`/`dismissed` (and any other status they set) even for
+    /// agent-authored notes.
+    pub fn set_annotation_status_by_agent(
+        &self,
+        root: &Path,
+        id: &str,
+        status: &str,
+    ) -> Result<Option<Annotation>> {
+        let status = status.trim().to_ascii_lowercase();
+        if !matches!(status.as_str(), "open" | "in_progress") {
+            bail!("agents may only set annotation status to open or in_progress");
+        }
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let existing = connection
+            .query_row(
+                "SELECT author, status FROM annotations WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((author, current)) = existing else {
+            return Ok(None);
+        };
+        if author != "agent" {
+            bail!("agents may only change status of annotations they authored");
+        }
+        if !matches!(current.as_str(), "open" | "in_progress") {
+            bail!("agents may only move their own open or in_progress notes");
+        }
+        connection.execute(
+            "UPDATE annotations SET status = ?1, resolved_by = NULL, updated_at = ?2
+             WHERE project_id = ?3 AND id = ?4",
+            params![status, Utc::now().to_rfc3339(), project_id, id],
+        )?;
         drop(connection);
         self.get_annotation(root, id)
     }
@@ -8290,17 +8558,30 @@ fn parse_step_kind(value: &str) -> Result<StepKind> {
     }
 }
 
-/// Reads one session by scope, or `None` when the scope has never asked.
+/// Trims one session owner key, rejecting an empty key.
+fn normalize_session_owner(owner_key: &str) -> Result<String> {
+    let owner = owner_key.trim();
+    if owner.is_empty() {
+        bail!("assistant session owner must not be empty");
+    }
+    Ok(owner.to_owned())
+}
+
+/// Reads one session by scope and owner, or `None` when it has never been created.
 fn read_assistant_session(
     connection: &Connection,
     scope_id: &str,
+    owner_key: &str,
 ) -> Result<Option<AssistantSession>> {
+    // Existing callers pass canonical main or normalized owners; normalize here too
+    // so a direct read with surrounding whitespace still resolves the same row.
+    let owner_key = normalize_session_owner(owner_key)?;
     Ok(connection
         .query_row(
-            "SELECT id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
-                    created_at, updated_at
-             FROM assistant_sessions WHERE scope_id = ?1",
-            [scope_id],
+            "SELECT id, scope_id, owner_key, culture_notes, compaction_mode, token_ceiling,
+                    focus_seq, created_at, updated_at
+             FROM assistant_sessions WHERE scope_id = ?1 AND owner_key = ?2",
+            params![scope_id, owner_key],
             map_assistant_session,
         )
         .optional()?)
@@ -8311,12 +8592,13 @@ fn map_assistant_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantS
     Ok(AssistantSession {
         id: row.get(0)?,
         scope_id: row.get(1)?,
-        culture_notes: row.get(2)?,
-        compaction_mode: row.get(3)?,
-        token_ceiling: row.get(4)?,
-        focus_seq: row.get(5)?,
-        created_at: row.get(6)?,
-        updated_at: row.get(7)?,
+        owner_key: row.get(2)?,
+        culture_notes: row.get(3)?,
+        compaction_mode: row.get(4)?,
+        token_ceiling: row.get(5)?,
+        focus_seq: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 
@@ -8337,6 +8619,7 @@ fn map_assistant_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantM
         usage_json: row.get(11)?,
         duration_ms: row.get(12)?,
         created_at: row.get(13)?,
+        origin: row.get(14)?,
     })
 }
 
@@ -8484,7 +8767,7 @@ fn select_assistant_range(
     let mut statement = connection.prepare(
         "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
                 reply_to_seq, reply_snippet, model, usage_json, duration_ms,
-                created_at
+                created_at, origin
          FROM assistant_messages
          WHERE session_id = ?1 AND seq BETWEEN ?2 AND ?3
          ORDER BY seq ASC",
@@ -12660,6 +12943,84 @@ mod tests {
     }
 
     #[test]
+    fn agent_annotation_notes_move_only_their_own_active_status() {
+        let (_dir, store, root) = project_with_store("agent-annotation-notes");
+        let user = store
+            .create_annotation(
+                &root,
+                &Annotation {
+                    target_kind: "schema".to_owned(),
+                    target_id: "schema_room".to_owned(),
+                    title: "User note".to_owned(),
+                    body: "Human-owned annotation.".to_owned(),
+                    ..Annotation::default()
+                },
+            )
+            .expect("user annotation");
+        let note = store
+            .create_annotation_note(
+                &root,
+                &Annotation {
+                    target_kind: "function".to_owned(),
+                    target_id: "fn_1".to_owned(),
+                    target_name: Some("createRoom".to_owned()),
+                    title: "Add validation".to_owned(),
+                    body: "Validate the room name before insert.".to_owned(),
+                    author: "user".to_owned(),
+                    ..Annotation::default()
+                },
+            )
+            .expect("agent note");
+        assert_eq!(note.status, "open");
+        assert_eq!(note.author, "agent", "creator path fixes authorship");
+        assert_eq!(note.target_kind, "function");
+
+        let working = store
+            .set_annotation_status_by_agent(&root, &note.id, "in_progress")
+            .expect("agent in progress")
+            .expect("note exists");
+        assert_eq!(working.status, "in_progress");
+        let reopened = store
+            .set_annotation_status_by_agent(&root, &note.id, " open ")
+            .expect("agent reopen")
+            .expect("note exists");
+        assert_eq!(reopened.status, "open");
+        assert_eq!(reopened.author, "agent");
+
+        assert!(store
+            .set_annotation_status_by_agent(&root, &note.id, "resolved")
+            .is_err());
+        assert!(store
+            .set_annotation_status_by_agent(&root, &note.id, "dismissed")
+            .is_err());
+        assert!(store
+            .set_annotation_status_by_agent(&root, &user.id, "in_progress")
+            .is_err());
+        assert!(store
+            .set_annotation_status_by_agent(&root, "annotation_missing", "open")
+            .expect("unknown returns none")
+            .is_none());
+
+        // A human-set stale status is outside the agent's open/in_progress lane.
+        store
+            .set_annotation_status(&root, &note.id, "stale", None)
+            .expect("human stale");
+        assert!(store
+            .set_annotation_status_by_agent(&root, &note.id, "in_progress")
+            .is_err());
+
+        // Human/apply closure wins even on an agent-authored note.
+        let resolved = store
+            .set_annotation_status(&root, &note.id, "resolved", Some("user"))
+            .expect("human resolve")
+            .expect("note exists");
+        assert_eq!(resolved.status, "resolved");
+        assert!(store
+            .set_annotation_status_by_agent(&root, &note.id, "in_progress")
+            .is_err());
+    }
+
+    #[test]
     fn change_blueprints_store_preview_patches_status_and_forget_cleanup() {
         let (_dir, store, root) = project_with_store("change-blueprints");
         let annotation = store
@@ -13463,7 +13824,7 @@ mod tests {
         let dir = TestDir::new("schema-27-watchers");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
         let connection = store.lock();
-        assert_eq!(STORE_SCHEMA_VERSION, 27);
+        assert!(STORE_SCHEMA_VERSION >= 27);
         for table in ["watcher_profiles", "watcher_scope_state", "open_findings"] {
             let count: i64 = connection
                 .query_row(
@@ -13546,6 +13907,32 @@ mod tests {
         assert_eq!(updated.session_policy, created.session_policy);
         assert_eq!(updated.created_at, created.created_at);
         assert_ne!(updated.updated_at, created.updated_at);
+
+        // Present-but-empty model/thinking clear the overrides; absent fields stay.
+        store
+            .update_watcher_profile(
+                &created.id,
+                None,
+                None,
+                None,
+                Some(""),
+                Some("   "),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("clear overrides");
+        let cleared = store
+            .get_watcher_profile(&created.id)
+            .expect("get cleared")
+            .expect("row");
+        assert_eq!(cleared.model, None);
+        assert_eq!(cleared.thinking, None);
+        assert_eq!(cleared.name, "Renamed");
+        assert_eq!(cleared.mode, "audit_only");
 
         assert!(store
             .update_watcher_profile(
@@ -13691,6 +14078,150 @@ mod tests {
     }
 
     #[test]
+    fn record_watcher_scope_run_tracks_session_counter_and_finding() {
+        let dir = TestDir::new("watcher-scope-record");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .record_watcher_scope_run(
+                "/projects/one",
+                "wat_a",
+                Some("fs_wat"),
+                2,
+                Some("nudge: fix"),
+            )
+            .expect("record new row");
+        let created = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get")
+            .expect("row");
+        assert!(
+            created.enabled,
+            "a recorded run implies the watcher is in use"
+        );
+        assert_eq!(created.last_session_id.as_deref(), Some("fs_wat"));
+        assert_eq!(created.consecutive_turns, 2);
+        assert_eq!(created.last_finding.as_deref(), Some("nudge: fix"));
+
+        store
+            .set_watcher_scope_enabled("/projects/one", "wat_a", false)
+            .expect("disable");
+        store
+            .record_watcher_scope_run(
+                "/projects/one",
+                "wat_a",
+                Some("fs_wat2"),
+                3,
+                Some("halt: broken"),
+            )
+            .expect("record existing row");
+        let updated = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get updated")
+            .expect("row");
+        assert!(
+            !updated.enabled,
+            "recording a run must not re-enable a disabled row"
+        );
+        assert_eq!(updated.last_session_id.as_deref(), Some("fs_wat2"));
+        assert_eq!(updated.consecutive_turns, 3);
+        assert_eq!(updated.last_finding.as_deref(), Some("halt: broken"));
+    }
+
+    #[test]
+    fn reset_watcher_turns_clears_only_one_project_and_keeps_sessions() {
+        let dir = TestDir::new("watcher-scope-turns");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .record_watcher_scope_run("/projects/one", "wat_a", Some("fs_a"), 4, Some("f"))
+            .expect("seed a");
+        store
+            .record_watcher_scope_run("/projects/one", "wat_b", Some("fs_b"), 2, Some("g"))
+            .expect("seed b");
+        store
+            .record_watcher_scope_run("/projects/two", "wat_a", Some("fs_c"), 5, Some("h"))
+            .expect("seed other project");
+
+        store
+            .reset_watcher_turns_for_project("/projects/one")
+            .expect("reset turns");
+        let a = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get a")
+            .expect("row a");
+        assert_eq!(a.consecutive_turns, 0);
+        assert_eq!(a.last_session_id.as_deref(), Some("fs_a"));
+        assert_eq!(a.last_finding.as_deref(), Some("f"));
+        assert!(a.enabled);
+        let other = store
+            .get_watcher_scope_state("/projects/two", "wat_a")
+            .expect("get other")
+            .expect("row other");
+        assert_eq!(
+            other.consecutive_turns, 5,
+            "another project keeps its counter"
+        );
+    }
+
+    #[test]
+    fn delete_agent_session_by_owner_is_scoped_to_project_and_owner() {
+        let dir = TestDir::new("watcher-delete-agent-session");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let row = |project: &str, owner: &str| AgentSession {
+            id: String::new(),
+            project_scope_id: project.to_owned(),
+            session_kind: "watcher".to_owned(),
+            parent_session_id: None,
+            parent_action_id: None,
+            owner_key: Some(owner.to_owned()),
+            engine_id: "builtin".to_owned(),
+            external_session_id: None,
+            event_scope_id: "s1".to_owned(),
+            label: "Watcher".to_owned(),
+            interaction_mode: "supervised".to_owned(),
+            model: None,
+            thinking: None,
+            status: "idle".to_owned(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let first = store
+            .register_agent_session(&row("/projects/one", "watcher:wat_a"))
+            .expect("first session");
+        let other_owner = store
+            .register_agent_session(&row("/projects/one", "watcher:wat_b"))
+            .expect("other owner");
+        let other_project = store
+            .register_agent_session(&row("/projects/two", "watcher:wat_a"))
+            .expect("other project");
+
+        assert_eq!(
+            store
+                .delete_agent_session_by_owner("/projects/one", "watcher:wat_a")
+                .expect("delete"),
+            true
+        );
+        assert!(store
+            .get_agent_session("/projects/one", &first.id)
+            .expect("read deleted")
+            .is_none());
+        assert!(store
+            .get_agent_session("/projects/one", &other_owner.id)
+            .expect("read other owner")
+            .is_some());
+        assert!(store
+            .get_agent_session("/projects/two", &other_project.id)
+            .expect("read other project")
+            .is_some());
+        assert_eq!(
+            store
+                .delete_agent_session_by_owner("/projects/one", "watcher:wat_a")
+                .expect("delete again"),
+            false,
+            "a missing row is not an error"
+        );
+    }
+
+    #[test]
     fn open_findings_upsert_by_key_and_resolve() {
         let dir = TestDir::new("open-findings");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
@@ -13831,6 +14362,323 @@ mod tests {
             store.get_watcher_profile(&profile.id).expect("profile"),
             Some(profile),
             "watcher profiles are global and survive forget"
+        );
+    }
+
+    #[test]
+    fn assistant_origin_is_optional_and_stamped_per_message() {
+        let dir = TestDir::new("assistant-origin");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/origin")
+            .expect("session");
+        let user = store
+            .append_assistant_message(&session.id, "user", "Keep going", "complete", None, None)
+            .expect("user");
+        let assistant = store
+            .append_assistant_message(
+                &session.id,
+                "assistant",
+                "Auto continued",
+                "complete",
+                None,
+                Some(&user.id),
+            )
+            .expect("assistant");
+        assert_eq!(user.origin, None, "human turns carry no origin stamp");
+        assert_eq!(assistant.origin, None);
+
+        store
+            .set_assistant_origin(&session.id, user.seq, Some("watcher:wat_auto"))
+            .expect("stamp user");
+        store
+            .set_assistant_origin(&session.id, assistant.seq, Some("watcher:wat_auto"))
+            .expect("stamp assistant");
+        let listed = store
+            .list_assistant_messages(&session.id, 10)
+            .expect("archive");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|message| message.origin.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("watcher:wat_auto"), Some("watcher:wat_auto")]
+        );
+        let got = store
+            .get_assistant_message(&session.id, assistant.seq)
+            .expect("get")
+            .expect("row");
+        assert_eq!(got.origin.as_deref(), Some("watcher:wat_auto"));
+
+        store
+            .set_assistant_origin(&session.id, user.seq, None)
+            .expect("clear origin");
+        let cleared = store
+            .get_assistant_message(&session.id, user.seq)
+            .expect("get")
+            .expect("row");
+        assert_eq!(cleared.origin, None);
+        assert!(
+            store
+                .set_assistant_origin(&session.id, 99, Some("watcher:missing"))
+                .is_err(),
+            "an unknown message seq must not be silently accepted"
+        );
+    }
+
+    #[test]
+    fn schema_29_migrates_v27_rows_to_main_and_allows_watcher_coexistence() {
+        let dir = TestDir::new("schema-28-owner-migration");
+        let path = dir.path().join("fnscope.db");
+        {
+            let connection = Connection::open(&path).expect("legacy db");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    INSERT INTO meta (key, value) VALUES ('schema_version', '27');
+                    CREATE TABLE assistant_sessions (
+                        id TEXT PRIMARY KEY,
+                        scope_id TEXT NOT NULL UNIQUE,
+                        culture_notes TEXT NOT NULL DEFAULT '',
+                        compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
+                        token_ceiling INTEGER NOT NULL DEFAULT 200000,
+                        focus_seq INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE assistant_messages (
+                        id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        seq INTEGER NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        actions_json TEXT,
+                        source_msg_id TEXT,
+                        created_at TEXT NOT NULL,
+                        reply_to_seq INTEGER,
+                        reply_snippet TEXT,
+                        model TEXT,
+                        usage_json TEXT,
+                        duration_ms INTEGER,
+                        UNIQUE(session_id, seq)
+                    );
+                    CREATE TABLE agent_scopes (
+                        session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        id TEXT NOT NULL,
+                        assistant_seq INTEGER NOT NULL,
+                        parent_scope_id TEXT,
+                        mode TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        title TEXT NOT NULL DEFAULT '',
+                        opened_at TEXT NOT NULL,
+                        sealed_at TEXT,
+                        seal_reason TEXT,
+                        PRIMARY KEY (session_id, id)
+                    );
+                    CREATE TABLE engine_sessions (
+                        engine_id TEXT NOT NULL,
+                        assistant_session_id TEXT NOT NULL
+                            REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        external_session_id TEXT NOT NULL,
+                        directory TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (engine_id, assistant_session_id)
+                    );
+                    CREATE TABLE opencode_sessions (
+                        assistant_session_id TEXT PRIMARY KEY
+                            REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        opencode_session_id TEXT NOT NULL,
+                        directory TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE agent_permission_rules (
+                        session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        tool TEXT NOT NULL,
+                        pattern TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        PRIMARY KEY (session_id, tool, pattern)
+                    );
+                    INSERT INTO assistant_sessions
+                        (id, scope_id, culture_notes, compaction_mode, token_ceiling,
+                         focus_seq, created_at, updated_at)
+                    VALUES ('as_legacy', '/legacy/project', '{"directives":[]}', 'llm',
+                            50000, 1, 't0', 't1');
+                    INSERT INTO assistant_messages
+                        (id, session_id, seq, role, content, status, created_at)
+                    VALUES ('am_legacy', 'as_legacy', 1, 'user', 'legacy question', 'complete', 't2');
+                    INSERT INTO agent_scopes
+                        (session_id, id, assistant_seq, mode, status, title, opened_at, seal_reason)
+                    VALUES ('as_legacy', 's1', 1, 'build', 'sealed', 'Legacy', 't3', 'final');
+                    INSERT INTO engine_sessions
+                        (engine_id, assistant_session_id, external_session_id, directory,
+                         created_at, updated_at)
+                    VALUES ('builtin', 'as_legacy', 'ext-main', '/legacy/project', 't4', 't4');
+                    INSERT INTO opencode_sessions
+                        (assistant_session_id, opencode_session_id, directory, created_at, updated_at)
+                    VALUES ('as_legacy', 'opencode-legacy', '/legacy/project', 't5', 't5');
+                    INSERT INTO agent_permission_rules (session_id, tool, pattern, created_at)
+                    VALUES ('as_legacy', 'terminal.run', 'pytest', 't6');
+                    "#,
+                )
+                .expect("seed v27 store");
+        }
+
+        let store = Store::open(&path).expect("migrate v27 store");
+        assert_eq!(STORE_SCHEMA_VERSION, 29);
+        let version: String = store
+            .lock()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read schema version");
+        assert_eq!(version, "29");
+
+        let main = store
+            .get_assistant_session("/legacy/project")
+            .expect("read main")
+            .expect("legacy row migrated");
+        assert_eq!(main.id, "as_legacy");
+        assert_eq!(main.owner_key, "main");
+        assert_eq!(main.compaction_mode, "llm");
+        assert_eq!(main.token_ceiling, 50_000);
+        assert_eq!(main.focus_seq, 1);
+        assert_eq!(main.culture_notes, "{\"directives\":[]}");
+        assert_eq!(
+            store
+                .list_assistant_messages("as_legacy", 10)
+                .expect("messages")
+                .len(),
+            1
+        );
+        let legacy_scope = store
+            .get_agent_scope("as_legacy", "s1")
+            .expect("scope")
+            .expect("migrated scope");
+        assert_eq!(legacy_scope.mode, "build");
+        assert_eq!(legacy_scope.seal_reason.as_deref(), Some("final"));
+        assert_eq!(
+            store
+                .list_engine_sessions("as_legacy")
+                .expect("bindings")
+                .len(),
+            2
+        );
+
+        // A watcher session is a distinct row for the same canonical project.
+        let watcher = store
+            .get_or_create_assistant_session_for_owner("/legacy/project", "watcher:wat_a")
+            .expect("watcher session");
+        assert_ne!(watcher.id, main.id);
+        assert_eq!(watcher.scope_id, "/legacy/project");
+        assert_eq!(watcher.owner_key, "watcher:wat_a");
+        assert_eq!(
+            store
+                .get_assistant_session_for_owner("/legacy/project", "  watcher:wat_a  ")
+                .expect("trimmed lookup")
+                .expect("watcher row")
+                .id,
+            watcher.id
+        );
+        assert_eq!(
+            store
+                .get_or_create_assistant_session_for_owner("/legacy/project", "watcher:wat_a")
+                .expect("idempotent watcher")
+                .id,
+            watcher.id
+        );
+        assert_eq!(
+            store
+                .get_assistant_session("/legacy/project")
+                .expect("main after watcher")
+                .expect("main row")
+                .id,
+            main.id
+        );
+
+        store
+            .append_assistant_message(&watcher.id, "user", "watcher note", "complete", None, None)
+            .expect("watcher message");
+        assert_eq!(
+            store
+                .list_assistant_messages(&main.id, 10)
+                .expect("main messages")
+                .len(),
+            1,
+            "watcher turns must not enter the human archive"
+        );
+        assert_eq!(
+            store
+                .list_assistant_messages(&watcher.id, 10)
+                .expect("watcher messages")
+                .len(),
+            1
+        );
+        store
+            .set_engine_session("builtin", &watcher.id, "ext-watcher", "/legacy/project")
+            .expect("watcher binding");
+        assert_eq!(
+            store
+                .engine_session_id("builtin", &main.id)
+                .expect("main binding"),
+            Some("ext-main".to_owned()),
+            "engine bindings stay per assistant session, keyed by engine plus owner"
+        );
+        assert_eq!(
+            store
+                .engine_session_id("builtin", &watcher.id)
+                .expect("watcher binding read"),
+            Some("ext-watcher".to_owned())
+        );
+        assert_eq!(
+            store
+                .engine_session_id("opencode", &main.id)
+                .expect("migrated opencode binding"),
+            Some("opencode-legacy".to_owned())
+        );
+
+        assert!(store
+            .get_assistant_session_for_owner("/legacy/project", "   ")
+            .is_err());
+        assert!(store
+            .get_or_create_assistant_session_for_owner("/legacy/project", "")
+            .is_err());
+
+        // The rebuilt table keeps foreign-key cascades and rejects dangling children.
+        assert!(store
+            .append_assistant_message("as_missing", "user", "x", "complete", None, None)
+            .is_err());
+        assert!(store
+            .delete_assistant_session_for_owner("/legacy/project", "watcher:wat_a")
+            .expect("delete watcher"));
+        assert!(!store
+            .delete_assistant_session_for_owner("/legacy/project", "watcher:wat_a")
+            .expect("delete watcher twice"));
+        assert_eq!(
+            store
+                .list_assistant_messages(&watcher.id, 10)
+                .expect("watcher messages gone")
+                .len(),
+            0
+        );
+        assert_eq!(
+            store
+                .list_engine_sessions(&watcher.id)
+                .expect("watcher bindings gone")
+                .len(),
+            0
+        );
+        assert_eq!(
+            store
+                .list_engine_sessions(&main.id)
+                .expect("main bindings intact")
+                .len(),
+            2
         );
     }
 }

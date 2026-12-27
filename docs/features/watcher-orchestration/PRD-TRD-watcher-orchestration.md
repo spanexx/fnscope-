@@ -80,18 +80,29 @@ the project.
 - The run creates/updates the `watcher:<id>` `agent_sessions` row, runs one turn with
   `mode = plan`, `access = limited`, an instruction block that demands the JSON verdict,
   parses it leniently, stores findings and returns the staged prompt.
+- Automatic watcher wakes omit the watcher's own prior automatic verdict turns from model
+  history; an identical consecutive automatic `nextPrompt` halts with
+  `watcher-repeated-prompt` instead of looping. Raw `instrument:` final text is retried by
+  the controller and sealed as an error if retries are exhausted, never persisted.
 
 ## UI
 
 - Watcher settings in AI Settings: profile list/create/edit (name, engine, model, thinking,
   instructions, allowed tools checkboxes with mutating tools locked, mode, countdown,
-  presence, max turns) and Reset session.
-- Supervisor strip in the assistant panel for the active project: enabled watcher status,
-  **Run check now**, verdict/findings display, and a **Stage** action that fills the
-  composer with `nextPrompt`.
+  presence, max turns). The model picker lists the Built-in provider catalog and the
+  reasoning picker follows the chosen model's advertised levels; both default to the
+  assistant configuration, and **Use assistant model** clears saved overrides (present
+  blank `model`/`thinking` on `PUT /api/watchers/{id}` clears them in the store).
+- Watcher sticker beside the assistant panel (outside the drawer, next to the tasks
+  sticker) for the active project: enabled watcher status, **Run check now**,
+  verdict/findings/stop display, countdown controls, and a **Stage** action that fills
+  the composer with `nextPrompt`. Manual run notices append the first error finding
+  detail. Tasks use only their side sticker; there is no duplicate tasks panel above the
+  composer.
 - Pure helpers in `ui/src/assistant/watcher.ts` for verdict labels and staging.
 
-## Non-goals
+## Non-goals (delivered later, 2026-12-26)
 
-- Automatic countdown and auto-continue dispatch (Phase 5).
-- Multi-watcher veto and NDJSON watcher parity (Phase 6).
+- Automatic countdown and auto-continue dispatch (Phase 4), multi-watcher veto and
+  NDJSON watcher parity (Phase 5), and OpenCode watcher isolation (Phase 3 Option B)
+  were out of scope for the initial Built-in watcher item and are now implemented.

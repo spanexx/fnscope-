@@ -61,6 +61,25 @@ pub fn resolve_tool_name(raw: &str, known: &[String]) -> Option<String> {
     }
 }
 
+/// Converts a canonical tool name into a provider-safe OpenAI function name.
+///
+/// Strict OpenAI-compatible providers only accept `[A-Za-z0-9_-]`, while the
+/// canonical catalog uses dotted names (`code.run`, `workspace.read_file`).
+/// Mapping every other character to `_` keeps the wire valid; callers resolve
+/// returned names back with [`resolve_tool_name`].
+pub fn wire_tool_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// Text after the final namespace separator, whether dotted or underscored.
 fn last_segment(value: &str) -> &str {
     value
@@ -118,5 +137,22 @@ mod tests {
         assert_eq!(resolve_tool_name("get", &known), None);
         assert_eq!(resolve_tool_name("no.such.tool", &known), None);
         assert_eq!(resolve_tool_name("   ", &known), None);
+    }
+
+    #[test]
+    fn wire_tool_names_are_provider_safe_and_resolve_back() {
+        let known = known(&["code.run", "workspace.read_file", "blueprint.upsertSchema"]);
+        for name in ["code.run", "workspace.read_file", "blueprint.upsertSchema"] {
+            let wire = wire_tool_name(name);
+            assert!(
+                wire.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+                "{wire} is not provider-safe"
+            );
+            assert_eq!(resolve_tool_name(&wire, &known).as_deref(), Some(name));
+        }
+        assert_eq!(wire_tool_name("code.run"), "code_run");
+        assert_eq!(wire_tool_name("workspace.read_file"), "workspace_read_file");
+        assert_eq!(wire_tool_name("code-run"), "code-run");
     }
 }

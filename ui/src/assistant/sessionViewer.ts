@@ -65,3 +65,21 @@ export function sessionSiblings(
 export function sessionIsReadOnly(row: AgentSessionView | undefined): boolean {
   return row?.interactionMode === 'read_only';
 }
+
+/** Terminal session lifecycle states never grow more scope events. */
+export function sessionIsTerminal(status: string): boolean {
+  const key = status.trim().toLowerCase();
+  return key === 'completed' || key === 'failed' || key === 'cancelled';
+}
+
+/**
+ * Watcher profile id carried by a watcher session's `watcher:<id>` owner key,
+ * or null for any other session row.
+ */
+export function sessionWatcherId(row: AgentSessionView | undefined): string | null {
+  if (!row || row.sessionKind !== 'watcher') return null;
+  const owner = (row.ownerKey ?? '').trim();
+  if (!owner.toLowerCase().startsWith('watcher:')) return null;
+  const id = owner.slice('watcher:'.length).trim();
+  return id || null;
+}

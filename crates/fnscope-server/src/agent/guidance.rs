@@ -205,7 +205,7 @@ pub fn native_guidance_for(mode: &str, subagents: bool, tool_mode: ToolMode) -> 
     out.push_str("\n\n");
     out.push_str(&runtime_rules(tool_mode));
     out.push_str(orchestrator_rules(subagents));
-    if mode.trim().eq_ignore_ascii_case("plan") {
+    if crate::agent::mode::is_plan_mode(mode) {
         out.push_str(
             "\n\nMode: plan. Inspect, explain and plan only. Do not edit files, mutate \
 Blueprint state, run mutating commands or ask to apply changes; if a tool is denied, \
@@ -400,6 +400,9 @@ mod tests {
             let plan = native_guidance_for("plan", false, tool_mode);
             assert!(plan.contains("Mode: plan"), "{tool_mode:?}");
             assert!(!plan.contains("Mode: build"), "{tool_mode:?}");
+            let spelled = native_guidance_for(" PLAN ", false, tool_mode);
+            assert!(spelled.contains("Mode: plan"), "{tool_mode:?}");
+            assert!(!spelled.contains("Mode: build"), "{tool_mode:?}");
         }
     }
 }

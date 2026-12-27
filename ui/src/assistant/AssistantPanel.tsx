@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Circle,
   Copy,
   Download,
@@ -21,12 +20,10 @@ import {
   Mic,
   MicOff,
   PictureInPicture2,
-  Play,
   Reply,
   Settings2,
   ShieldAlert,
   Sparkles,
-  Square,
   Terminal,
   Wrench,
   X,
@@ -42,16 +39,17 @@ import {
   fetchAgentSessionEvents,
   fetchAgentSessions,
   fetchAssistantEngine,
+  fetchAssistantSession,
   fetchScopeEvents,
   fetchScopeTrace,
   fetchScopeWatchers,
-  runScopeWatcher,
+  fetchWatcherSession,
+  postAssistantActivity,
 } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import {
   executionScopeEventMeta,
   executionScopes,
-  latestTasks,
   showsReplyBubble,
   type ExecutionScopeMeta,
 } from './scopes';
@@ -61,35 +59,31 @@ import {
   scopeGroups,
   type ScopeEventStep,
 } from './agentEvents';
-import { engineDisplayName, insertMessageRef, shortenSessionId, thinkingOptions } from './session';
+import {
+  engineDisplayName,
+  hydrateWatcherTurns,
+  insertMessageRef,
+  mergeArchiveForExport,
+  shortenSessionId,
+} from './session';
 import { toolModeBadge } from '../lib/toolMode';
 import {
   sessionBreadcrumb,
   sessionIsReadOnly,
+  sessionIsTerminal,
   sessionKindLabel,
   sessionSiblings,
   sessionStatusLabel,
+  sessionWatcherId,
 } from './sessionViewer';
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
-import { stagedWatcherPrompt, watcherVerdictLabel, watcherVerdictTone } from './watcher';
-import ModelBrowser from '../ai/ModelBrowser';
-import {
-  activeVariantLabel,
-  currentModelOption,
-  isExternalEngine,
-  modelOptionLabel,
-  modelSourceOf,
-  sourceModelsFor,
-  variantLabel,
-} from '../ai/models';
+import { watcherOriginLabel } from './watcher';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type {
   AgentEventView,
   AgentSessionView,
   AgentTraceEntry,
   AssistantEngineInfo,
-  WatcherRunResponse,
-  WatcherScopeView,
 } from '../lib/types';
 import type { AssistantMention } from './askContext';
 import { assistantContextBadge, assistantContextLine } from './context';
@@ -108,8 +102,8 @@ export interface AssistantPanelProps {
   onClose: () => void;
   /** Contextual mention from a function, input, caller or step. */
   mention?: AssistantMention | null;
-  /** Opens the shared browser AI setup dialog. */
-  onOpenSettings?: () => void;
+  /** Opens the shared browser AI setup dialog, optionally on a specific tab. */
+  onOpenSettings?: (tab?: 'model' | 'provider') => void;
   /** Assistant seq the HUD asked to reveal; the drawer scrolls and flashes it. */
   highlightSeq?: number | null;
   /** Float the assistant over the canvas. */
@@ -117,6 +111,8 @@ export interface AssistantPanelProps {
   /** Open the assistant in a native window (Tauri only). */
   onPopOut?: () => void;
   canPopOut?: boolean;
+  /** Inline stickers rendered inside floating and pop-out panels. */
+  stickers?: React.ReactNode;
 }
 
 const MAX_INCLUDED = 3;
@@ -151,6 +147,7 @@ export default function AssistantPanel({
   onFloat,
   onPopOut,
   canPopOut = false,
+  stickers,
 }: AssistantPanelProps) {
   const { push } = useToast();
   const {
@@ -214,8 +211,6 @@ export default function AssistantPanel({
   const settleTimer = useRef<number | null>(null);
   const [flashedSeq, setFlashedSeq] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
-  /** Pinned task panel above the composer: expanded, folded to its header, or dismissed. */
-  const [tasksPanel, setTasksPanel] = useState<'expanded' | 'folded' | 'closed'>('expanded');
   /** Work groups the user closed; keyed by turn id plus group id. */
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
     () => new Set()
@@ -229,8 +224,6 @@ export default function AssistantPanel({
   const [traceLoading, setTraceLoading] = useState(false);
   const [traceError, setTraceError] = useState<string | null>(null);
   const [copiedSession, setCopiedSession] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [variantMenuOpen, setVariantMenuOpen] = useState(false);
   /** fnscope session tree for this project, loaded while the drawer is open. */
   const [sessions, setSessions] = useState<AgentSessionView[]>([]);
   /** Whether the compact Sessions strip under the header is expanded. */
@@ -238,33 +231,22 @@ export default function AssistantPanel({
   /** Non-main session opened read-only in the thread area; null is the orchestrator. */
   const [viewingSessionId, setViewingSessionId] = useState<string | null>(null);
   const [sessionEvents, setSessionEvents] = useState<AgentEventView[]>([]);
+  /** Archived watcher transcript turns; non-watcher sessions leave this empty. */
+  const [sessionTurns, setSessionTurns] = useState<Turn[]>([]);
   const [sessionEventsLoading, setSessionEventsLoading] = useState(false);
   const [sessionEventsError, setSessionEventsError] = useState<string | null>(null);
-  /** Watcher profiles joined with this project's state for the supervisor strip. */
-  const [watcherRows, setWatcherRows] = useState<WatcherScopeView[]>([]);
-  /** Last manual check per watcher id; Stage reads the matching verdict. */
-  const [watcherRuns, setWatcherRuns] = useState<Record<string, WatcherRunResponse>>({});
-  const [watcherBusy, setWatcherBusy] = useState<string | null>(null);
-  const [watcherError, setWatcherError] = useState<string | null>(null);
+  /** Bumped when a watcher run finishes so an open transcript refetches. */
+  const [sessionRefreshKey, setSessionRefreshKey] = useState(0);
+  /** The selected session row, when the list already contains its id. */
+  const viewingSession = viewingSessionId
+    ? sessions.find((row) => row.id === viewingSessionId)
+    : undefined;
+  /** Watcher names for origin badges; the sticker outside the panel owns actions. */
+  const [watcherNames, setWatcherNames] = useState<Record<string, string>>({});
+  /** Throttle typing pings so keystrokes do not flood the activity route. */
+  const activityPingAt = useRef(0);
 
-  const currentModelId = aiSettings?.model ?? catalog?.current.model ?? '';
-  const selectedModelOption = currentModelOption(catalog?.models, currentModelId);
-  const effectiveModelEngine = aiSettings?.agentRuntime ?? agentRuntime ?? 'auto';
-  const composerModels = sourceModelsFor(catalog?.models ?? [], effectiveModelEngine);
-  const currentThinking = aiSettings?.thinking ?? catalog?.current.thinking ?? '';
-  const currentVariantOptions = thinkingOptions(selectedModelOption?.thinking);
   const modeBadge = toolModeBadge(aiSettings?.toolMode);
-  const showModelControls =
-    Boolean(aiSettings) &&
-    !isExternalEngine(effectiveModelEngine) &&
-    Boolean(currentModelId) &&
-    (composerModels.length > 0 || Boolean(selectedModelOption));
-
-  function saveComposerChoice(model: string, thinking: string, source?: string) {
-    void saveModelChoice(model, thinking, source).catch((caught) => {
-      push(caught instanceof Error ? caught.message : String(caught), 'error');
-    });
-  }
 
   const pendingApprovals = useMemo(() => {
     const out: Array<{
@@ -311,11 +293,23 @@ export default function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeId, sessionId, turns.length, busy]);
 
-  // The session tree is drawer state: reload it on open and on every project
-  // switch, and drop a selection that belonged to the previous project.
+  // A project switch drops the previous selection; closing the drawer does too,
+  // but opening it preserves an `fnscope:open-session` target set while closed.
   useEffect(() => {
     setViewingSessionId(null);
     setSessionsOpen(false);
+  }, [scopeId]);
+
+  useEffect(() => {
+    if (!open) {
+      setViewingSessionId(null);
+      setSessionsOpen(false);
+    }
+  }, [open]);
+
+  // The session tree is drawer state: reload it on open and on every project
+  // switch, without clearing a session selected by the watcher workspace.
+  useEffect(() => {
     if (!open || !scope || scope.compatibility) {
       setSessions([]);
       return undefined;
@@ -333,54 +327,170 @@ export default function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, scopeId]);
 
-  // A selected session reads through the same event projection as a turn scope.
+  // Watcher workspace hand-off: refresh the tree, collapse the strip, then
+  // select the mapped agent session. Active even while the drawer is closed.
+  useEffect(() => {
+    if (!scope || scope.compatibility) return undefined;
+    const onOpenSession = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown }>).detail;
+      const sessionId = typeof detail?.sessionId === 'string' ? detail.sessionId.trim() : '';
+      if (!sessionId) return;
+      fetchAgentSessions(scope)
+        .then((rows) => {
+          setSessions(rows);
+          setSessionsOpen(false);
+          if (rows.some((row) => row.id === sessionId)) setViewingSessionId(sessionId);
+        })
+        .catch(() => {
+          setSessionsOpen(false);
+          setViewingSessionId(sessionId);
+        });
+    };
+    window.addEventListener('fnscope:open-session', onOpenSession);
+    return () => window.removeEventListener('fnscope:open-session', onOpenSession);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeId, scope?.compatibility]);
+
+  // A manual run from the external sticker can add a watcher session; refresh
+  // the open session tree without reloading the conversation.
+  useEffect(() => {
+    if (!open || !scope || scope.compatibility) return undefined;
+    const refreshSessions = () => {
+      fetchAgentSessions(scope)
+        .then((rows) => {
+          setSessions(rows);
+          setSessionRefreshKey((key) => key + 1);
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener('fnscope:watcher-run', refreshSessions);
+    return () => window.removeEventListener('fnscope:watcher-run', refreshSessions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, scopeId]);
+
+  // A selected session reads through the same event projection as a turn scope;
+  // watcher sessions load their complete archived transcript plus each turn trace.
   useEffect(() => {
     if (!open || !scope || scope.compatibility || !viewingSessionId) {
       setSessionEvents([]);
+      setSessionTurns([]);
       setSessionEventsError(null);
       setSessionEventsLoading(false);
       return undefined;
     }
     const controller = new AbortController();
+    const watcherId = sessionWatcherId(viewingSession);
     setSessionEventsLoading(true);
     setSessionEventsError(null);
-    fetchAgentSessionEvents(scope, viewingSessionId, controller.signal)
-      .then((response) => {
-        if (!controller.signal.aborted) setSessionEvents(response.events);
-      })
-      .catch((caught: unknown) => {
-        if (controller.signal.aborted) return;
-        setSessionEvents([]);
-        setSessionEventsError(caught instanceof Error ? caught.message : String(caught));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setSessionEventsLoading(false);
-      });
+    if (watcherId) {
+      setSessionEvents([]);
+      setSessionTurns([]);
+      const sessionId = viewingSessionId;
+      fetchWatcherSession(scope, watcherId, controller.signal)
+        .then(async (payload) => {
+          const turns = hydrateWatcherTurns(payload).map((turn, index) => ({
+            ...turn,
+            id: -(index + 1),
+          }));
+          const archived = turns.filter(
+            (turn) => turn.role === 'assistant' && typeof turn.seq === 'number'
+          );
+          const entries = await Promise.all(
+            archived.map(async (turn) => {
+              const seq = turn.seq as number;
+              try {
+                const events = await fetchAgentSessionEvents(
+                  scope,
+                  sessionId,
+                  controller.signal,
+                  { scopeId: `s${seq}` }
+                );
+                return [seq, events.events] as const;
+              } catch {
+                // A missing per-turn trace must not hide the archived transcript.
+                return null;
+              }
+            })
+          );
+          if (controller.signal.aborted) return;
+          const bySeq = new Map<number, AgentEventView[]>();
+          for (const entry of entries) {
+            if (entry) bySeq.set(entry[0], entry[1]);
+          }
+          setSessionTurns(
+            turns.map((turn) => {
+              if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+              const events = bySeq.get(turn.seq);
+              return events ? { ...turn, events } : turn;
+            })
+          );
+        })
+        .catch((caught: unknown) => {
+          if (controller.signal.aborted) return;
+          setSessionTurns([]);
+          setSessionEventsError(caught instanceof Error ? caught.message : String(caught));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSessionEventsLoading(false);
+        });
+    } else {
+      setSessionTurns([]);
+      fetchAgentSessionEvents(scope, viewingSessionId, controller.signal)
+        .then((response) => {
+          if (!controller.signal.aborted) setSessionEvents(response.events);
+        })
+        .catch((caught: unknown) => {
+          if (controller.signal.aborted) return;
+          setSessionEvents([]);
+          setSessionEventsError(caught instanceof Error ? caught.message : String(caught));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSessionEventsLoading(false);
+        });
+    }
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, scopeId, viewingSessionId]);
+  }, [
+    open,
+    scopeId,
+    viewingSessionId,
+    viewingSession?.sessionKind,
+    viewingSession?.ownerKey,
+    sessionRefreshKey,
+  ]);
 
-  // Watchers are project state: reload on open and project switch, and drop
-  // stale runs so a Stage button never stages another project's verdict.
+  // Watcher names only feed origin badges in the thread; the sticker dock owns
+  // live watcher state and actions outside the panel.
   useEffect(() => {
-    setWatcherRuns({});
-    setWatcherError(null);
     if (!open || !scope || scope.compatibility) {
-      setWatcherRows([]);
+      setWatcherNames({});
       return undefined;
     }
     const controller = new AbortController();
     fetchScopeWatchers(scope, controller.signal)
       .then((rows) => {
-        if (!controller.signal.aborted) setWatcherRows(rows);
+        if (controller.signal.aborted) return;
+        const names: Record<string, string> = {};
+        for (const row of rows) names[row.profile.id] = row.profile.name;
+        setWatcherNames(names);
       })
       .catch(() => {
-        // An older server has no watcher route; the strip simply lists none.
-        if (!controller.signal.aborted) setWatcherRows([]);
+        if (!controller.signal.aborted) setWatcherNames({});
       });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, scopeId]);
+  }, [open, scopeId, turns.length]);
+
+  /** Reports human composer activity so presence-aware countdowns pause. */
+  const pingWatcherActivity = (kind: 'typing' | 'focus' | 'send' | 'edit') => {
+    if (!scope || scope.compatibility) return;
+    const now = Date.now();
+    if (kind === 'typing' && now - activityPingAt.current < 1500) return;
+    activityPingAt.current = now;
+    void postAssistantActivity(scope, kind).catch(() => {
+      // Presence ping is best-effort; the countdown still fires on schedule.
+    });
+  };
 
   const externalSessionId = engineInfo?.session?.externalSessionId ?? null;
   const engineName =
@@ -418,32 +528,6 @@ export default function AssistantPanel({
     } finally {
       setTraceLoading(false);
     }
-  };
-
-  /** Runs the read-only manual check; it stages a prompt and never sends a turn. */
-  const runWatcherCheck = async (watcher: WatcherScopeView) => {
-    if (!scope || scope.compatibility || watcherBusy) return;
-    const id = watcher.profile.id;
-    setWatcherBusy(id);
-    setWatcherError(null);
-    try {
-      const run = await runScopeWatcher(scope, id);
-      setWatcherRuns((previous) => ({ ...previous, [id]: run }));
-      // Refresh the row so the last finding and session state stay current.
-      fetchScopeWatchers(scope)
-        .then((rows) => setWatcherRows(rows))
-        .catch(() => undefined);
-    } catch (caught) {
-      setWatcherError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setWatcherBusy(null);
-    }
-  };
-
-  /** Stage fills the composer for review; it must never call ask(). */
-  const stageWatcherRun = (run: WatcherRunResponse) => {
-    setQuestion(stagedWatcherPrompt(run));
-    window.requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   useEffect(() => {
@@ -598,12 +682,9 @@ export default function AssistantPanel({
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
   const scopes = useMemo(() => executionScopes(turns), [turns]);
-  const pinnedTasks = useMemo(() => latestTasks(turns), [turns]);
+  const watcherScopes = useMemo(() => executionScopes(sessionTurns), [sessionTurns]);
   /** Only non-main rows get a pill; the orchestrator is the default view. */
   const nonMainSessions = sessions.filter((row) => row.sessionKind !== 'main');
-  const viewingSession = viewingSessionId
-    ? sessions.find((row) => row.id === viewingSessionId)
-    : undefined;
   const sessionSiblingRows = viewingSession
     ? sessionSiblings(sessions, viewingSession.id)
     : [];
@@ -655,13 +736,19 @@ export default function AssistantPanel({
             filePath: agentFocus.file ?? '',
           }
         : null;
-    // Refresh persisted rows first so a mid-stream or stalled turn exports
-    // everything SQLite already has, not just what SSE happened to deliver.
+    // Refresh the raw archive and persisted rows first so hidden history,
+    // empty placeholders and metadata export even if SSE missed them.
     let exportTurns = turns;
     const traces: Record<string, Awaited<ReturnType<typeof fetchScopeTrace>>> = {};
     if (!scope.compatibility) {
+      try {
+        const archive = await fetchAssistantSession(scope);
+        exportTurns = mergeArchiveForExport(archive, turns);
+      } catch {
+        // Export the local conversation if the archive refetch fails.
+      }
       exportTurns = await Promise.all(
-        turns.map(async (turn) => {
+        exportTurns.map(async (turn) => {
           if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
           const scopeId = `s${turn.seq}`;
           try {
@@ -1338,133 +1425,119 @@ export default function AssistantPanel({
     );
   };
 
-  if (!open || !scope) return null;
-
-  /** Compact supervisor strip: one row per watcher, run and stage actions. */
-  const renderWatcherStrip = () => {
-    if (!scope || watcherRows.length === 0) return null;
-    const enabledCount = watcherRows.filter((row) => row.enabled).length;
-    return (
-      <section
-        data-watcher-strip
-        aria-label="Watchers"
-        className="shrink-0 border-t border-line/70 bg-panel/40 px-3 py-2"
-      >
-        <div className="mb-1 flex items-center gap-1.5">
-          <span className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-faint">
-            Watchers
-          </span>
-          <span className="font-mono text-[9px] text-faint">
-            {enabledCount}/{watcherRows.length} on
-          </span>
+  /** One transcript turn, shared by the orchestrator thread and watcher viewer. */
+  const renderTurn = (turn: Turn, scopeMeta: ExecutionScopeMeta | undefined) => {
+    if (turn.role === 'user') {
+      return (
+        <div
+          key={turn.id}
+          data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
+          className={`ml-auto min-w-0 max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[14.5px] leading-[1.55] text-ink [overflow-wrap:anywhere]${
+            flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
+          }`}
+        >
+          {watcherOriginLabel(turn.origin, watcherNames) ? (
+            <div className="mb-1">
+              <span
+                data-watcher-origin={turn.origin}
+                className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.08em] text-accent"
+              >
+                {watcherOriginLabel(turn.origin, watcherNames)}
+              </span>
+            </div>
+          ) : (
+            <span className="sr-only">You asked</span>
+          )}
+          {turn.replyTo ? (
+            <p
+              data-reply-ref={turn.replyTo.seq}
+              className="mb-1 min-w-0 break-words rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[11.5px] text-faint"
+            >
+              {'\u21b3'} Replying to #m{turn.replyTo.seq}
+              {turn.replyTo.snippet ? ` \u00b7 ${turn.replyTo.snippet}` : ''}
+            </p>
+          ) : null}
+          <div className="flex min-w-0 items-start gap-2">
+            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+              {turn.content}
+            </p>
+            {typeof turn.seq === 'number' ? (
+              <span className="shrink-0 pt-0.5">{renderSeqRef(turn)}</span>
+            ) : null}
+          </div>
+          {turn.mentions?.length ? (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {turn.mentions.map((entry) => (
+                <span
+                  key={`${entry.id}-${entry.seq}`}
+                  className="rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted"
+                >
+                  {entry.label}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {turn.viewport ? (
+            <span className="mt-1 inline-flex items-center gap-1 rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted">
+              <Camera className="h-2.5 w-2.5" aria-hidden="true" />
+              Viewport attached
+            </span>
+          ) : null}
+          {renderMessageActions(turn)}
         </div>
-        <ul className="space-y-1">
-          {watcherRows.map((row) => {
-            const run = watcherRuns[row.profile.id];
-            return (
-              <li key={row.profile.id} data-watcher-row={row.profile.id} className="min-w-0">
-                <div className="flex min-w-0 items-center gap-1.5">
+      );
+    }
+    // The scope carries the live trace; an empty reply bubble under a
+    // working scope is noise, so the message card appears with its text.
+    const hasReply = showsReplyBubble(turn.content);
+    return (
+      <React.Fragment key={turn.id}>
+        {scopeMeta ? renderScope(turn, scopeMeta) : null}
+        {hasReply ? (
+          <div
+            data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
+            className={`group mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
+          >
+            <div className="mb-1 flex min-w-0 items-center gap-1.5">
+              <OperatorMark size={12} className="shrink-0 text-accent" />
+              {watcherOriginLabel(turn.origin, watcherNames) ? (
+                <span
+                  data-watcher-origin={turn.origin}
+                  className="min-w-0 truncate rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.08em] text-accent"
+                  title={watcherOriginLabel(turn.origin, watcherNames) ?? undefined}
+                >
+                  {watcherOriginLabel(turn.origin, watcherNames)}
+                </span>
+              ) : null}
+              <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                {renderSeqRef(turn)}
+                {turn.context && (turn.context.callers > 0 || turn.context.steps > 0) ? (
                   <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.enabled ? 'bg-ok' : 'bg-faint'}`}
-                    title={row.enabled ? 'Enabled for this project' : 'Disabled for this project'}
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 shrink truncate text-[11px] font-medium text-ink">
-                    {row.profile.name}
+                    className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[11.5px] text-faint"
+                    title={assistantContextLine(turn.context)}
+                  >
+                    {assistantContextBadge(turn.context)}
                   </span>
-                  <span
-                    className="min-w-0 flex-1 truncate font-mono text-[9.5px] text-faint"
-                    title={row.lastFinding || row.profile.instructions}
-                  >
-                    {row.lastFinding || (row.enabled ? 'Idle' : 'Off')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void runWatcherCheck(row)}
-                    disabled={watcherBusy !== null}
-                    title="Run the read-only check now; it never sends a turn"
-                    className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {watcherBusy === row.profile.id ? (
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Play className="h-2.5 w-2.5" aria-hidden="true" />
-                    )}
-                    Run check
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (run) stageWatcherRun(run);
-                    }}
-                    disabled={!run}
-                    title="Fill the composer with the staged prompt; nothing is sent"
-                    className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Stage
-                  </button>
-                </div>
-                {run ? (
-                  <div
-                    data-watcher-verdict
-                    className="mt-1 rounded border border-line bg-surface/70 px-2 py-1.5"
-                  >
-                    <div className="flex min-w-0 flex-wrap items-center gap-1">
-                      <Badge tone={watcherVerdictTone(run.verdict)}>
-                        {watcherVerdictLabel(run.verdict)}
-                      </Badge>
-                      <span className="min-w-0 text-[10.5px] leading-4 text-muted">
-                        {run.rationale}
-                      </span>
-                    </div>
-                    {run.findings.length ? (
-                      <ul className="mt-1 space-y-0.5">
-                        {run.findings.slice(0, 4).map((finding) => (
-                          <li key={finding.key} className="flex min-w-0 items-start gap-1">
-                            <Badge
-                              tone={
-                                finding.severity === 'error'
-                                  ? 'err'
-                                  : finding.severity === 'warn'
-                                    ? 'warn'
-                                    : 'accent'
-                              }
-                            >
-                              {finding.severity}
-                            </Badge>
-                            <span className="min-w-0 break-words text-[10.5px] leading-4 text-muted">
-                              <span className="text-ink">{finding.title}</span>
-                              {finding.detail ? ` \u00b7 ${finding.detail}` : ''}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {run.findings.length > 4 ? (
-                      <p className="mt-0.5 font-mono text-[9.5px] text-faint">
-                        +{run.findings.length - 4} more findings
-                      </p>
-                    ) : null}
-                  </div>
                 ) : null}
-              </li>
-            );
-          })}
-        </ul>
-        {watcherError ? (
-          <p role="alert" className="mt-1 text-[10.5px] leading-4 text-err">
-            {watcherError}
-          </p>
+              </span>
+            </div>
+            <div className="assistant-markdown min-w-0 break-words">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
+            </div>
+            {turn.status !== 'streaming' ? renderMessageActions(turn) : null}
+          </div>
         ) : null}
-      </section>
+      </React.Fragment>
     );
   };
+
+  if (!open || !scope) return null;
 
   return (
     <section
       id="fnscope-assistant-panel"
       aria-label="fnscope assistant"
-      className="flex h-full w-full flex-col overflow-hidden bg-surface"
+      className="relative flex h-full w-full flex-col overflow-hidden bg-surface"
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.stopPropagation();
@@ -1472,6 +1545,7 @@ export default function AssistantPanel({
         }
       }}
     >
+        {stickers}
         <header className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
           {/* The mark alone identifies the assistant; the pill names the scope. */}
           <span
@@ -1786,7 +1860,7 @@ export default function AssistantPanel({
               {sessionEventsLoading ? (
                 <p className="flex items-center gap-2 px-1 text-[11.5px] text-muted">
                   <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
-                  Reading session events…
+                  Reading session…
                 </p>
               ) : sessionEventsError ? (
                 <p
@@ -1795,10 +1869,29 @@ export default function AssistantPanel({
                 >
                   {sessionEventsError}
                 </p>
+              ) : sessionWatcherId(viewingSession) ? (
+                sessionTurns.length ? (
+                  <div
+                    data-watcher-session-transcript={viewingSession.id}
+                    className="min-w-0"
+                  >
+                    {sessionTurns.map((turn) =>
+                      renderTurn(turn, watcherScopes.get(turn.id))
+                    )}
+                  </div>
+                ) : (
+                  <p className="px-1 text-[11.5px] text-faint">
+                    No messages recorded for this watcher yet.
+                  </p>
+                )
               ) : sessionEvents.length ? (
                 renderScope(
                   { id: -1, role: 'assistant', content: '', events: sessionEvents },
-                  executionScopeEventMeta(sessionEvents, viewingSession.eventScopeId || 's1')
+                  executionScopeEventMeta(
+                    sessionEvents,
+                    viewingSession.eventScopeId || 's1',
+                    sessionIsTerminal(viewingSession.status)
+                  )
                 )
               ) : (
                 <p className="px-1 text-[11.5px] text-faint">
@@ -1841,93 +1934,7 @@ export default function AssistantPanel({
             </p>
           ) : null}
 
-          {turns.map((turn) =>
-            turn.role === 'user' ? (
-              <div
-                key={turn.id}
-                data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                className={`ml-auto min-w-0 max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[14.5px] leading-[1.55] text-ink [overflow-wrap:anywhere]${
-                  flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
-                }`}
-              >
-                <span className="sr-only">You asked</span>
-                {turn.replyTo ? (
-                  <p
-                    data-reply-ref={turn.replyTo.seq}
-                    className="mb-1 min-w-0 break-words rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[11.5px] text-faint"
-                  >
-                    {'\u21b3'} Replying to #m{turn.replyTo.seq}
-                    {turn.replyTo.snippet ? ` \u00b7 ${turn.replyTo.snippet}` : ''}
-                  </p>
-                ) : null}
-                <div className="flex min-w-0 items-start gap-2">
-                  <p className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                    {turn.content}
-                  </p>
-                  {typeof turn.seq === 'number' ? (
-                    <span className="shrink-0 pt-0.5">{renderSeqRef(turn)}</span>
-                  ) : null}
-                </div>
-                {turn.mentions?.length ? (
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {turn.mentions.map((entry) => (
-                      <span
-                        key={`${entry.id}-${entry.seq}`}
-                        className="rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted"
-                      >
-                        {entry.label}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {turn.viewport ? (
-                  <span className="mt-1 inline-flex items-center gap-1 rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                    <Camera className="h-2.5 w-2.5" aria-hidden="true" />
-                    Viewport attached
-                  </span>
-                ) : null}
-                {renderMessageActions(turn)}
-              </div>
-            ) : (
-              (() => {
-                const scopeMeta = scopes.get(turn.id);
-                // The scope carries the live trace; an empty reply bubble under a
-                // working scope is noise, so the message card appears with its text.
-                const hasReply = showsReplyBubble(turn.content);
-                return (
-                  <React.Fragment key={turn.id}>
-                    {scopeMeta ? renderScope(turn, scopeMeta) : null}
-                    {hasReply ? (
-                      <div
-                        data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                        className={`group mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
-                      >
-                        <div className="mb-1 flex min-w-0 items-center gap-1.5">
-                          <OperatorMark size={12} className="shrink-0 text-accent" />
-                          <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                            {renderSeqRef(turn)}
-                            {turn.context &&
-                            (turn.context.callers > 0 || turn.context.steps > 0) ? (
-                              <span
-                                className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[11.5px] text-faint"
-                                title={assistantContextLine(turn.context)}
-                              >
-                                {assistantContextBadge(turn.context)}
-                              </span>
-                            ) : null}
-                          </span>
-                        </div>
-                        <div className="assistant-markdown min-w-0 break-words">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
-                        </div>
-                        {turn.status !== 'streaming' ? renderMessageActions(turn) : null}
-                      </div>
-                    ) : null}
-                  </React.Fragment>
-                );
-              })()
-            )
-          )}
+          {turns.map((turn) => renderTurn(turn, scopes.get(turn.id)))}
 
           {busy &&
           !turns.some(
@@ -2090,99 +2097,6 @@ export default function AssistantPanel({
           </div>
         ) : null}
 
-        {renderWatcherStrip()}
-
-        {pinnedTasks.length && tasksPanel !== 'expanded' ? (
-          <div className="flex shrink-0 border-t border-line/70 bg-panel/95 px-2.5 py-1 backdrop-blur">
-            <button
-              type="button"
-              onClick={() => setTasksPanel('expanded')}
-              aria-expanded={tasksPanel === 'folded'}
-              aria-label="Show tasks panel"
-              className="inline-flex h-5 min-w-0 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-            >
-              <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="shrink-0 uppercase tracking-[0.06em]">
-                Tasks {pinnedTasks.filter((task) => task.status === 'completed').length}/
-                {pinnedTasks.length}
-              </span>
-              {tasksPanel === 'folded' &&
-              pinnedTasks.find((task) => task.status === 'in_progress') ? (
-                <span className="min-w-0 truncate font-normal text-faint">
-                  {'\u00b7'} {pinnedTasks.find((task) => task.status === 'in_progress')?.title}
-                </span>
-              ) : null}
-            </button>
-          </div>
-        ) : null}
-
-        {pinnedTasks.length && tasksPanel === 'expanded' ? (
-          <section
-            data-tasks-pinned
-            aria-label="Current tasks"
-            className="shrink-0 border-t border-line/70 bg-panel/95 px-3 py-1.5 backdrop-blur"
-          >
-            <div className="flex min-w-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setTasksPanel('folded')}
-                aria-expanded="true"
-                aria-label="Fold tasks panel"
-                title="Fold tasks"
-                className="flex min-w-0 flex-1 items-baseline gap-1.5 rounded-sm text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-              >
-                <span className="shrink-0">
-                  Tasks {pinnedTasks.filter((task) => task.status === 'completed').length}/
-                  {pinnedTasks.length}
-                </span>
-                {pinnedTasks.find((task) => task.status === 'in_progress') ? (
-                  <span className="min-w-0 truncate font-normal normal-case tracking-normal text-faint">
-                    {'\u00b7'} {pinnedTasks.find((task) => task.status === 'in_progress')?.title}
-                  </span>
-                ) : null}
-                <ChevronUp className="ml-auto h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setTasksPanel('closed')}
-                aria-label="Close tasks panel"
-                title="Close tasks"
-                className="shrink-0 rounded p-0.5 text-faint hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-              >
-                <X className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </div>
-            <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto overscroll-contain pr-0.5">
-              {pinnedTasks.map((task) => (
-                <li
-                  key={task.id}
-                  className="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.45]"
-                >
-                  {task.status === 'completed' ? (
-                    <Check className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
-                  ) : task.status === 'in_progress' ? (
-                    <Loader2
-                      className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-accent"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Square className="mt-0.5 h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-                  )}
-                  <span
-                    className={
-                      task.status === 'completed'
-                        ? 'min-w-0 break-words text-faint line-through'
-                        : 'min-w-0 break-words text-muted'
-                    }
-                  >
-                    {task.title}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
-
         <div className="shrink-0 border-t border-line bg-surface px-2.5 py-2">
           {sessionIsReadOnly(viewingSession) ? (
             <div
@@ -2198,8 +2112,15 @@ export default function AssistantPanel({
           <AssistantComposer
             variant="docked"
             value={question}
-            onChange={setQuestion}
-            onSubmit={() => void ask(question)}
+            onChange={(next) => {
+              setQuestion(next);
+              pingWatcherActivity('typing');
+            }}
+            onSubmit={() => {
+              pingWatcherActivity('send');
+              void ask(question);
+            }}
+            onFocus={() => pingWatcherActivity('focus')}
             placeholder={
               configured === false
                 ? 'Configure a model backend first'
@@ -2209,6 +2130,7 @@ export default function AssistantPanel({
             }
             ariaLabel={fn ? `Ask about ${fn.name}` : 'Workspace operator question'}
             textareaRef={inputRef}
+            onOpenSettings={onOpenSettings}
             header={
               replyTo ? (
                 <div
@@ -2233,153 +2155,6 @@ export default function AssistantPanel({
             }
             leading={
               <>
-                {showModelControls ? (
-                  <div className="relative flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      aria-haspopup="listbox"
-                      aria-expanded={modelMenuOpen}
-                      aria-label="Model"
-                      title={currentModelId}
-                      onClick={() => {
-                        setVariantMenuOpen(false);
-                        setModelMenuOpen((open) => !open);
-                      }}
-                      className="inline-flex h-6 max-w-[190px] items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                    >
-                      <span className="truncate">
-                        {modelOptionLabel(selectedModelOption, currentModelId)}
-                      </span>
-                      {selectedModelOption?.free ? (
-                        <span className="shrink-0 rounded border border-ok/35 bg-ok/10 px-1 py-px font-mono text-[9px] leading-3 text-ok">
-                          Free
-                        </span>
-                      ) : null}
-                      <ChevronDown className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-                    </button>
-                    {currentVariantOptions.length > 1 ? (
-                      <button
-                        type="button"
-                        aria-haspopup="menu"
-                        aria-expanded={variantMenuOpen}
-                        aria-label="Thinking"
-                        title="Reasoning effort"
-                        onClick={() => {
-                          setModelMenuOpen(false);
-                          setVariantMenuOpen((open) => !open);
-                        }}
-                        className="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                      >
-                        {activeVariantLabel(currentThinking)}
-                        <ChevronDown className="h-3 w-3 text-faint" aria-hidden="true" />
-                      </button>
-                    ) : null}
-                    {modelMenuOpen ? (
-                      <>
-                        <button
-                          type="button"
-                          className="fixed inset-0 z-40 cursor-default"
-                          aria-label="Close model picker"
-                          onClick={() => setModelMenuOpen(false)}
-                        />
-                        <div className="absolute bottom-full left-0 z-50 mb-2 w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-line-strong bg-surface shadow-2xl">
-                          {aiSettings?.profiles?.length ? (
-                            <div className="flex items-center gap-1 overflow-x-auto border-b border-line bg-bg/70 px-2 py-1.5">
-                              {aiSettings.profiles.map((profile) => {
-                                const isActive =
-                                  profile.active ||
-                                  (aiSettings.activeProfileId
-                                    ? profile.id === aiSettings.activeProfileId
-                                    : false);
-                                return (
-                                  <button
-                                    key={profile.id}
-                                    type="button"
-                                    onClick={() => {
-                                      void activateProfile(profile.id, profile.model || undefined).catch(
-                                        (caught) => {
-                                          push(
-                                            caught instanceof Error
-                                              ? caught.message
-                                              : String(caught),
-                                            'error'
-                                          );
-                                        }
-                                      );
-                                    }}
-                                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition-colors ${
-                                      isActive
-                                        ? 'border-accent/50 bg-accent/15 font-medium text-ink'
-                                        : 'border-line bg-surface text-muted hover:border-line-strong hover:text-ink'
-                                    }`}
-                                  >
-                                    <span
-                                      className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-accent' : 'bg-faint'}`}
-                                      aria-hidden="true"
-                                    />
-                                    <span>{profile.name}</span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          ) : null}
-                          <ModelBrowser
-                            className="h-[300px] rounded-none border-0"
-                            models={catalog?.models ?? []}
-                            selectedModel={currentModelId}
-                            selectedThinking={currentThinking}
-                            engineId={effectiveModelEngine}
-                            onChoose={(choice) => {
-                              saveComposerChoice(choice.model, choice.thinking, choice.source);
-                            }}
-                            onDone={() => setModelMenuOpen(false)}
-                          />
-                        </div>
-                      </>
-                    ) : null}
-                    {variantMenuOpen ? (
-                      <>
-                        <button
-                          type="button"
-                          className="fixed inset-0 z-40 cursor-default"
-                          aria-label="Close thinking menu"
-                          onClick={() => setVariantMenuOpen(false)}
-                        />
-                        <div
-                          role="menu"
-                          aria-label="Thinking"
-                          className="absolute bottom-full left-0 z-50 mb-2 w-[132px] rounded-lg border border-line-strong bg-surface p-1 shadow-2xl"
-                        >
-                          {currentVariantOptions.map((option) => (
-                            <button
-                              key={option}
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={variantLabel(currentThinking) === variantLabel(option)}
-                              onClick={() => {
-                                setVariantMenuOpen(false);
-                                saveComposerChoice(
-                                  currentModelId,
-                                  option === 'default' ? '' : option,
-                                  selectedModelOption
-                                    ? modelSourceOf(selectedModelOption)
-                                    : aiSettings?.modelSource
-                                );
-                              }}
-                              className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11.5px] transition-colors hover:bg-raised/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
-                                variantLabel(currentThinking) === variantLabel(option)
-                                  ? 'bg-accent/10 font-medium text-ink'
-                                  : 'text-muted'
-                              }`}
-                            >
-                              {variantLabel(option)}
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    ) : null}
-                  </div>
-                ) : null}
                 <button
                   type="button"
                   aria-label="Agent mode"

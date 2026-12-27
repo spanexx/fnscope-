@@ -229,7 +229,7 @@ Binary name `fnscope`. Clap derive (the derived top-level struct is named `FnSco
 fnscope scan <TARGET_DIR> [--out DIR] [--enrich] [--model NAME] [--include GLOB]... [--exclude GLOB]...
 fnscope [TARGET_DIR] | fnscope open [TARGET_DIR] [--port 4310] [--host 127.0.0.1] [--no-watch] [--invoke simulate|node|python|go|rust]
 ```
-Default out `.fnscope`, default port 4310. `open` scans first, then serves; watcher polls a directory fingerprint every 500ms and rescans on change. Print concise progress lines. Exit non-zero with a readable error on failure.
+Default out `.fnscope`, default port 4310. `open` scans first, then serves; watcher polls a directory fingerprint every 750ms and rescans on change. Print concise progress lines. Exit non-zero with a readable error on failure.
 
 ## 7. Directories owned by orchestrator (do not edit)
 
@@ -1598,6 +1598,36 @@ Store helpers (additive): `get_or_create_assistant_session(scope_id)`,
 `recall_assistant_messages(session_id, query)`, `reset_assistant_focus(session_id)`,
 `set_assistant_settings(session_id, token_ceiling, compaction_mode)`.
 
+### 28.1a Multi-owner sessions (schema 28, additive 2026-12-24)
+
+Store schema 28 rebuilds `assistant_sessions` with `owner_key TEXT NOT NULL DEFAULT 'main'`
+and `UNIQUE(scope_id, owner_key)` instead of `scope_id UNIQUE`; existing v27 rows migrate
+as `main`. `AssistantSession` gains `pub owner_key: String` (`main` for the human thread,
+`watcher:<id>` for a watcher). Schema 28 is idempotent and preserves child rows through the
+`assistant_sessions(id)` foreign keys.
+
+```rust
+pub const STORE_SCHEMA_VERSION: i64 = 28;
+pub const MAIN_SESSION_OWNER: &str = "main";
+
+pub fn get_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str)
+    -> Result<Option<AssistantSession>>;
+pub fn get_or_create_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str)
+    -> Result<AssistantSession>;
+pub fn get_or_create_assistant_session_for_owner_with_defaults(&self, scope_id: &str,
+    owner_key: &str, token_ceiling: i64, compaction_mode: &str) -> Result<AssistantSession>;
+pub fn delete_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str)
+    -> Result<bool>;
+```
+
+- Existing helpers (`get_assistant_session`, `get_or_create_assistant_session`,
+  `get_or_create_assistant_session_with_defaults`) operate on `owner_key = "main"`.
+  Owner keys are trimmed and must not be empty.
+- Engine bindings remain keyed by `(engine_id, assistant_session_id)`, so each owner has
+  its own per-engine binding and deletion cascades to messages, scopes, runs and bindings.
+- The server watcher reset route deletes the watcher owner's session for the project
+  (`watchers::session_owner(id) == "watcher:<id>"`) after clearing its scope state.
+
 ### 28.2 HTTP
 
 `GET /api/assistant/session?scopeId=<canonical-root>` — 200:
@@ -1620,6 +1650,11 @@ the same shape. Invalid ceiling/mode → 400.
 `"sessionId": String`, `"userSeq": i64`, `"assistantSeq": i64`, `"assistantStatus": String`.
 Existing `ok`, `answer`, `error`, `context` and status codes are unchanged. Wave 4 (§42) removed
 the active `actions` response field; historical archives still expose `actions` on message rows.
+
+`POST /api/scopes/{id}/assistant` returns `409 Conflict` (JSON `AssistantResponse` with `ok:false`)
+when another assistant turn is already in flight for that project's `main` session, before
+persisting or calling the model. A late `session.idle` from a prior aborted turn is ignored until
+the current turn reports busy, creates an assistant message or finishes.
 
 `POST /api/scopes/{id}/assistant/cancel` — cancels every live agent turn whose project root
 matches that scope and returns `{"ok":true,"cancelled":N}` with the number of live turns; an
@@ -1789,6 +1824,13 @@ arguments passed validation; §37 replaces that deferral with `UiBridgeTransport
 `fnscope-actions` fallback entirely: only native tool calls reach the validator, dispatcher and
 observation log. A provider without native tool calling receives plain prose only.
 
+Provider-facing function names are wire-safe: `ToolSpec::to_openai` and native replay of assistant
+tool calls render canonical dotted names through `tool_names::wire_tool_name` (characters outside
+`[A-Za-z0-9_-]` become `_`, so `code.run` is sent as `code_run`; strict OpenAI-compatible providers
+reject dots with HTTP 400). The canonical name stays in the registry, transcript, discovery, MCP
+and this contract; `FenceModel` maps returned call names back through `resolve_tool_name` against
+the advertised list before the controller sees them, so both `code_run` and `code.run` dispatch.
+
 ## 32. Suspended permissions and plan/build modes (2026-12-11, additive to 0.16.4)
 
 `AssistantRequest` gains `mode` (`plan` or `build`, default `build`). The scope stores the mode;
@@ -1797,11 +1839,34 @@ destructive terminal and blueprint-delete actions are `ask`.
 
 Permission rules are ordered and last-match-wins with the lattice `deny > ask > allow`. The server
 policy has a broad allow followed by `ask` rules; `plan` starts from deny and allows read/list,
-check, scan, invoke, terminal read/open and all `ui.*`.
+check, invoke, terminal read/open and all `ui.*`. A shared mutability classifier
+(`catalog::is_mutating` delegating to the argument-aware `opencode::tool_is_mutating`) overrides
+the plan and limited allow-lists, so `workspace.scanProject` (a store/graph rescan) is mutating:
+plan neither advertises nor allows it (`Policy::plan` and `catalog::tools_for_mode("plan")` exclude
+it). Mode and access spellings are normalized case- and whitespace-insensitively once
+(`agent::mode::is_plan_mode` / `is_limited_access`), so `" PLAN "` and `" LIMITED "` choose the
+same policy as their lowercase forms.
 
-When a server-owned tool evaluates to `ask`, the controller emits `PermissionAsked` and blocks on a
-reply channel inside the active tool task. The scope stays open (`Scope open - Waiting for
-approval`). The UI posts:
+Per-session policy is applied through `ServerPermission::with_policy(&allowed_tools, read_only)`.
+An empty allowlist admits every tool; a non-empty set admits only listed tools, matching canonical
+dotted names and the `fnscope_`/underscore spellings used by MCP and OpenCode. The hard read-only
+flag denies every mutating tool (through the argument-aware shared classifier) and native
+shell/edit (`shell`, `bash`, `edit`, `write`, `patch`) even under full access or a remembered
+"Always" rule. Both denials surface as the typed `permission` error naming the tool. `TurnInput`,
+`CodeContext` and `McpContext` carry the fields into the built-in turn, delegated children, nested
+Code Mode calls and the stateless MCP/REST bridge. When an allowlist is set, Code Mode's signature
+index, `fnscope.list()` and `fnscope.describe()` expose only allowed tools (the outer `code.run`
+entry stays exempt so nested calls can still be evaluated); the gate enforces the same allowlist
+before dispatch.
+
+When a server-owned tool evaluates to `ask`, the gate reports whether a UI stream can answer it
+(`PermissionGate::can_prompt`; `ServerPermission::approvals_available()` requires a live SSE
+stream attached for that gate's assistant session and is false for headless/stateless callers).
+With no session-matched stream the dispatcher fails closed before notifying the observer, returning
+a `permission_unavailable` observation ("approval requires an attached UI stream") and persisting
+no `PermissionAsked` or `PermissionReplied` event. With an attached stream, the controller emits
+`PermissionAsked` and blocks on a reply channel inside the active tool task. The scope stays open
+(`Scope open - Waiting for approval`). The UI posts:
 
 `POST /api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}`
 body `{ "reply": "once" | "always" | "reject", "feedback": "optional" }`
@@ -1815,6 +1880,12 @@ body `{ "reply": "once" | "always" | "reject", "feedback": "optional" }`
 Deferred UI actions are checked too: `plan` denies a mutation with an `ActionFailed` observation
 and never archives it as an action. In Wave 2 (§37) frontend tools execute inside the active scope
 through the bridge after the same permission check; no action is deferred or archived.
+
+Limited access (`access: "limited"`) asks before mutating tools (via the shared classifier,
+argument-aware: simulated `workspace.invokeFn` (`live: false`) and `workspace.generateCode`
+(`dryRun: true`) remain reads) and fails closed as `permission_unavailable` when no session-matched
+UI stream can answer. The stateless REST and MCP routes are headless and never wait for an
+approval.
 
 ## 33. Real mutations, code bodies, live invoke and diagnostics (2026-12-11, additive to 0.16.4)
 
@@ -2204,6 +2275,9 @@ pub trait UiBridgeTransport: Send + Sync {
 - `todo_write` keeps the turn honest without blocking forever: a text-only final reply with open
   tasks is nudged at most twice, then seals `final` with the exact model text. The unfinished-answer
   rewrite and the deferred-batch nudge remain removed.
+- A final reply containing raw `instrument:` tool-call text is never accepted as a final answer:
+  the controller retries at most twice with a corrective system message and otherwise seals
+  `error` without persisting the raw trace. History selection also drops raw-trace assistant rows.
 - `ScopeSealed.reason` is one of `final`, `cancelled`, `step_limit`, `error` or
   `permission_denied`; the store validates the same set. A cancellation keeps no invented final
   text; a final reply is emitted byte-for-byte.
@@ -2715,7 +2789,11 @@ Annotations (schema 22):
 - `Annotation { id, targetKind, targetId, targetName?, title, body, status, author,
   changeId?, resolvedBy?, createdAt, updatedAt }`; statuses `open | stale | in_progress |
   resolved | dismissed` (`open` + `stale` + `in_progress` are active). `resolvedBy` is
-  only `user` or `apply`; agents can never resolve, dismiss or edit annotations.
+  only `user` or `apply`. Agents may create open annotation notes authored `agent`
+  (`annotation.note`), reply with `planned` proposals, and move only their own notes
+  between `open` and `in_progress` (`annotation.setStatus`/`annotation.markInProgress`),
+  starting from one of those two states; they can never resolve, dismiss or edit annotations, change a
+  user-authored annotation's status, or reopen an agent note closed by a human.
   `AnnotationReply { id, annotationId, author, body, status, changeId?, createdAt }`;
   agent replies must be `status: "planned"` proposals, user replies are `note`.
   `AnnotationCounts { open, stale, inProgress, resolved, dismissed, active }`
@@ -2724,13 +2802,14 @@ Annotations (schema 22):
   open/stale targets move to `in_progress` (UI marks on send, server auto-marks after
   accepting a turn; resolved/dismissed history is never overwritten). Route
   `POST /api/scopes/{id}/annotations/{annotation_id}/in-progress` exists for the UI
-  send path and agent tool `annotation.markInProgress` lets the assistant mark active
-  annotations working; no agent resolve/dismiss tool exists.
+  send path; agent tools `annotation.markInProgress`/`annotation.setStatus` move only
+  the assistant's own active notes; no agent resolve/dismiss tool exists.
 - Store schema 22 adds `annotations` and `annotation_replies` (cascade/forget cleanup),
-  `create_annotation`, `list_annotations(root, Option<filter>)` (`active` includes
-  open+stale), `get_annotation`, `annotation_replies`, `annotation_detail`,
-  `annotation_counts`, `update_annotation`, `set_annotation_status`,
-  `add_annotation_reply`, `link_annotation_change`.
+  `create_annotation`, `create_annotation_note`, `list_annotations(root, Option<filter>)`
+  (`active` includes open+stale), `get_annotation`, `annotation_replies`,
+  `annotation_detail`, `annotation_counts`, `update_annotation`,
+  `set_annotation_status`, `set_annotation_status_by_agent`, `add_annotation_reply`,
+  `link_annotation_change`.
 - HTTP: `GET|POST /api/scopes/{id}/annotations`, `GET|PUT
   /api/scopes/{id}/annotations/{annotation_id}`, `POST .../reply` (user note),
   `POST .../resolve` (explicit user click, resolvedBy user), `POST .../dismiss`,
@@ -2743,11 +2822,13 @@ Annotations (schema 22):
 - Annotation turn guard: `answer_in_scope` detects annotation context (context ref or
   `@annotation`) and the built-in loop registers only `catalog::tools_for_annotation_turn()`
   — read/inspect tools plus `goal.*`/`skill.*`/`plan.*` reads and
-  `annotation.list/get/reply`; workspace writes, schema mutations, terminal runs,
-  scan/generate/invoke, MCP and sub-agent delegation are hard-blocked for that turn.
-  External/OpenCode native `bash` is guarded by the same policy block in prompt
-  context (policy-level, not an OS hard block; stated in docs/UI).
-- Agent tools: `annotation.list`, `annotation.get`, `annotation.reply` (planned only;
+  `annotation.list/get/note/reply/setStatus/markInProgress`; workspace writes, schema
+  mutations, terminal runs, scan/generate/invoke, MCP and sub-agent delegation are
+  hard-blocked for that turn. External/OpenCode native `bash` is guarded by the same
+  policy block in prompt context (policy-level, not an OS hard block; stated in docs/UI).
+- Agent tools: `annotation.list`, `annotation.get`, `annotation.note` (creates an open
+  `agent` note), `annotation.reply` (planned only), `annotation.setStatus` (`open` or
+  `in_progress`, own active notes only), `annotation.markInProgress` (same authority;
   no resolve/edit tool). Plan mode advertises annotation.list/get only.
 - CLI read-only: `fnscope annotation list --path DIR [--status active|all|...] [--json]`
   and `fnscope annotation show --path DIR --id ID [--db FILE] [--json]`.
@@ -2756,7 +2837,9 @@ Annotations (schema 22):
   folded rows with lazy replies, explicit Resolve/Dismiss/Reopen, and "Send to
   assistant"/"Send all open to assistant" dispatching
   `fnscope:annotation-to-assistant` (attaches annotation context chip + fills prompt,
-  never auto-sends). Focused target annotations join `In this view` focus candidates.
+  never auto-sends). Inline popovers and overview rows label assistant-authored notes
+  with an `Agent note` badge. Focused target annotations join `In this view` focus
+  candidates.
 - Top-bar `Workspace` dropdown (follow-up): the former Goal trigger is replaced by a
   `Workspace` menu (`aria-label="Workspace menu"`) with items Goal, Annotations,
   Skills, Types / Models and Plan by patch; each opens the project workspace directly
@@ -3003,7 +3086,9 @@ pub fn update_agent_session(&self, project_scope_id: &str, id: &str,
   `s<assistantSeq>`).
 - HTTP: `GET /api/scopes/{id}/sessions` -> `{ sessions: AgentSessionView[] }`;
   `GET /api/scopes/{id}/sessions/{session_id}/events` -> the `ScopeEventsResponse`
-  projection of that session's event scope (404 unknown).
+  projection of that session's event scope (404 unknown). Optional `?scopeId=s<N>`
+  selects an earlier archived turn scope in the same owner session, and `?after=<seq>`
+  returns events newer than that seq.
 - `AssistantRequest.targetSessionId?: String`: a `read_only` (subagent) or
   `supervised` (watcher) target returns HTTP 403 `{ok:false,error}`; unknown 404;
   interactive main proceeds. This enforces read-only on the server, not only the UI.
@@ -3029,9 +3114,16 @@ pub fn update_agent_session(&self, project_scope_id: &str, id: &str,
   so the following watcher work can extend it deliberately); Step ids are positional
   `step-N` (1-based) in this tree.
 
-## 53. Persistent read-only watchers (Phase 4) (2026-12-19, additive)
+## 53. Persistent read-only watchers (Phase 4: presence, countdown, auto-continue) (2026-12-19, additive)
 
-Store schema 27 adds three tables; profiles are global, state and findings are per project:
+Store schema 27 adds three tables; profiles are global, state and findings are per project.
+Schema 28 adds `assistant_sessions.owner_key` with unique `(scope_id, owner_key)` (§28.1a) so
+the persistent watcher session can coexist with the human `main` session. Schema 29 adds
+nullable `assistant_messages.origin` (`watcher:<id>` for turns dispatched by a watcher;
+`NULL` for human turns), carried through `AssistantMessage.origin`,
+`AssistantRequest.origin` and `AssistantMessageView.origin` (omitted when `None`), and
+`set_assistant_origin(session_id, seq, origin)` stamps both the user and assistant rows of
+one turn.
 
 ```rust
 pub struct WatcherProfile { id, name, enabled, engine_id, model, thinking,
@@ -3041,36 +3133,153 @@ pub struct WatcherScopeState { project_scope_id, watcher_id, enabled,
     last_session_id, consecutive_turns, last_finding, updated_at }
 pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
     title, detail, created_at, resolved_at }
+pub struct CountdownView { watcher_id, state, remaining_seconds, total_seconds, prompt }
+pub struct StopView { reason, message, at }
 ```
 
 - `watcher_profiles(id PK)`, `watcher_scope_state(project_scope_id, watcher_id PK)`,
   `open_findings(project_scope_id, watcher_id, finding_key PK)`. Scope state and
   findings are deleted with the project; profiles stay.
 - Methods: `create_watcher_profile` (empty id -> `wat_<hex>`), `list_watcher_profiles`,
-  `get_watcher_profile`, `update_watcher_profile` (COALESCE fields),
+  `get_watcher_profile`, `update_watcher_profile` (nullable COALESCE fields; a present empty
+  `model` or `thinking` clears that override to `NULL`, while `None` leaves it unchanged),
   `delete_watcher_profile`, `set_watcher_scope_enabled`,
   `reset_watcher_scope_state`, `list_watcher_scope_states`, `get_watcher_scope_state`,
   `upsert_open_findings` (by key, reopens), `list_open_findings` (open only, optional
-  watcher filter), `resolve_open_finding`.
-- HTTP: `GET|POST /api/watchers`, `PUT|DELETE /api/watchers/{id}`,
+  watcher filter), `resolve_open_finding`; schema 29 also
+  `set_assistant_origin(session_id, seq, origin)`.
+- HTTP: `GET|POST /api/watchers` (create normalizes blank `model`/`thinking` to absent),
+  `PUT|DELETE /api/watchers/{id}` (a present blank `model`/`thinking` clears the saved
+  override; an absent field is preserved),
   `GET /api/scopes/{id}/watchers` (`{ watchers: [{ profile, enabled, lastSessionId?,
-  consecutiveTurns, lastFinding? }] }`),
+  consecutiveTurns, lastFinding?, countdown?, stop? }] }`), where
+  `countdown = { watcherId, state: "running" | "paused", remainingSeconds, totalSeconds,
+  prompt }` and `stop = { reason, message, at }`,
   `POST /api/scopes/{id}/watchers/{watcher_id}/enable` `{enabled}`,
-  `POST .../run`, `POST .../reset`.
-- The run is deterministic and spends no model call: it checks empty schemas,
-  dangling schema relations, draft edges to unknown targets, unreviewed graph changes
-  and active annotations, stores findings in `open_findings`, enables the watcher for
-  the project and returns
+  `POST .../run`, `POST .../reset`,
+  `POST /api/scopes/{id}/watchers/{watcher_id}/countdown` `{action: "pause" | "resume" |
+  "cancel" | "take_over"}` -> `{ok, countdown?}` for pause/resume, `{ok, prompt}` for
+  take_over (404 when no active countdown, 400 on an unknown action), and
+  `POST /api/scopes/{id}/assistant/activity` `{kind?: "typing" | "focus" | "send" | "edit"}`
+  -> `{ok, paused}` (number of countdowns paused). Reset clears the scope state and deletes
+  the persistent `watcher:<id>` assistant session for the project when one exists.
+- `GET /api/scopes/{id}/watchers/{watcher_id}/session` returns camelCase
+  `{ watcherId, session, messages, agentSession }` for the `watcher:<id>` owner session
+  keyed by `session_scope_key(scope)`: `session` and `agentSession` are `null` and
+  `messages` is `[]` when no session exists yet, and an unknown watcher is 404.
+  `scoped_agent_session_events` resolves the target assistant session from the session
+  row's `owner_key` (`main`, `watcher:<id>`, `subagent:<id>`) before loading events for
+  its `event_scope_id`; `?scopeId=s<N>` loads an earlier turn's scope in that owner
+  session so the watcher viewer can show every archived message with its own trace.
+- The assistant panel renders a watcher session from the owner transcript
+  (`hydrateWatcherTurns`), attaching each assistant message's `s<seq>` events and
+  treating terminal messages/sessions as sealed rather than live working scopes.
+- `POST /api/scopes/{id}/watchers/{watcher_id}/chat` `{ message }` runs one bounded
+  read-only human chat turn in the watcher's own persistent `watcher:<id>` session (same
+  engine selection, plan/limited read-only policy, allowlist, tool mode and transcript)
+  and returns the refreshed session payload plus `{ ok: true }`. Human chat user and
+  assistant rows stay unstamped (`origin` absent); automatic wake rows keep
+  `watcher:<id>` origin. Chat resets that watcher's human-activity streak and preempts
+  its countdown before running, and never parses a verdict, persists findings or updates
+  watcher scope state. A failed turn interrupts the placeholder, marks the mapped
+  `agent_sessions` row `failed` and returns an error; a successful turn updates that row.
+- `GET /api/scopes/{id}/findings` (optional `?watcher=<id>`) lists unresolved findings
+  newest first as `{ findings: [{ watcherId, key, severity, title, detail, createdAt }] }`.
+  Unknown scopes return 404; a server without a store returns an empty list.
+- The run always starts with zero-token deterministic checks (empty schemas, dangling
+  schema relations, draft edges to unknown targets, unreviewed graph changes, active
+  annotations). Built-in, OpenCode and compliant external adapters then spend one bounded
+  LLM turn and return
   `{ ok, verdict, rationale, nextPrompt?, findings: [{key,severity,title,detail}],
-  sessionId? }`. Verdict is `halt` with any error finding, `nudge` with any other
-  finding, else `complete`; `nextPrompt` is staged for the composer and is suppressed
-  for `audit_only` mode. Nothing is ever sent automatically.
-- UI: watcher settings tab (profile CRUD, allowed-tools grid with mutating tools
-  locked, reset session) and a supervisor strip with Run check now, verdict/findings
-  and Stage prompt.
-- The LLM watcher wake in an isolated persistent session, presence-aware countdown,
-  auto-continue dispatch and multi-watcher veto are the next item; the read-only
-  policy for that wake is plan mode plus limited access.
+  sessionId? }`; without a Built-in backend, or on an unregistered/incapable engine, the
+  wake fails closed as `halt` with a `watcher-model-unavailable` /
+  `watcher-engine-blocked` finding and no model call. Verdict is `halt` with any error
+  finding (or a malformed model reply,
+  recorded as `watcher-malformed-verdict`), `nudge` with any other finding, else `complete`; `nextPrompt`
+  is staged for the composer and is suppressed for `audit_only` mode. Nothing is ever
+  sent automatically.
+- The LLM turn runs through `agent::run` in `plan` mode, `limited` access, hard
+  read-only and the profile allowlist (empty allowlist resolves to a no-tools sentinel
+  rather than "allow all"), in the persistent `watcher:<id>` session keyed by
+  `(scope_id, owner_key, engine_id)`, with standing instructions in the ambient system
+  slot. The mapped `watcher:<id>` `agent_sessions` row is created/updated, `session_id`
+  is returned and stored on the scope state, and reset deletes both its assistant and
+  agent sessions. A failed turn halts with a `watcher-turn-failed` finding and never wakes
+  again recursively.
+- External NDJSON adapters declare `EngineCapabilities.readOnly` (`readOnly` in the manifest
+  `capabilities` object; serde default false). A watcher on an external engine is allowed only
+  when that capability is true and the command resolves; otherwise the wake fails closed with
+  `watcher-engine-blocked` before the adapter is spawned. The turn request line gains
+  `readOnly`, `allowedTools`, `parentSessionId` and `parentActionId`, and the adapter's
+  `mcpUrl` carries `?watcher=<id>` so fnscope-side MCP policy is enforced independently of
+  the adapter. An adapter turn that reports a workspace write during a read-only watcher run
+  is refused as `watcher-turn-failed` instead of accepting its verdict.
+- OpenCode watchers (Phase 3 Option B): each watcher gets its own sidecar and temp
+  key (`watcher_scope_key(project_scope_id, watcher_id)`) with a generated config whose
+  permission map is deny-by-default (`*: deny`, native reads allowed, bash/edit/write/
+  patch/webfetch/task denied, only the watcher's non-mutating allowlisted `fnscope_*`
+  tools allowed; Code Mode allows only `fnscope_code_run`, whose nested calls stay
+  bounded by the MCP watcher policy). Its MCP URL carries `?watcher=<id>`, the sidecar
+  never uses CLI tool mode, and an unexpected permission event is checked with the
+  watcher's hard read-only + allowlist policy in headless mode, so it rejects at once
+  instead of waiting for an approval. Main-session OpenCode config is unchanged
+  (`*: allow` with asks per mutating tool). `EngineCapabilities.readOnly` is true for
+  Built-in and OpenCode and opt-in via the manifest for external adapters.
+- Watcher MCP policy: `GET .../agent/tools`, `POST .../agent/tools/call` and the MCP route
+  accept `?watcher=<id>`; when present the bridge context is forced to that profile's
+  `plan`/`limited`, hard read-only and resolved allowlist policy (and the watcher's assistant
+  session) regardless of the request body's mode/access.
+- A watcher is woken automatically only after a main turn seals clean with
+  `ScopeSealed { reason: "final" }`; cancellation, error, step limit and `session.idle`
+  never wake it. `maxConsecutiveTurns` bounds automatic wakes (a blocked wake records
+  `watcher-turn-limit` without calling the model and without counting a turn); human activity
+  resets the streak. Built-in, OpenCode and compliant external adapters run in order.
+  Multi-watcher cycles are sequential and
+  deterministic (`watcher_profiles` ordered by `created_at ASC, id ASC`), and every verdict
+  for one seal is collected before any countdown or veto decision.
+- Auto-continuation: after a clean final seal all eligible watcher verdicts are collected
+  first. Any `halt` vetoes every auto-continue from that seal and records a `halt` stop
+  notice for each affected watcher. Otherwise a watcher with `mode == "auto_continue"`, a
+  non-empty `nextPrompt`, and a still-allowed streak schedules an in-memory countdown
+  (`countdown_seconds` clamped to 3600) keyed by `(scope, watcher)`. The countdown task
+  polls presence every 250 ms; when it reaches zero it dispatches the prompt through the
+  normal assistant route with `origin: "watcher:<id>"`, so both archived rows carry that
+  origin. Watcher-origin turns do not reset the streak or preempt other countdowns, so
+  the cap applies; human turns reset the streak and cancel pending countdowns (`human`).
+  `presenceAware` countdowns pause on `/assistant/activity`. Every stop (halt, activity,
+  paused, cancelled, take_over, human, turn_limit, dispatch_failed, disabled) records a
+  `stop` notice that wakes the human; resume, a successful manual run and reset clear it.
+  Countdowns are ephemeral: a server restart leaves no automatic turn behind. An automatic
+  `auto_continue` wake whose parsed `nextPrompt` equals the previous automatic watcher verdict's
+  prompt halts with a `watcher-repeated-prompt` error finding instead of scheduling another turn.
+  Watcher model history excludes the watcher's own earlier automatic verdict turns, and the latest
+  reply excerpt keeps both its opening and conclusion.
+- UI: the dedicated `WatchersDialog` workspace modal is the full manager, opened from
+  AI Settings → Watchers and from the compact watcher sticker. It lists profiles with a
+  New watcher flow, enable switch, Run check now, Reset session, Open in assistant,
+  countdown controls (Pause/Resume/Cancel/Take over), findings, a staged-prompt Stage
+  action (enabled only when a non-empty `nextPrompt` exists; `complete` and `audit_only`
+  never stage) and a direct human chat composer backed by `POST .../chat`. Session and
+  Profile panes stay mounted while hidden; the Profile tab extracts
+  `WatcherProfileEditor` (name, instructions, tools, model, reasoning, supervisor engine)
+  and exposes Built-in, the inherited active engine and every available runtime while
+  disabling unavailable ones. Session transcript polls and refreshes on selection, run
+  and chat, with origin/status badges; manual runs dispatch `fnscope:watcher-run` and
+  `fnscope:open-session` `{sessionId}` opens the assistant on that session. The compact
+  `WatcherSticker` polls scope watchers for its summary dot and opens the dialog on the
+  most relevant profile (running countdown → stop notice → first enabled → first row);
+  run/countdown/findings/staging controls live in the dialog. `AssistantPanel` accepts
+  inline `stickers` and pins them inside the panel's left edge when floating or popped
+  out (the pop-out window owns its stickers); docked stickers stay on the panel's outer
+  edge beside the compact `TasksSticker`, whose popover opens right while inline, and
+  the main window renders no abandoned duplicate docks. The manual run notice keeps its
+  fail-closed headline and appends the first error finding detail when present; composer
+  focus/typing/send still pings `/assistant/activity`, and tasks live only in the tasks
+  sticker, not above the composer. Turns with a `watcher:<id>` origin show a Watcher
+  badge in the thread, and archived watcher turns merge into a live SSE placeholder
+  once final.
+- OpenCode isolation Option B (D-75) and Phase 5 multi-watcher ordering and external
+  NDJSON watcher parity are implemented.
 
 ## 54. Token quick wins: bounded goal payloads, compact echoes, tool-name resolution (2026-12-19, additive)
 
@@ -3144,7 +3353,9 @@ suffix match (`upsertDraft` -> `blueprint.upsertDraft`); unique whole-name case-
 match. Ambiguous or unknown input returns `None`. The resolver is used by the live
 `DiscoverHandler` for `tools.discover`, by `discover_schemas`, and by MCP dispatch in
 `mcp_bridge::call_tool` (helper `mcp::resolve_registry_tool_name`). `tools/list` advertises
-only canonical names.
+only canonical names. `tool_names::wire_tool_name` is the inverse for provider transport: it
+replaces characters outside `[A-Za-z0-9_-]` with `_`, and `resolve_tool_name` maps the wire name
+back (`code_run` -> `code.run`).
 
 ### Assistant token headline
 
@@ -3194,9 +3405,15 @@ process (startup-only, like `FNSCOPE_OPENCODE_MODEL`) and the view flags the ove
 - REST dispatcher `POST /api/scopes/{id}/agent/tools/call` accepts optional `mode` and
   `access` (an unknown access level is 400). `mode: "plan"` rejects a mutating call with
   403; `opencode::tool_is_mutating` accepts both canonical dotted names
-  (`workspace.write_file`) and OpenCode/MCP underscore names. A successful mutating call
+  (`workspace.write_file`) and OpenCode/MCP underscore names, with
+  `workspace.scanProject` classified as mutating. A successful mutating call
   triggers a workspace rescan before returning so the UI reflects the change. `limited`
-  remains prompt plus OpenCode's `bash: ask` permission.
+  asks on mutating tools through `ServerPermission`; the REST/MCP callers are headless, so
+  an ask fails closed as `permission_unavailable` immediately instead of waiting.
+  OpenCode's generated permission config derives one `ask` per mutating catalog tool plus
+  `ask` for native `bash`/`edit`/`write`/`patch`/`webfetch`/`task`, and the driver answers
+  each ask through the same `ServerPermission` policy, failing closed with
+  `permission_unavailable` when no session-matched UI stream is attached.
 - CLI: `FNSCOPE_DB` and `FNSCOPE_SCOPE` supply defaults for `--db` and the scope/path
   (a bare id selects the default scope; `ID=PATH` stays an override).
   `fnscope tool list` (grouped names, or raw JSON with `--json`) and
@@ -3316,8 +3533,10 @@ budget and a 600 s approval wait. A result over the inline budget returns `trunc
 flag. Plan mode denies mutating nested calls before dispatch (reads and `[ui]` still run);
 limited access asks through the persisted `PermissionAsked` event keyed by the nested call
 id, answered `once`/`always`/`reject` through `POST .../permissions/{call_id}`, and the
-script clock pauses while the prompt is open. With no live SSE client the host fails closed
-with `permission_unavailable` instead of publishing an unanswerable prompt.
+script clock pauses while the prompt is open. With no live SSE stream for the gate's session
+(or for a headless caller) the dispatcher fails closed before notifying the observer,
+returning `permission_unavailable` ("approval requires an attached UI stream") instead of
+publishing or persisting an unanswerable prompt.
 
 **Rescan.** At script end, if any successful filesystem-mutating call ran
 (`workspace.write_file`, `patch_file`, `scanProject`, `invokeFn`, `applyFix`,
@@ -3402,4 +3621,27 @@ Desktop window lifecycle (Tauri shell): `list_panel_windows` and `focus_panel_wi
 registered and allowlisted in `apps/desktop/src-tauri/permissions/app.toml`, and destroying
 a `fnscope-panel-*` native window emits `fnscope-panel-closed` with the panel id so the
 main shell docks orphaned panels back safely (drift D-70).
+
+## 57. Composer model picker env override reflection (2026-12-25, additive)
+
+`FNSCOPE_OPENCODE_MODEL` forces a `provider/model` for OpenCode turns. The browser reflects
+that override instead of silently ignoring the saved selection:
+
+```rust
+impl OpencodeManager {
+    /// The `provider/model` forced by `FNSCOPE_OPENCODE_MODEL`, when one is set.
+    pub fn model_env_override(&self) -> Option<String>;
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct AiSettingsView {
+    // ...existing fields...
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_model_env_override: Option<String>,
+}
+```
+
+`GET /api/ai/settings` populates `opencodeModelEnvOverride` when the environment override is
+active; it is omitted otherwise so older clients and saved files are unaffected. The composer
+trigger tooltip and picker footer surface the override to the user.
 

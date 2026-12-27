@@ -179,6 +179,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut tasks: Vec<TaskItem> = config.initial_tasks.clone();
     let mut tasks_complete_nudged = false;
     let mut empty_reply_retries = 0u32;
+    let mut raw_trace_retries = 0u32;
     let mut pending_task_nudges = 0u32;
 
     for step in 1..=config.max_steps.max(1) {
@@ -287,6 +288,43 @@ pub fn run<M: AgentModel, S: EventSink>(
         let reasoning = model.last_reasoning();
         let (text, calls) = match reply {
             ModelReply::Final(text) => {
+                if looks_like_raw_tool_trace(&text) {
+                    let summary = "The model wrote a tool call as plain text instead of calling the tool; retrying.".to_owned();
+                    let full_text = reasoning
+                        .clone()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_else(|| summary.clone());
+                    sink.emit(AgentEvent::ThoughtCompleted {
+                        step,
+                        duration_ms: thought_started.elapsed().as_millis() as u64,
+                        summary,
+                        full_text: Some(full_text),
+                    });
+                    if raw_trace_retries < MAX_RAW_TOOL_TRACE_RETRIES {
+                        raw_trace_retries += 1;
+                        transcript.push(TranscriptMessage::system(
+                            "Your previous message printed raw tool-call syntax as text instead of using the native tool interface. Never print `instrument:` lines or tool arguments as prose. Call the tool natively, or write a concise plain-English final answer.",
+                        ));
+                        continue;
+                    }
+                    let error =
+                        "The assistant returned raw tool-call text instead of a final answer."
+                            .to_owned();
+                    sink.emit(AgentEvent::ActionFailed {
+                        call_id: format!("model-step-{step}"),
+                        error: error.clone(),
+                        retryable: false,
+                    });
+                    return finish(
+                        sink,
+                        ControllerOutcome {
+                            answer: format!("The assistant could not continue: {error}"),
+                            reason: SealingReason::Error,
+                            steps: step,
+                            transcript,
+                        },
+                    );
+                }
                 let summary = thought_summary(reasoning.as_deref(), &text);
                 let full_text =
                     complete_thought(reasoning.as_deref(), &streamed_thought, &text, &summary);
@@ -318,7 +356,14 @@ pub fn run<M: AgentModel, S: EventSink>(
                     },
                 );
             }
-            ModelReply::ToolCalls { text, calls } => (text, calls),
+            ModelReply::ToolCalls { text, calls } => {
+                let text = if looks_like_raw_tool_trace(&text) {
+                    String::new()
+                } else {
+                    text
+                };
+                (text, calls)
+            }
         };
         let summary = thought_summary(reasoning.as_deref(), &text);
         let full_text = complete_thought(reasoning.as_deref(), &streamed_thought, &text, &summary);
@@ -734,8 +779,35 @@ pub fn run<M: AgentModel, S: EventSink>(
 /// Maximum continuation nudges before a text-only reply with open tasks seals.
 const MAX_PENDING_TASK_NUDGES: u32 = 2;
 
+/// True when a final reply contains raw tool-call trace lines such as
+/// `instrument: todo_write` instead of a native tool call or plain answer.
+pub fn looks_like_raw_tool_trace(text: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim_start();
+        let rest = trimmed
+            .strip_prefix("instrument:")
+            .or_else(|| trimmed.strip_prefix("Instrument:"));
+        let Some(rest) = rest else {
+            return false;
+        };
+        let name = rest
+            .trim_start()
+            .split(|c: char| c.is_whitespace() || matches!(c, '{' | '(' | '['))
+            .next()
+            .unwrap_or("");
+        !name.is_empty()
+            && (name.contains('.') || name.contains('_'))
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+    })
+}
+
 /// Empty provider replies retried before the turn seals an error.
 const MAX_EMPTY_REPLY_RETRIES: u32 = 3;
+
+/// Raw tool-syntax final replies retried before the turn seals an error.
+const MAX_RAW_TOOL_TRACE_RETRIES: u32 = 2;
 
 /// Titles of the tasks that are not completed yet, in list order.
 fn open_task_titles(tasks: &[TaskItem]) -> Vec<String> {

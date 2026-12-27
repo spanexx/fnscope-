@@ -31,9 +31,15 @@ Phases: 1) Types/Models schema 21, 2) Annotations schema 22, 3) Change Blueprint
 - Model `Annotation { id, target_kind, target_id, target_name?, title, body, status, author,
   change_id?, resolved_by?, created_at, updated_at }` and `AnnotationReply { id, annotation_id,
   author, body, status ("planned" for agent proposals, "note" for replies), change_id?, created_at }`.
-  Statuses: `open`, `stale`, `resolved`, `dismissed`; `open + stale` are active. `resolved`
-  authority is only verified Change Blueprint apply/rescan or an explicit user click;
-  agents may add replies/proposals (`planned`) only and can never resolve/dismiss/edit.
+  Statuses: `open`, `stale`, `in_progress`, `resolved`, `dismissed`; `open + stale +
+  in_progress` are active. Annotations start as user intent (`author: "user"`). Agents may
+  add `planned` proposal replies, create their own open notes (`annotation.note`, fixed
+  `author: "agent"`), and move only their own notes between `open` and
+  `in_progress` (`annotation.setStatus` / `annotation.markInProgress`), starting from
+  one of those two states. Agents can never
+  resolve, dismiss or edit annotations, change a user-authored annotation's status, or
+  reopen a human-closed note; `resolved`/`dismissed` authority remains only verified
+  Change Blueprint apply/rescan or an explicit user click.
 - Store schema 22 tables `annotations` and `annotation_replies` with cascade/forget cleanup,
   CRUD/list/filter/count helpers, `set_annotation_status`, `add_annotation_reply`.
 - HTTP routes: `GET|POST /api/scopes/{id}/annotations`, `GET|PUT /api/scopes/{id}/annotations/{id}`,
@@ -43,11 +49,15 @@ Phases: 1) Types/Models schema 21, 2) Annotations schema 22, 3) Change Blueprint
   `resolved`/`dismissed`) grouped by target with exact counts `showing X of Y open, Z stale`
   whenever the list is truncated (and always includes the counts line); id `<id>` renders one
   annotation with replies. `@annotation` attaches `{kind:"annotation",id:"all"}`.
-- Agent tools: `annotation.list`, `annotation.get`, `annotation.reply` (only planned proposal /
-  reply; tool schema has no resolve field). Annotation turns (context refs contain an annotation
-  or prompt mentions `@annotation`) carry a clear policy block; built-in write/shell tools are
-  blocked during such turns, while OpenCode native `bash` remains an explicitly documented
-  policy-level guard (not an OS hard block) in its prompt/guidance.
+- Agent tools: `annotation.list`, `annotation.get`, `annotation.note` (creates an open
+  `agent` note), `annotation.reply` (only planned proposal / reply; tool schema has no
+  resolve field), `annotation.setStatus` (`open|in_progress` for the agent's own active
+  notes) and `annotation.markInProgress` (same owner-scoped authority). Plan mode
+  advertises only `annotation.list`/`annotation.get`; no resolve/dismiss/edit tool exists.
+  Annotation turns (context refs contain an annotation or prompt mentions `@annotation`)
+  carry a clear policy block; built-in write/shell tools are blocked during such turns,
+  while OpenCode native `bash` remains an explicitly documented policy-level guard (not an
+  OS hard block) in its prompt/guidance.
 - UI: Goal workspace `Annotations` tab with filter chips (Open & stale, Resolved, Dismissed, All),
   counts, create form (target kind/id/name, title, body), folded annotation rows with replies,
   explicit Resolve/Dismiss/Reopen user actions, and "Send to assistant" which attaches a chip and
@@ -57,7 +67,9 @@ Phases: 1) Types/Models schema 21, 2) Annotations schema 22, 3) Change Blueprint
   popover and overview rows; statuses gain `in_progress` ("In progress") set when an
   annotation context is actually sent with an assistant turn (UI marks on send;
   server auto-marks accepted turns; only open/stale move). Agents can call
-  `annotation.markInProgress` but still cannot resolve/dismiss. Counts include
+  `annotation.markInProgress`/`annotation.setStatus` only on their own agent-authored
+  notes between `open` and `in_progress` and can still never resolve/dismiss or move
+  human-authored notes. Counts include
   `inProgress`, active filters include it, and inline/overview Send to assistant
   reveals the assistant drawer (closing Goal workspace if open). Top bar exposes a
   `Workspace` dropdown with Goal, Annotations, Skills, Types / Models and Plan by
@@ -71,7 +83,8 @@ Phases: 1) Types/Models schema 21, 2) Annotations schema 22, 3) Change Blueprint
   1-Hop current function/schema plus caller/callee/neighbour rows, Split/Raw via
   InspectSwitcher and Raw target, inspector headers and Types rows. Composer picker
   z-index is 70 (below Goal workspace 75 / AppModal 90) and closes on outside
-  pointerdown so its empty state never appears above modals.
+  pointerdown so its empty state never appears above modals. Assistant-authored rows
+  carry an `Agent note` badge in the overview and in-view popovers.
 
 ## Phase 3 — Change Blueprint (schema 23)
 

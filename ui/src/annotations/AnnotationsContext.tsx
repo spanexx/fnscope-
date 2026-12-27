@@ -16,10 +16,12 @@ import {
   resolveAnnotation,
 } from '../api';
 import {
+  annotationAuthorLabel,
   annotationContextRef,
   annotationReviewPrompt,
   annotationStatusLabel,
   isActiveAnnotation,
+  isAgentAnnotation,
   type Annotation,
   type AnnotationCounts,
 } from '../lib/annotations';
@@ -359,16 +361,26 @@ export function AnnotationsProvider({
                         {annotation.body}
                       </span>
                     </span>
-                    <span
-                      className={`shrink-0 rounded border px-1 py-0.5 text-[9px] uppercase tracking-[0.04em] ${
-                        annotation.status === 'in_progress'
-                          ? 'border-accent/50 bg-accent/15 text-accent'
-                          : annotation.status === 'stale'
-                            ? 'border-warn/35 bg-warn/10 text-warn'
-                            : 'border-accent/30 bg-accent/10 text-accent'
-                      }`}
-                    >
-                      {annotationStatusLabel(annotation.status)}
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <span
+                        className={`rounded border px-1 py-0.5 text-[9px] uppercase tracking-[0.04em] ${
+                          annotation.status === 'in_progress'
+                            ? 'border-accent/50 bg-accent/15 text-accent'
+                            : annotation.status === 'stale'
+                              ? 'border-warn/35 bg-warn/10 text-warn'
+                              : 'border-accent/30 bg-accent/10 text-accent'
+                        }`}
+                      >
+                        {annotationStatusLabel(annotation.status)}
+                      </span>
+                      {isAgentAnnotation(annotation) ? (
+                        <span
+                          className="rounded border border-line-strong bg-raised px-1 py-0.5 text-[9px] font-medium text-muted"
+                          title="Created by the assistant; only you can resolve or dismiss it"
+                        >
+                          {annotationAuthorLabel(annotation.author)}
+                        </span>
+                      ) : null}
                     </span>
                   </div>
                   <span className="mt-0.5 block truncate font-mono text-[9.5px] text-faint" title={annotation.id}>

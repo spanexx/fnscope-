@@ -26,12 +26,14 @@ import {
 import {
   ANNOTATION_TARGET_KINDS,
   allAnnotationsReviewPrompt,
+  annotationAuthorLabel,
   annotationContextRef,
   annotationReviewPrompt,
   annotationStatusFilter,
   annotationStatusLabel,
   annotationTargetLabel,
   isActiveAnnotation,
+  isAgentAnnotation,
   type Annotation,
   type AnnotationCounts,
   type AnnotationReply,
@@ -253,8 +255,10 @@ export default function AnnotationsPanel({
           <h3 className="text-[15px] font-semibold text-ink">Annotations</h3>
           <p className="mt-1 max-w-[680px] text-[12.5px] leading-5 text-muted">
             Annotations are user intent attached to schemas, drafts, functions or types. Agents may
-            reply with planned proposals only; only a verified Change Blueprint apply or your
-            explicit click can resolve one. Resolved annotations stay as filterable history.
+            reply with planned proposals and create their own notes, and may move only their own
+            notes between open and in progress; only a verified Change Blueprint apply or your
+            explicit click can resolve or dismiss one. Resolved annotations stay as filterable
+            history.
           </p>
           <p className="mt-1 font-mono text-[11px] text-faint">
             Open {counts.open} · In progress {counts.inProgress} · Stale {counts.stale} · Resolved{' '}
@@ -471,6 +475,14 @@ export default function AnnotationsPanel({
                         >
                           {annotationStatusLabel(annotation.status)}
                         </span>
+                        {isAgentAnnotation(annotation) ? (
+                          <span
+                            className="rounded border border-line-strong bg-raised px-1.5 py-0.5 text-[10px] font-medium text-muted"
+                            title="Created by the assistant; only you can resolve or dismiss it"
+                          >
+                            {annotationAuthorLabel(annotation.author)}
+                          </span>
+                        ) : null}
                         <span className="font-mono text-[10.5px] text-faint">
                           {annotation.targetKind} · {annotation.targetName || annotation.targetId}
                         </span>

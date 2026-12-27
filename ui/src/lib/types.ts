@@ -625,6 +625,8 @@ export interface AssistantRequest {
   replySnippet?: string;
   /** Compact snapshot of the active screen; prompt-only, never archived. */
   screenSnapshot?: ScreenSnapshot;
+  /** Non-human author stamp such as `watcher:<id>`; omitted for human asks. */
+  origin?: string;
 }
 
 /** One server-advertised tool; the UI uses this instead of a duplicate catalog. */
@@ -683,6 +685,8 @@ export interface AssistantArchiveMessage {
   usage?: AssistantUsage;
   /** Wall time the engine spent on this turn in milliseconds. */
   durationMs?: number;
+  /** Non-human author stamp such as `watcher:<id>`, when set. */
+  origin?: string;
   createdAt: string;
 }
 
@@ -950,6 +954,8 @@ export interface AiSettings {
   toolMode: ToolMode;
   /** True when FNSCOPE_OPENCODE_TOOL_MODE overrides the saved tool mode. */
   toolModeEnvOverride?: boolean;
+  /** `provider/model` forced by FNSCOPE_OPENCODE_MODEL, when set. */
+  opencodeModelEnvOverride?: string | null;
   /** True when the fnscope CLI binary resolved for CLI/Both turns. */
   cliAvailable?: boolean;
   /** Resolved fnscope executable path; empty when unresolved. */
@@ -1003,6 +1009,17 @@ export interface WatcherFinding {
   detail: string;
 }
 
+/** One open finding from `GET /api/scopes/{id}/findings`. */
+export interface ScopeFinding extends WatcherFinding {
+  watcherId: string;
+  createdAt: string;
+}
+
+/** Body of `GET /api/scopes/{id}/findings`. */
+export interface ScopeFindingsResponse {
+  findings: ScopeFinding[];
+}
+
 /** One watcher profile as the server returns it (camelCase view). */
 export interface WatcherProfileView {
   id: string;
@@ -1022,6 +1039,22 @@ export interface WatcherProfileView {
   updatedAt: string;
 }
 
+/** One pending auto-continue countdown as the server reports it. */
+export interface WatcherCountdown {
+  watcherId: string;
+  state: 'running' | 'paused' | string;
+  remainingSeconds: number;
+  totalSeconds: number;
+  prompt: string;
+}
+
+/** Why a pending auto-continue stopped; shown so every stop wakes the human. */
+export interface WatcherStop {
+  reason: string;
+  message: string;
+  at: string;
+}
+
 /** One profile joined with this project's enablement and last run state. */
 export interface WatcherScopeView {
   profile: WatcherProfileView;
@@ -1029,6 +1062,18 @@ export interface WatcherScopeView {
   lastSessionId?: string;
   consecutiveTurns: number;
   lastFinding?: string;
+  countdown?: WatcherCountdown;
+  stop?: WatcherStop;
+}
+
+/** Actions the human can take on one pending auto-continue countdown. */
+export type WatcherCountdownAction = 'pause' | 'resume' | 'cancel' | 'take_over';
+
+/** Body of POST /api/scopes/{id}/watchers/{watcher_id}/countdown. */
+export interface WatcherCountdownResponse {
+  ok: boolean;
+  countdown?: WatcherCountdown;
+  prompt?: string;
 }
 
 /** Body of GET /api/watchers. */
@@ -1049,6 +1094,21 @@ export interface WatcherRunResponse {
   nextPrompt?: string;
   findings: WatcherFinding[];
   sessionId?: string;
+}
+
+/** One watcher's read-only transcript and mapped engine session. */
+export interface WatcherSessionResponse {
+  watcherId: string;
+  /** Persistent owner session metadata; null until the watcher first runs or chats. */
+  session: AssistantSessionView | null;
+  messages: AssistantArchiveMessage[];
+  /** Agent session row used for event projection; null before a registered turn. */
+  agentSession: AgentSessionView | null;
+}
+
+/** Body of POST /api/scopes/{id}/watchers/{watcher_id}/chat. */
+export interface WatcherChatResponse extends WatcherSessionResponse {
+  ok: boolean;
 }
 
 /** All-optional body for PUT /api/watchers/{id}; omitted fields keep their value. */

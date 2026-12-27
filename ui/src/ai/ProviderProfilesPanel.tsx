@@ -1,72 +1,56 @@
 /**
  * Reusable provider profile manager rendered inside the AI Settings modal.
- * Lets users save multiple OpenAI-compatible endpoints, fetch their `/models`,
- * pick a default model per profile, and activate one with a single click.
+ * Flat hairline rows list saved endpoints; the inline editor fills from presets,
+ * fetches `/models`, sets a default model and saves through one sticky footer.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   Check,
-  CheckCircle2,
   Eye,
   EyeOff,
-  KeyRound,
+  Info,
   Loader2,
   Plus,
   RefreshCw,
-  Server,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import Button from '../components/Button';
-import { INPUT, LABEL, SMALL_INPUT } from '../components/formStyles';
 import {
   activateProviderProfile,
   createProviderProfile,
   deleteProviderProfile,
   fetchProviderProfileModels,
+  testAi,
   updateProviderProfile,
 } from '../api';
 import type { AiSettings, ProviderProfile } from '../lib/types';
 import {
+  AI_HELPER,
+  AI_INPUT,
+  AI_LABEL,
+  AI_PILL_BUTTON,
+  SettingsFooter,
+  StatusBanners,
+  TabIntro,
+} from './settingsUi';
+import {
   PROVIDER_PRESETS,
+  applyProviderPreset,
+  emptyProviderDraft,
+  findActiveProfile,
+  matchedProviderPreset,
   mergeProfileModels,
   profileKeyLabel,
+  profileModelView,
+  providerDraftDirty,
+  providerDraftFromProfile,
+  providerDraftPayload,
   providerHostLabel,
+  type ProviderDraft,
   type ProviderPreset,
 } from './profiles';
-
-interface ProfileDraft {
-  name: string;
-  baseUrl: string;
-  apiKey: string;
-  clearApiKey: boolean;
-  model: string;
-  models: string[];
-}
-
-function emptyDraft(seed?: { baseUrl?: string; model?: string }): ProfileDraft {
-  return {
-    name: '',
-    baseUrl: seed?.baseUrl ?? '',
-    apiKey: '',
-    clearApiKey: false,
-    model: seed?.model ?? '',
-    models: seed?.model ? [seed.model] : [],
-  };
-}
-
-function draftFromProfile(profile: ProviderProfile): ProfileDraft {
-  const models = mergeProfileModels(profile.models, profile.model ? [profile.model] : []);
-  return {
-    name: profile.name,
-    baseUrl: profile.baseUrl,
-    apiKey: '',
-    clearApiKey: false,
-    model: profile.model,
-    models,
-  };
-}
 
 interface ProviderProfilesPanelProps {
   settings: AiSettings | null;
@@ -82,24 +66,33 @@ export default function ProviderProfilesPanel({
 }: ProviderProfilesPanelProps) {
   const profiles = settings?.profiles ?? [];
   const activeId = settings?.activeProfileId ?? '';
+  const seed = useMemo(
+    () => emptyProviderDraft({ baseUrl: settings?.baseUrl, model: settings?.model }),
+    [settings?.baseUrl, settings?.model]
+  );
   const [selectedId, setSelectedId] = useState<string | null>(() => {
-    const active = profiles.find((entry) => entry.active || entry.id === activeId);
+    const active = findActiveProfile(profiles, activeId);
     return active?.id ?? profiles[0]?.id ?? null;
   });
-  const [draft, setDraft] = useState<ProfileDraft>(() => {
-    const initial =
-      profiles.find((entry) => entry.active || entry.id === activeId) ?? profiles[0];
-    return initial
-      ? draftFromProfile(initial)
-      : emptyDraft({ baseUrl: settings?.baseUrl, model: settings?.model });
+  const [draft, setDraft] = useState<ProviderDraft>(() => {
+    const initial = findActiveProfile(profiles, activeId) ?? profiles[0];
+    return initial ? providerDraftFromProfile(initial) : seed;
   });
   const [showKey, setShowKey] = useState(false);
   const [customModel, setCustomModel] = useState('');
+  const [modelQuery, setModelQuery] = useState('');
+  const [showAllModels, setShowAllModels] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
-  // Keep draft synced when a profile finishes loading for the first time.
+  const selectedProfile = selectedId
+    ? profiles.find((entry) => entry.id === selectedId) ?? null
+    : null;
+
+  // Keep an ongoing edit in sync when the server reports newer models for it.
   useEffect(() => {
     if (!selectedId) return;
     const match = profiles.find((entry) => entry.id === selectedId);
@@ -108,47 +101,60 @@ export default function ProviderProfilesPanel({
       return;
     }
     setDraft((previous) => {
-      if (previous.baseUrl === match.baseUrl && previous.name === match.name) {
-        return {
-          ...previous,
-          models: mergeProfileModels(previous.models, match.models),
-        };
-      }
-      return previous;
+      const nextBaseline = providerDraftFromProfile(match);
+      if (providerDraftDirty(previous, nextBaseline)) return previous;
+      return nextBaseline;
     });
   }, [profiles, selectedId]);
 
-  const selectedProfile = selectedId
-    ? profiles.find((entry) => entry.id === selectedId) ?? null
-    : null;
+  const baseline = selectedProfile
+    ? providerDraftFromProfile(selectedProfile)
+    : seed;
+  const dirty = providerDraftDirty(draft, baseline);
+  const activeProfile = findActiveProfile(profiles, activeId);
+  const matchedPreset = matchedProviderPreset(draft.baseUrl);
+  const modelView = profileModelView(draft.models, modelQuery, showAllModels);
+  const canTest =
+    Boolean(selectedProfile?.active) &&
+    !dirty &&
+    Boolean(settings?.configured) &&
+    busy === null &&
+    !testing;
+  const keyPlaceholder = selectedProfile?.apiKeySet && !draft.clearApiKey
+    ? `Saved (${selectedProfile.apiKeyHint ?? '\u2022\u2022\u2022\u2022'}) \u2014 leave blank to keep`
+    : 'sk-\u2026 (optional for localhost)';
 
-  function selectProfile(profile: ProviderProfile) {
-    setSelectedId(profile.id);
-    setDraft(draftFromProfile(profile));
-    setShowKey(false);
-    setCustomModel('');
+  function clearBanners() {
     setError(null);
     setNotice(null);
   }
 
-  function startNew(preset?: ProviderPreset) {
+  function startNew(preset?: ProviderPreset, focus = false) {
     setSelectedId(null);
-    setDraft(
-      preset
-        ? {
-            name: preset.name,
-            baseUrl: preset.baseUrl,
-            apiKey: '',
-            clearApiKey: false,
-            model: preset.defaultModel,
-            models: preset.defaultModel ? [preset.defaultModel] : [],
-          }
-        : emptyDraft()
-    );
+    setDraft(preset ? applyProviderPreset(seed, preset) : seed);
     setShowKey(false);
     setCustomModel('');
-    setError(null);
-    setNotice(null);
+    setModelQuery('');
+    setShowAllModels(false);
+    clearBanners();
+    if (focus) {
+      window.requestAnimationFrame(() => nameInputRef.current?.focus());
+    }
+  }
+
+  function selectProfile(profile: ProviderProfile) {
+    setSelectedId(profile.id);
+    setDraft(providerDraftFromProfile(profile));
+    setShowKey(false);
+    setCustomModel('');
+    setModelQuery('');
+    setShowAllModels(false);
+    clearBanners();
+  }
+
+  function applyPreset(preset: ProviderPreset | null) {
+    setDraft((previous) => applyProviderPreset(previous, preset));
+    clearBanners();
   }
 
   function addCustomModel() {
@@ -179,8 +185,7 @@ export default function ProviderProfilesPanel({
     }
     if (busy) return;
     setBusy('fetch');
-    setError(null);
-    setNotice(null);
+    clearBanners();
     try {
       const result = await fetchProviderProfileModels({
         profileId: selectedProfile?.id,
@@ -204,6 +209,8 @@ export default function ProviderProfilesPanel({
           model: previous.model || fetchedIds[0] || '',
         };
       });
+      setModelQuery('');
+      setShowAllModels(false);
       if (result.profile && settings) {
         const updatedList = (settings.profiles ?? []).map((entry) =>
           entry.id === result.profile?.id ? result.profile : entry
@@ -231,16 +238,11 @@ export default function ProviderProfilesPanel({
     }
     if (busy) return;
     setBusy(activate ? 'activate' : 'save');
-    setError(null);
-    setNotice(null);
-    const models = mergeProfileModels(draft.models, draft.model ? [draft.model] : []);
+    clearBanners();
     const payload = {
-      name,
-      baseUrl,
+      ...providerDraftPayload(draft),
       apiKey: draft.apiKey.trim() || undefined,
-      clearApiKey: draft.clearApiKey,
-      model: draft.model.trim(),
-      models,
+      models: mergeProfileModels(draft.models, draft.model ? [draft.model] : []),
       activate,
     };
     try {
@@ -249,8 +251,9 @@ export default function ProviderProfilesPanel({
         : await createProviderProfile(payload);
       onSettingsChange(response.settings);
       setSelectedId(response.profile.id);
-      setDraft(draftFromProfile(response.profile));
+      setDraft(providerDraftFromProfile(response.profile));
       setShowKey(false);
+      setCustomModel('');
       onSaved();
       setNotice(
         activate
@@ -264,20 +267,38 @@ export default function ProviderProfilesPanel({
     }
   }
 
+  async function handleTestConnection() {
+    if (!canTest) return;
+    setTesting(true);
+    clearBanners();
+    try {
+      const result = await testAi();
+      if (result.ok) {
+        setNotice(`Connected in ${Math.round(result.latencyMs)} ms.`);
+      } else {
+        setError(result.error || 'The model did not answer.');
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setTesting(false);
+    }
+  }
+
   async function handleActivateExisting(profile: ProviderProfile) {
     if (busy) return;
     setBusy(`use:${profile.id}`);
-    setError(null);
-    setNotice(null);
+    clearBanners();
     try {
       const next = await activateProviderProfile(profile.id, {
         model: profile.model || undefined,
       });
       onSettingsChange(next);
-      setSelectedId(profile.id);
-      setDraft(draftFromProfile(profile));
+      const updated = next.profiles?.find((entry) => entry.id === profile.id) ?? profile;
+      setSelectedId(updated.id);
+      setDraft(providerDraftFromProfile(updated));
       onSaved();
-      setNotice(`Switched active provider to ${profile.name}.`);
+      setNotice(`Switched active provider to ${updated.name}.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -285,25 +306,33 @@ export default function ProviderProfilesPanel({
     }
   }
 
-  async function handleDelete() {
-    if (!selectedProfile || busy) return;
+  async function handleDelete(profile: ProviderProfile) {
+    if (busy) return;
     if (
       !window.confirm(
-        `Delete provider profile "${selectedProfile.name}"? Any stored key for this profile will be removed.`
+        `Delete provider profile "${profile.name}"? Any stored key for this profile will be removed.`
       )
     ) {
       return;
     }
-    setBusy('delete');
-    setError(null);
-    setNotice(null);
+    setBusy(`delete:${profile.id}`);
+    clearBanners();
     try {
-      const next = await deleteProviderProfile(selectedProfile.id);
+      const next = await deleteProviderProfile(profile.id);
       onSettingsChange(next);
-      setSelectedId(null);
-      setDraft(emptyDraft());
+      const remaining = next.profiles ?? [];
+      if (selectedId === profile.id) {
+        const fallback = findActiveProfile(remaining, next.activeProfileId) ?? remaining[0];
+        if (fallback) {
+          setSelectedId(fallback.id);
+          setDraft(providerDraftFromProfile(fallback));
+        } else {
+          setSelectedId(null);
+          setDraft(emptyProviderDraft({ baseUrl: next.baseUrl, model: next.model }));
+        }
+      }
       onSaved();
-      setNotice(`Deleted ${selectedProfile.name}.`);
+      setNotice(`Deleted ${profile.name}.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -311,356 +340,478 @@ export default function ProviderProfilesPanel({
     }
   }
 
-  const keyPlaceholder = selectedProfile?.apiKeySet && !draft.clearApiKey
-    ? `Saved (${selectedProfile.apiKeyHint ?? '••••'}) — leave blank to keep`
-    : 'sk-… (optional for localhost)';
+  function handleLeftAction() {
+    if (selectedProfile) {
+      setDraft(providerDraftFromProfile(selectedProfile));
+      setShowKey(false);
+      setCustomModel('');
+      clearBanners();
+      return;
+    }
+    startNew(undefined, false);
+  }
+
+  const creating = selectedProfile === null;
+  const showNewHeaderButton = profiles.length > 0 || selectedId !== null;
 
   return (
-    <div className="space-y-4" data-provider-profiles>
-      {error ? (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-lg border border-err/35 bg-err/10 px-3 py-2 text-[12px] leading-5 text-ink"
-        >
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err" aria-hidden="true" />
-          <span className="whitespace-pre-wrap">{error}</span>
-        </div>
-      ) : null}
-      {notice ? (
-        <div className="flex items-start gap-2 rounded-lg border border-ok/35 bg-ok/10 px-3 py-2 text-[12px] leading-5 text-ink">
-          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
-          <span>{notice}</span>
-        </div>
-      ) : null}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-provider-profiles>
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        <TabIntro
+          title="Providers"
+          description="Save reusable API endpoints, keys, and fetched model lists."
+        />
+        <StatusBanners error={error} notice={notice} />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-[12.5px] font-medium text-ink">Saved profiles</p>
-          <p className="text-[11px] text-muted">
-            Store multiple endpoints, keys and model lists and switch anytime.
-          </p>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          disabled={busy !== null}
-          onClick={() => startNew()}
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          New profile
-        </Button>
-      </div>
-
-      {profiles.length > 0 ? (
-        <div className="grid gap-2 sm:grid-cols-2">
-          {profiles.map((profile) => {
-            const selected = profile.id === selectedId;
-            return (
-              <div
-                key={profile.id}
-                className={`group flex flex-col gap-2 rounded-lg border p-3 transition-colors ${
-                  selected
-                    ? 'border-accent/50 bg-accent/5'
-                    : 'border-line bg-bg/40 hover:border-line-strong'
-                }`}
-              >
-                <div className="flex items-start gap-2">
-                  <button
-                    type="button"
-                    onClick={() => selectProfile(profile)}
-                    className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[12.5px] font-medium text-ink">
-                        {profile.name}
-                      </span>
-                      {profile.active ? (
-                        <span className="shrink-0 rounded-full border border-ok/35 bg-ok/10 px-1.5 py-px font-mono text-[9px] font-medium uppercase tracking-[0.06em] text-ok">
-                          Active
-                        </span>
-                      ) : null}
-                    </div>
-                    <p className="mt-0.5 truncate font-mono text-[10.5px] text-faint">
-                      {providerHostLabel(profile.baseUrl)}
-                    </p>
-                  </button>
-                  {!profile.active ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy !== null}
-                      onClick={() => void handleActivateExisting(profile)}
-                      className="shrink-0"
-                    >
-                      {busy === `use:${profile.id}` ? (
-                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      ) : null}
-                      Use
-                    </Button>
-                  ) : null}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/60 pt-2 font-mono text-[10px] text-muted">
-                  <span className="inline-flex items-center gap-1">
-                    {profile.loopback ? (
-                      <Server className="h-3 w-3 text-faint" aria-hidden="true" />
-                    ) : (
-                      <KeyRound className="h-3 w-3 text-faint" aria-hidden="true" />
-                    )}
-                    {profileKeyLabel(profile)}
-                  </span>
-                  <span className="truncate" title={profile.model || 'No model selected'}>
-                    {profile.model || 'no model'}
-                  </span>
-                  {profile.models.length > 0 ? (
-                    <span className="ml-auto text-faint">
-                      {profile.models.length} model{profile.models.length === 1 ? '' : 's'}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="rounded-lg border border-dashed border-line-strong bg-bg/30 px-4 py-3 text-[11.5px] leading-5 text-muted">
-          No saved provider profiles yet. Pick a preset below or enter your own OpenAI-compatible
-          endpoint to save it for one-click switching.
-        </div>
-      )}
-
-      <div className="space-y-4 rounded-lg border border-line bg-bg/35 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-faint">
-            {selectedProfile ? `Edit · ${selectedProfile.name}` : 'Create provider profile'}
-          </p>
-          <div className="flex flex-wrap items-center gap-1">
-            {PROVIDER_PRESETS.map((preset) => (
+        <section className="border-b border-line pb-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h4 className="text-[13px] font-medium text-ink">Saved profiles</h4>
+              <p className={AI_HELPER}>Store endpoints, keys and model lists and switch anytime.</p>
+            </div>
+            {showNewHeaderButton ? (
               <button
-                key={preset.id}
                 type="button"
                 disabled={busy !== null}
-                onClick={() => startNew(preset)}
-                className="rounded-md border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                onClick={() => startNew(undefined, true)}
+                className={AI_PILL_BUTTON}
               >
-                {preset.name}
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                New profile
               </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block">
-            <span className={LABEL}>Profile name</span>
-            <input
-              type="text"
-              value={draft.name}
-              onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-              placeholder="OpenAI Work"
-              spellCheck={false}
-              className={INPUT}
-            />
-          </label>
-          <label className="block">
-            <span className={LABEL}>API base URL</span>
-            <input
-              type="url"
-              value={draft.baseUrl}
-              onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })}
-              placeholder="https://api.openai.com/v1"
-              spellCheck={false}
-              autoComplete="url"
-              className={INPUT}
-            />
-          </label>
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className={LABEL}>API key</span>
-            {selectedProfile?.apiKeySet ? (
-              <label className="mb-1.5 inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] text-muted">
-                <input
-                  type="checkbox"
-                  checked={draft.clearApiKey}
-                  onChange={(event) =>
-                    setDraft({ ...draft, clearApiKey: event.target.checked, apiKey: '' })
-                  }
-                  className="h-3 w-3 accent-accent"
-                />
-                Remove stored key
-              </label>
             ) : null}
           </div>
-          <span className="relative block">
-            <input
-              type={showKey ? 'text' : 'password'}
-              value={draft.apiKey}
-              disabled={draft.clearApiKey || busy !== null}
-              onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
-              placeholder={keyPlaceholder}
-              spellCheck={false}
-              autoComplete="new-password"
-              className={`${INPUT} pr-9 disabled:opacity-50`}
-            />
-            <button
-              type="button"
-              onClick={() => setShowKey((visible) => !visible)}
-              aria-label={showKey ? 'Hide API key' : 'Show API key'}
-              title={showKey ? 'Hide API key' : 'Show API key'}
-              className="absolute right-1 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded text-muted hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-            >
-              {showKey ? (
-                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-          </span>
-        </div>
 
-        <div className="space-y-2.5 border-t border-line/60 pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-[12px] font-medium text-ink">Models</p>
-              <p className="text-[10.5px] text-muted">
-                Fetch from <code className="font-mono text-[10px]">/models</code> or add IDs
-                manually, then click one to set the default.
-              </p>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={busy !== null}
-              onClick={() => void handleFetchModels()}
-            >
-              {busy === 'fetch' ? (
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              ) : (
-                <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              )}
-              Fetch models
-            </Button>
-          </div>
-
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={customModel}
-              onChange={(event) => setCustomModel(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  addCustomModel();
-                }
-              }}
-              placeholder="Add model id (e.g. gpt-4o, qwen2.5-coder)"
-              spellCheck={false}
-              className={`${SMALL_INPUT} flex-1`}
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={!customModel.trim() || busy !== null}
-              onClick={addCustomModel}
-            >
-              Add
-            </Button>
-          </div>
-
-          {draft.models.length > 0 ? (
-            <div className="flex max-h-[140px] flex-wrap gap-1.5 overflow-y-auto rounded-md border border-line bg-bg/60 p-2">
-              {draft.models.map((modelId) => {
-                const chosen = draft.model === modelId;
+          {profiles.length > 0 ? (
+            <ul className="mt-2 divide-y divide-line/70">
+              {profiles.map((profile) => {
+                const selected = profile.id === selectedId;
                 return (
-                  <span
-                    key={modelId}
-                    className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors ${
-                      chosen
-                        ? 'border-accent/50 bg-accent/15 text-ink'
-                        : 'border-line bg-surface text-muted hover:border-line-strong hover:text-ink'
+                  <li
+                    key={profile.id}
+                    className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 ${
+                      selected ? 'bg-active/25' : ''
                     }`}
                   >
                     <button
                       type="button"
-                      onClick={() => setDraft({ ...draft, model: modelId })}
-                      className="inline-flex min-w-0 items-center gap-1 focus-visible:outline-none"
-                      title={chosen ? 'Default model for this profile' : `Set ${modelId} as default`}
+                      onClick={() => selectProfile(profile)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      title="Edit this profile"
                     >
-                      {chosen ? (
-                        <Check className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-                      ) : null}
-                      <span className="truncate">{modelId}</span>
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          profile.active ? 'bg-ok' : 'bg-line-strong'
+                        }`}
+                        aria-label={profile.active ? 'Active profile' : 'Inactive profile'}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="truncate text-[13px] font-medium text-ink">
+                            {profile.name}
+                          </span>
+                          <span className="truncate font-mono text-[11px] text-muted">
+                            {providerHostLabel(profile.baseUrl)}
+                          </span>
+                        </span>
+                        <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted">
+                          <span className="truncate font-mono text-ink/80">
+                            {profile.model || 'no default model'}
+                          </span>
+                          <span>{profileKeyLabel(profile)}</span>
+                          {profile.models.length > 0 ? (
+                            <span className="text-faint">
+                              {profile.models.length} model{profile.models.length === 1 ? '' : 's'}
+                            </span>
+                          ) : null}
+                        </span>
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${modelId}`}
-                      onClick={() => removeModel(modelId)}
-                      className="ml-0.5 rounded p-0.5 text-faint hover:bg-raised hover:text-ink"
-                    >
-                      <X className="h-2.5 w-2.5" aria-hidden="true" />
-                    </button>
-                  </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {!profile.active ? (
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => void handleActivateExisting(profile)}
+                          className="rounded-md px-2 py-1 text-[11.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                        >
+                          {busy === `use:${profile.id}` ? (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          ) : (
+                            'Use'
+                          )}
+                        </button>
+                      ) : (
+                        <span className="px-2 py-1 text-[11px] font-medium text-ok">In use</span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={() => selectProfile(profile)}
+                        className="rounded-md px-2 py-1 text-[11.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${profile.name}`}
+                        title="Delete profile"
+                        disabled={busy !== null}
+                        onClick={() => void handleDelete(profile)}
+                        className="grid h-7 w-7 place-items-center rounded-md text-faint transition-colors hover:bg-err/10 hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                      >
+                        {busy === `delete:${profile.id}` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           ) : (
-            <p className="text-[11px] text-faint">No models saved on this profile yet.</p>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-3">
-          <div>
-            {selectedProfile ? (
-              <Button
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line/70 py-2.5">
+              <Info className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
+              <p className="min-w-0 flex-1 text-[12px] text-muted">
+                No saved provider profiles yet. Currently using active endpoint on{' '}
+                <span className="font-mono text-ink">
+                  {activeProfile
+                    ? providerHostLabel(activeProfile.baseUrl)
+                    : providerHostLabel(settings?.baseUrl ?? '')}
+                </span>
+                .
+              </p>
+              <button
                 type="button"
-                variant="danger"
-                size="sm"
                 disabled={busy !== null}
-                onClick={() => void handleDelete()}
+                onClick={() => startNew(undefined, true)}
+                className="text-[12px] font-medium text-muted underline-offset-4 transition-colors hover:text-ink hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
               >
-                {busy === 'delete' ? (
+                Save as profile
+              </button>
+            </div>
+          )}
+        </section>
+
+        <section className="pt-4">
+          <h4 className="text-[13px] font-medium text-ink">
+            {creating ? 'New profile' : `Edit profile`}
+          </h4>
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11.5px] text-muted">Presets:</span>
+            {PROVIDER_PRESETS.map((preset) => {
+              const matched = matchedPreset?.id === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={busy !== null}
+                  aria-pressed={matched}
+                  onClick={() => applyPreset(preset)}
+                  className={`rounded-full border px-2.5 py-1 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40 ${
+                    matched
+                      ? 'border-accent/50 bg-accent/15 font-medium text-ink'
+                      : 'border-line bg-transparent text-muted hover:border-line-strong hover:text-ink'
+                  }`}
+                >
+                  {preset.name}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              disabled={busy !== null}
+              aria-pressed={matchedPreset === null}
+              onClick={() => applyPreset(null)}
+              className={`rounded-full border px-2.5 py-1 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40 ${
+                matchedPreset === null && draft.baseUrl.trim()
+                  ? 'border-accent/50 bg-accent/15 font-medium text-ink'
+                  : 'border-line bg-transparent text-muted hover:border-line-strong hover:text-ink'
+              }`}
+            >
+              Custom
+            </button>
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className={AI_LABEL}>Profile name</span>
+              <input
+                ref={nameInputRef}
+                type="text"
+                value={draft.name}
+                onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                placeholder="OpenAI Work"
+                spellCheck={false}
+                className={`${AI_INPUT} mt-1 font-sans`}
+              />
+            </label>
+            <label className="block">
+              <span className={AI_LABEL}>API base URL</span>
+              <input
+                type="url"
+                value={draft.baseUrl}
+                onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })}
+                placeholder="https://api.openai.com/v1"
+                spellCheck={false}
+                autoComplete="url"
+                className={`${AI_INPUT} mt-1`}
+              />
+            </label>
+          </div>
+
+          <div className="mt-3">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ai-provider-key" className={AI_LABEL}>
+                API key
+              </label>
+              {selectedProfile?.apiKeySet ? (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-muted">
+                  <input
+                    type="checkbox"
+                    checked={draft.clearApiKey}
+                    onChange={(event) =>
+                      setDraft({ ...draft, clearApiKey: event.target.checked, apiKey: '' })
+                    }
+                    className="h-3 w-3 accent-accent"
+                  />
+                  Remove stored key
+                </label>
+              ) : null}
+            </div>
+            <span className="relative mt-1 block">
+              <input
+                id="ai-provider-key"
+                type={showKey ? 'text' : 'password'}
+                value={draft.apiKey}
+                disabled={draft.clearApiKey || busy !== null}
+                onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
+                placeholder={keyPlaceholder}
+                spellCheck={false}
+                autoComplete="new-password"
+                className={`${AI_INPUT} pr-10 disabled:opacity-50`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((visible) => !visible)}
+                aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                title={showKey ? 'Hide API key' : 'Show API key'}
+                className="absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded text-muted hover:bg-panel hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                {showKey ? (
+                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </span>
+            <p className={`mt-1.5 ${AI_HELPER}`}>
+              Stored locally in ai.json · never sent to the cloud
+              {selectedProfile?.apiKeySet && !draft.clearApiKey
+                ? ' · blank keeps the saved key'
+                : ''}
+            </p>
+          </div>
+
+          <div className="mt-4 border-t border-line/70 pt-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h5 className="text-[13px] font-medium text-ink">Models</h5>
+                <p className={AI_HELPER}>
+                  Fetch from <code className="font-mono text-[11px]">/models</code> or add IDs
+                  manually. Click to set default.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleFetchModels()}
+                className={AI_PILL_BUTTON}
+              >
+                {busy === 'fetch' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                Delete
-              </Button>
-            ) : null}
+                Fetch models
+              </button>
+            </div>
+
+            <label className="relative mt-3 block">
+              <input
+                type="text"
+                value={customModel}
+                onChange={(event) => setCustomModel(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    addCustomModel();
+                  }
+                }}
+                placeholder="Add model ID (e.g. gpt-4o, qwen2.5-coder)"
+                spellCheck={false}
+                className={`${AI_INPUT} pr-20`}
+              />
+              <button
+                type="button"
+                disabled={!customModel.trim() || busy !== null}
+                onClick={addCustomModel}
+                className="absolute right-1 top-1/2 inline-flex h-7 -translate-y-1/2 items-center gap-1 rounded px-2.5 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3" aria-hidden="true" />
+                Add
+              </button>
+            </label>
+
+            {draft.models.length > 0 ? (
+              <>
+                {modelView.searchable ? (
+                  <label className="relative mt-2 block">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-faint"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={modelQuery}
+                      onChange={(event) => setModelQuery(event.target.value)}
+                      placeholder={`Search ${draft.models.length} models`}
+                      aria-label="Search saved models"
+                      spellCheck={false}
+                      className="h-8 w-full rounded-md border border-line bg-raised pl-8 pr-2.5 font-mono text-[11px] text-ink placeholder:text-faint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                    />
+                  </label>
+                ) : null}
+                {modelView.items.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {modelView.items.map((modelId) => {
+                      const chosen = draft.model === modelId;
+                      return (
+                        <span
+                          key={modelId}
+                          className={`inline-flex max-w-full items-stretch overflow-hidden rounded-md border font-mono text-[11px] transition-colors ${
+                            chosen
+                              ? 'border-accent/60 bg-accent/15 text-ink'
+                              : 'border-line bg-raised text-muted hover:border-line-strong hover:text-ink'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setDraft({ ...draft, model: modelId })}
+                            className="inline-flex min-w-0 items-center gap-1.5 px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                            title={
+                              chosen ? 'Default model for this profile' : `Set ${modelId} as default`
+                            }
+                          >
+                            {chosen ? (
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+                                aria-label="Default model"
+                              />
+                            ) : null}
+                            <span className="truncate">{modelId}</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${modelId}`}
+                            onClick={() => removeModel(modelId)}
+                            className="grid w-6 shrink-0 place-items-center border-l border-line/70 text-faint transition-colors hover:bg-err/10 hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                          >
+                            <X className="h-2.5 w-2.5" aria-hidden="true" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className={`mt-2 ${AI_HELPER}`}>No models match this search.</p>
+                )}
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  {modelView.collapsible ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllModels((value) => !value)}
+                      className="text-[11.5px] font-medium text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      {showAllModels
+                        ? 'Show fewer models'
+                        : `Show all ${modelView.total} models`}
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-faint" />
+                  )}
+                  {modelView.hidden > 0 ? (
+                    <span className="text-[11px] text-faint">
+                      {modelView.hidden} more · keep typing to narrow
+                    </span>
+                  ) : null}
+                </div>
+              </>
+            ) : (
+              <p className={`mt-2 ${AI_HELPER}`}>No models saved on this profile yet.</p>
+            )}
           </div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={busy !== null}
-              onClick={() => void handleSave(false)}
-            >
-              {busy === 'save' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : null}
-              Save profile
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              disabled={busy !== null}
-              onClick={() => void handleSave(true)}
-            >
-              {busy === 'activate' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              Save &amp; Use
-            </Button>
-          </div>
-        </div>
+        </section>
       </div>
+
+      <SettingsFooter
+        leftLabel={creating ? 'Cancel' : 'Revert changes'}
+        onLeft={handleLeftAction}
+        leftDisabled={creating && !dirty}
+        dirty={dirty}
+        busy={busy !== null || testing}
+      >
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!canTest}
+          title={
+            !selectedProfile?.active
+              ? 'Save and use this profile before testing; the server tests the active endpoint.'
+              : dirty
+                ? 'Save or revert your edits before testing.'
+                : !settings?.configured
+                  ? 'Configure a model and key first.'
+                  : 'Test the active endpoint'
+          }
+          onClick={() => void handleTestConnection()}
+        >
+          {testing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : null}
+          Test connection
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={busy !== null || testing}
+          onClick={() => void handleSave(false)}
+        >
+          {busy === 'save' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : null}
+          Save profile
+        </Button>
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          disabled={busy !== null || testing}
+          onClick={() => void handleSave(true)}
+        >
+          {busy === 'activate' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          Save &amp; Use
+        </Button>
+      </SettingsFooter>
     </div>
   );
 }

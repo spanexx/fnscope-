@@ -322,6 +322,7 @@ impl AiSettings {
             agent_runtime_preference: self.agent_runtime.clone(),
             tool_mode: self.tool_mode.clone(),
             tool_mode_env_override: false,
+            opencode_model_env_override: None,
             cli_available: false,
             cli_binary: String::new(),
             cli_reason: None,
@@ -370,6 +371,9 @@ pub struct AiSettingsView {
     pub tool_mode: String,
     /// True when FNSCOPE_OPENCODE_TOOL_MODE overrides the saved mode.
     pub tool_mode_env_override: bool,
+    /// `provider/model` forced by FNSCOPE_OPENCODE_MODEL, when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_model_env_override: Option<String>,
     /// True when the fnscope CLI used by CLI mode was resolved.
     pub cli_available: bool,
     /// Display path of the resolved fnscope CLI.

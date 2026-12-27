@@ -52,6 +52,11 @@ import type {
   TerminalSessionView,
   TerminalStatus,
   ToolManifestEntry,
+  ScopeFinding,
+  WatcherChatResponse,
+  WatcherCountdown,
+  WatcherCountdownAction,
+  WatcherCountdownResponse,
   WatcherFinding,
   WatcherMode,
   WatcherProfileListResponse,
@@ -60,6 +65,8 @@ import type {
   WatcherRunResponse,
   WatcherScopeListResponse,
   WatcherScopeView,
+  WatcherSessionResponse,
+  WatcherStop,
   WatcherVerdict,
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
@@ -1148,6 +1155,29 @@ export function cancelAssistantTurnOnUnload(scope: ScopeDescriptor): void {
   }
 }
 
+/**
+ * Reports human typing/focus so presence-aware watcher countdowns pause.
+ * Returns how many pending countdowns paused; failures stay non-fatal.
+ */
+export async function postAssistantActivity(
+  scope: ScopeDescriptor,
+  kind: 'typing' | 'focus' | 'send' | 'edit',
+  signal?: AbortSignal
+): Promise<number> {
+  if (scope.compatibility) return 0;
+  const raw = await requestJsonDetailed(`${assistantUrl(scope)}/activity`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind }),
+    signal,
+  });
+  if (!isRecord(raw)) return 0;
+  const paused = raw.paused;
+  return typeof paused === 'number' && Number.isFinite(paused)
+    ? Math.max(0, Math.trunc(paused))
+    : 0;
+}
+
 /** URL of one scope's archive; compatibility scopes have no server-side session. */
 function assistantSessionUrl(scope: ScopeDescriptor): string {
   if (scope.compatibility) {
@@ -1302,13 +1332,19 @@ export async function fetchAgentSessions(
   }
 }
 
-/** Reads one session's events through the same projection as a turn scope. */
+/**
+ * Reads one session's events through the same projection as a turn scope.
+ * Passing `scopeId` selects an earlier archived turn (`s2`) in that session.
+ */
 export async function fetchAgentSessionEvents(
   scope: ScopeDescriptor,
   sessionId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { scopeId?: string }
 ): Promise<ScopeEventsResponse> {
-  const url = `${agentSessionsUrl(scope)}/${encodeURIComponent(sessionId)}/events`;
+  const requested = options?.scopeId?.trim();
+  const query = requested ? `?scopeId=${encodeURIComponent(requested)}` : '';
+  const url = `${agentSessionsUrl(scope)}/${encodeURIComponent(sessionId)}/events${query}`;
   return normalizeScopeEventsResponse(
     await requestJson(url, { signal }),
     'session events response'
@@ -1380,6 +1416,30 @@ function normalizeWatcherProfile(raw: unknown): WatcherProfileView | null {
   };
 }
 
+/** Keeps one pending auto-continue countdown; a row without a prompt drops. */
+function normalizeWatcherCountdown(raw: unknown): WatcherCountdown | undefined {
+  if (!isRecord(raw)) return undefined;
+  const watcherId = asString(raw.watcherId).trim();
+  const prompt = asString(raw.prompt);
+  if (!watcherId || !prompt.trim()) return undefined;
+  return {
+    watcherId,
+    state: raw.state === 'paused' ? 'paused' : 'running',
+    remainingSeconds: Math.max(0, Math.trunc(asNumber(raw.remainingSeconds, 0))),
+    totalSeconds: Math.max(0, Math.trunc(asNumber(raw.totalSeconds, 0))),
+    prompt,
+  };
+}
+
+/** Keeps one stop notice; without a reason or message there is nothing to wake to. */
+function normalizeWatcherStop(raw: unknown): WatcherStop | undefined {
+  if (!isRecord(raw)) return undefined;
+  const reason = asString(raw.reason).trim();
+  const message = asString(raw.message).trim();
+  if (!reason || !message) return undefined;
+  return { reason, message, at: asString(raw.at) };
+}
+
 /** Joins one profile with this project's state; a bad profile drops the row. */
 function normalizeWatcherScopeView(raw: unknown): WatcherScopeView | null {
   if (!isRecord(raw)) return null;
@@ -1387,12 +1447,16 @@ function normalizeWatcherScopeView(raw: unknown): WatcherScopeView | null {
   if (!profile) return null;
   const lastSessionId = optionalWatcherString(raw.lastSessionId);
   const lastFinding = optionalWatcherString(raw.lastFinding);
+  const countdown = normalizeWatcherCountdown(raw.countdown);
+  const stop = normalizeWatcherStop(raw.stop);
   return {
     profile,
     enabled: raw.enabled === true,
     ...(lastSessionId ? { lastSessionId } : {}),
     consecutiveTurns: asNumber(raw.consecutiveTurns, 0),
     ...(lastFinding ? { lastFinding } : {}),
+    ...(countdown ? { countdown } : {}),
+    ...(stop ? { stop } : {}),
   };
 }
 
@@ -1423,6 +1487,41 @@ function normalizeWatcherFinding(raw: unknown): WatcherFinding | null {
   const severity: WatcherFinding['severity'] =
     raw.severity === 'error' ? 'error' : raw.severity === 'warn' ? 'warn' : 'info';
   return { key, severity, title, detail: asString(raw.detail) };
+}
+
+/** Keeps one persisted open finding; rows without a watcher, key or title drop. */
+function normalizeScopeFinding(raw: unknown): ScopeFinding | null {
+  const base = normalizeWatcherFinding(raw);
+  if (!base || !isRecord(raw)) return null;
+  const watcherId = asString(raw.watcherId).trim();
+  if (!watcherId) return null;
+  return {
+    ...base,
+    watcherId,
+    createdAt: asString(raw.createdAt),
+  };
+}
+
+/** Lists unresolved watcher findings for one project, optionally one watcher. */
+export async function fetchScopeFindings(
+  scope: ScopeDescriptor,
+  watcherId?: string,
+  signal?: AbortSignal
+): Promise<ScopeFinding[]> {
+  if (scope.compatibility) return [];
+  const query = watcherId ? `?watcher=${encodeURIComponent(watcherId)}` : '';
+  const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/findings${query}`;
+  try {
+    const raw = await requestJson(url, { signal });
+    const entries = isRecord(raw) && Array.isArray(raw.findings) ? raw.findings : [];
+    return entries
+      .map(normalizeScopeFinding)
+      .filter((finding): finding is ScopeFinding => finding !== null);
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];
+    throw error;
+  }
 }
 
 /** Validates the run envelope so a malformed answer never stages as success. */
@@ -1494,7 +1593,13 @@ export async function updateWatcherProfile(
     body: JSON.stringify(body),
     signal,
   });
-  return watcherProfileFrom(raw, url);
+  const direct = normalizeWatcherProfile(isRecord(raw) && 'watcher' in raw ? raw.watcher : raw);
+  if (direct) return direct;
+  // Older servers acknowledge updates with `{ ok: true }`; re-read the profile.
+  const listed = await fetchWatcherProfiles(signal);
+  const saved = listed.find((entry) => entry.id === id);
+  if (saved) return saved;
+  throw new SyntaxError(`${url} did not return a watcher profile`);
 }
 
 /** Deletes one profile; its per-project state goes with it. */
@@ -1550,6 +1655,32 @@ export async function runScopeWatcher(
   return normalizeWatcherRun(raw, url);
 }
 
+/** Pauses, resumes, cancels or takes over one pending auto-continue countdown. */
+export async function controlScopeWatcherCountdown(
+  scope: ScopeDescriptor,
+  id: string,
+  action: WatcherCountdownAction,
+  signal?: AbortSignal
+): Promise<WatcherCountdownResponse> {
+  const url = `${scopeWatchersUrl(scope)}/${encodeURIComponent(id)}/countdown`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action }),
+    signal,
+  });
+  if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
+    throw new SyntaxError(`${url} did not return a countdown response`);
+  }
+  const countdown = normalizeWatcherCountdown(raw.countdown);
+  const prompt = optionalWatcherString(raw.prompt);
+  return {
+    ok: raw.ok,
+    ...(countdown ? { countdown } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
+}
+
 /** Clears the watcher's mapped session for this project. */
 export async function resetScopeWatcher(
   scope: ScopeDescriptor,
@@ -1560,6 +1691,85 @@ export async function resetScopeWatcher(
     method: 'POST',
     signal,
   });
+}
+
+/** Validates one watcher transcript, reusing the assistant session normalizers. */
+function normalizeWatcherSessionPayload(
+  raw: unknown,
+  url: string
+): WatcherSessionResponse {
+  if (!isRecord(raw) || typeof raw.watcherId !== 'string') {
+    throw new SyntaxError(`${url} did not return a watcher session`);
+  }
+  const watcherId = raw.watcherId.trim();
+  if (!watcherId || !Array.isArray(raw.messages)) {
+    throw new SyntaxError(`${url} did not return a watcher session`);
+  }
+  let session: AssistantSessionView | null = null;
+  if (raw.session !== null && raw.session !== undefined) {
+    session = normalizeAssistantSessionView(raw.session);
+    if (!session) {
+      throw new SyntaxError(`${url} returned a malformed watcher session`);
+    }
+  }
+  let agentSession: AgentSessionView | null = null;
+  if (raw.agentSession !== null && raw.agentSession !== undefined) {
+    agentSession = normalizeAgentSession(raw.agentSession);
+    if (!agentSession) {
+      throw new SyntaxError(`${url} returned a malformed watcher agent session`);
+    }
+  }
+  const messages = raw.messages
+    .map(normalizeAssistantArchiveMessage)
+    .filter((message): message is AssistantArchiveMessage => message !== null)
+    .sort((left, right) => left.seq - right.seq);
+  return { watcherId, session, messages, agentSession };
+}
+
+/** Loads one watcher's owner session transcript and mapped agent session row. */
+export async function fetchWatcherSession(
+  scope: ScopeDescriptor,
+  watcherId: string,
+  signal?: AbortSignal
+): Promise<WatcherSessionResponse> {
+  const watcher = watcherId.trim();
+  if (!watcher) throw new Error('watcher id is required');
+  if (scope.compatibility) {
+    return { watcherId: watcher, session: null, messages: [], agentSession: null };
+  }
+  const url = `${scopeWatchersUrl(scope)}/${encodeURIComponent(watcher)}/session`;
+  return normalizeWatcherSessionPayload(
+    await requestJsonDetailed(url, { signal }),
+    url
+  );
+}
+
+/** Sends one bounded read-only human chat turn in the watcher's own session. */
+export async function sendWatcherChat(
+  scope: ScopeDescriptor,
+  watcherId: string,
+  message: string,
+  signal?: AbortSignal
+): Promise<WatcherChatResponse> {
+  const watcher = watcherId.trim();
+  if (!watcher) throw new Error('watcher id is required');
+  if (scope.compatibility) {
+    throw new Error('watchers are unavailable in compatibility mode');
+  }
+  const question = message.trim();
+  if (!question) throw new Error('watcher message is required');
+  const url = `${scopeWatchersUrl(scope)}/${encodeURIComponent(watcher)}/chat`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: question }),
+    signal,
+  });
+  const payload = normalizeWatcherSessionPayload(raw, url);
+  if (!isRecord(raw) || raw.ok !== true) {
+    throw new SyntaxError(`${url} did not return a watcher chat response`);
+  }
+  return { ...payload, ok: true };
 }
 
 /** Lists installed agent engines and the active operating-system selection. */
@@ -1741,6 +1951,7 @@ function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage
   const model = asString(raw.model).trim();
   const durationMs = asNumber(raw.durationMs, 0);
   const usage = normalizeAssistantUsage(raw.usage);
+  const origin = asString(raw.origin).trim();
   return {
     id,
     seq,
@@ -1756,6 +1967,7 @@ function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage
     ...(model ? { model } : {}),
     ...(usage ? { usage } : {}),
     ...(durationMs > 0 ? { durationMs } : {}),
+    ...(origin ? { origin } : {}),
     createdAt: asString(raw.createdAt),
   };
 }

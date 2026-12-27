@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -218,6 +218,9 @@ const {
   engineDisplayName,
   engineManagesOwnContext,
   hydrateConversation,
+  hydrateWatcherTurns,
+  mergeArchiveForExport,
+  mergeArchivedTurns,
   normalizeThinking,
   thinkingOptions,
   insertMessageRef,
@@ -269,19 +272,47 @@ const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
 const {
   sessionBreadcrumb,
   sessionIsReadOnly,
+  sessionIsTerminal,
   sessionKindLabel,
   sessionSiblings,
   sessionStatusLabel,
+  sessionWatcherId,
 } = await bundle('src/assistant/sessionViewer.ts', 'assistant-session-viewer');
 const {
   MUTATING_WATCHER_TOOLS,
   READ_ONLY_WATCHER_TOOLS,
+  WATCHER_MODES,
+  canStageWatcherRun,
+  countAllowedWatcherTools,
+  countdownClock,
   findingSummary,
+  groupFindingsByWatcher,
+  sanitizeWatcherTools,
   stagedWatcherPrompt,
+  toggleWatcherNamespace,
+  toggleWatcherTool,
+  watcherCountdownPercent,
+  watcherDisplayFindings,
+  watcherModeDimsSchedule,
   watcherModeLabel,
+  watcherMessageStatusLabel,
+  watcherMessageStatusTone,
+  watcherNamespaceAllowed,
+  watcherOriginId,
+  watcherOriginLabel,
+  watcherRunNotice,
+  watcherStickerSummary,
+  watcherStickerTargetId,
+  watcherStopLabel,
+  watcherStopTone,
+  watcherToolGroups,
   watcherVerdictLabel,
   watcherVerdictTone,
 } = await bundle('src/assistant/watcher.ts', 'assistant-watcher');
+const { stickerPlacementLayout } = await bundle(
+  'src/assistant/stickerPlacement.ts',
+  'sticker-placement'
+);
 const {
   CONTEXT_REF_LIMIT,
   QUESTION_CHAR_COUNTER_THRESHOLD,
@@ -313,8 +344,10 @@ const {
   annotationCountsLine,
   annotationReviewPrompt,
   annotationStatusLabel,
+  annotationAuthorLabel,
   allAnnotationsReviewPrompt,
   isActiveAnnotation,
+  isAgentAnnotation,
   normalizeAnnotation,
   normalizeAnnotationList,
 } = await bundle('src/lib/annotations.ts', 'annotations');
@@ -352,15 +385,26 @@ const { buildScreenSnapshot, screenSnapshotLine } = await bundle(
   'assistant-screen-snapshot'
 );
 const { normalizeViewId } = await bundle('src/lib/viewId.ts', 'view-id');
-const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
-  'src/ai/status.ts',
-  'ai-status'
-);
+const {
+  aiHeaderSubtitle,
+  aiStatusPill,
+  isLoopbackBaseUrl,
+  maskedKeyPlaceholder,
+  runtimeHelp,
+} = await bundle('src/ai/status.ts', 'ai-status');
 const {
   PROVIDER_PRESETS,
+  applyProviderPreset,
+  emptyProviderDraft,
   findActiveProfile,
+  matchedProviderPreset,
   mergeProfileModels,
+  presetChipLabel,
   profileKeyLabel,
+  profileModelView,
+  providerDraftDirty,
+  providerDraftFromProfile,
+  providerDraftPayload,
   providerHostLabel,
 } = await bundle('src/ai/profiles.ts', 'ai-profiles');
 const {
@@ -374,20 +418,44 @@ const {
   toolModeSwitchWarning,
 } = await bundle('src/lib/toolMode.ts', 'tool-mode');
 const {
+  REASONING_NOT_ADVERTISED,
   activeVariantLabel,
+  cleanModelLabel,
+  composerModelGroups,
+  composerModelRow,
+  composerModelTitle,
+  composerPickerModels,
+  composerPopoverLayout,
+  composerTriggerText,
+  dedupeModelOptions,
   filterModels,
   groupModels,
   isExternalEngine,
+  modelComboboxRow,
+  modelComboboxRows,
   modelOptionLabel,
   modelProviderLabel,
   modelSourceOf,
+  profileModelOptions,
   readRecentModels,
+  reasoningIsDefaultOnly,
   recordRecentModel,
   selectionForModel,
   sourceModelsFor,
+  stepComposerIndex,
   variantLabel,
   writeRecentModels,
 } = await bundle('src/ai/models.ts', 'ai-models');
+const { MODEL_TAB_HEADER, modelTabDirty, modelTabDraftFromSettings, runtimeOptionsFor } =
+  await bundle('src/ai/settingsState.ts', 'ai-settings-state');
+const {
+  emptyWatcherDraft,
+  watcherDraftDirty,
+  watcherDraftFromProfile,
+  watcherDraftPayload,
+  watcherEngineChoices,
+  wholeNumber,
+} = await bundle('src/ai/watcherDraft.ts', 'ai-watcher-draft');
 const { breadcrumbBadge, hasBreadcrumbDetail } = await bundle(
   'src/views/breadcrumbBadge.ts',
   'breadcrumb-badge'
@@ -444,7 +512,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, fetchAiSettings, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, runScopeWatcher, saveAiSettings } = await bundle(
+const { applyBlueprintPatch, controlScopeWatcherCountdown, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, postAssistantActivity, runScopeWatcher, saveAiSettings, sendWatcherChat } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -886,6 +954,158 @@ test('hydration keeps an in-progress streaming turn so pending approvals survive
       [6, 'assistant', 'streaming'],
     ]
   );
+});
+
+test('watcher turns hydrate with origin and reconcile into a live placeholder', () => {
+  const view = {
+    id: 'as1',
+    scopeId: 'project-aa4316ec85a1a5c7',
+    createdAt: '',
+    updatedAt: '',
+    compactionMode: 'deterministic',
+    tokenCeiling: 50000,
+    focusSeq: 0,
+    cultureNotes: '',
+  };
+  const hydrated = hydrateConversation({
+    session: view,
+    messages: [
+      {
+        id: 'am2',
+        seq: 2,
+        ref: 'm2',
+        role: 'user',
+        content: 'Keep going',
+        status: 'complete',
+        origin: 'watcher:wat_auto',
+        createdAt: '',
+      },
+      {
+        id: 'am3',
+        seq: 3,
+        ref: 'm3',
+        role: 'assistant',
+        content: 'Auto continued.',
+        status: 'complete',
+        origin: 'watcher:wat_auto',
+        model: 'auto',
+        createdAt: '',
+      },
+    ],
+  });
+  assert.equal(hydrated.turns[0].origin, 'watcher:wat_auto');
+  assert.equal(hydrated.turns[1].origin, 'watcher:wat_auto');
+
+  // SSE created an empty streaming placeholder for m3; the watcher's user m2
+  // is archived without any local optimistic ask.
+  const previous = [
+    { id: 7, role: 'assistant', content: '', status: 'streaming', seq: 3, events: [] },
+    { id: 8, role: 'user', content: 'local draft ask' },
+  ];
+  let nextId = 20;
+  const merged = mergeArchivedTurns(previous, hydrated.turns, () => ++nextId);
+  assert.equal(nextId, 21, 'the inserted watcher turn gets a fresh local id');
+  assert.deepEqual(
+    merged.map((turn) => [turn.id, turn.seq, turn.role, turn.status]),
+    [
+      [21, 2, 'user', 'complete'],
+      [7, 3, 'assistant', 'complete'],
+      [8, undefined, 'user', undefined],
+    ]
+  );
+  assert.equal(merged[0].origin, 'watcher:wat_auto');
+  assert.equal(merged[1].origin, 'watcher:wat_auto');
+  assert.equal(merged[1].content, 'Auto continued.');
+  assert.equal(merged[1].model, 'auto');
+  assert.deepEqual(merged[1].events, []);
+  assert.equal(merged[2].content, 'local draft ask', 'optimistic local turns survive');
+  assert.equal(merged[2].origin, undefined);
+
+  // A human archived user row never duplicates an optimistic human turn.
+  const humanArchived = hydrateConversation({
+    session: view,
+    messages: [
+      { id: 'am4', seq: 4, ref: 'm4', role: 'user', content: 'hello', status: 'complete', createdAt: '' },
+    ],
+  }).turns;
+  const withOptimistic = [{ id: 1, role: 'user', content: 'hello' }];
+  const unchanged = mergeArchivedTurns(withOptimistic, humanArchived, () => {
+    throw new Error('no id should be allocated');
+  });
+  assert.equal(unchanged, withOptimistic);
+
+  // An already-reconciled conversation is returned untouched.
+  const same = mergeArchivedTurns(hydrated.turns, hydrated.turns, () => 1);
+  assert.equal(same, hydrated.turns);
+  assert.equal(same[0].origin, 'watcher:wat_auto');
+});
+
+test('watcher owner transcript hydrates every archived row without the main focus cut', () => {
+  const turns = hydrateWatcherTurns({
+    watcherId: 'w1',
+    session: {
+      id: 'as_watch',
+      scopeId: 'project-1',
+      createdAt: '',
+      updatedAt: '',
+      compactionMode: 'deterministic',
+      tokenCeiling: 50000,
+      focusSeq: 4,
+      cultureNotes: '',
+    },
+    messages: [
+      {
+        id: 'am1',
+        seq: 1,
+        ref: 'm1',
+        role: 'user',
+        content: 'Manual watcher check',
+        status: 'complete',
+        createdAt: '',
+      },
+      {
+        id: 'am2',
+        seq: 2,
+        ref: 'm2',
+        role: 'assistant',
+        content: '{"verdict":"complete"}',
+        status: 'complete',
+        origin: 'watcher:w1',
+        createdAt: '',
+      },
+      {
+        id: 'am3',
+        seq: 3,
+        ref: 'm3',
+        role: 'user',
+        content: 'What is left?',
+        status: 'complete',
+        createdAt: '',
+      },
+      {
+        id: 'am4',
+        seq: 4,
+        ref: 'm4',
+        role: 'assistant',
+        content: 'Read-only reply.',
+        status: 'interrupted',
+        createdAt: '',
+      },
+    ],
+    agentSession: null,
+  });
+  assert.deepEqual(
+    turns.map((turn) => [turn.id, turn.seq, turn.role, turn.status]),
+    [
+      [1, 1, 'user', 'complete'],
+      [2, 2, 'assistant', 'complete'],
+      [3, 3, 'user', 'complete'],
+      [4, 4, 'assistant', 'interrupted'],
+    ]
+  );
+  assert.equal(turns[0].origin, undefined);
+  assert.equal(turns[1].origin, 'watcher:w1');
+  assert.equal(turns[1].content, '{"verdict":"complete"}');
 });
 
 test('pending permissions list unresolved approvals and disappear after a reply', () => {
@@ -1570,7 +1790,7 @@ test('the task list updates live and a corrected failure is not an issue', () =>
   assert.equal(summary.categories, 'Blueprint');
 });
 
-test('the pinned task panel reads the latest task list across the conversation', () => {
+test('the tasks sticker reads the latest task list across the conversation', () => {
   const turns = [
     {
       id: 1,
@@ -1805,6 +2025,10 @@ test('annotation helpers keep exact counts and never auto-send prompts', () => {
   );
   assert.equal(annotationStatusLabel('stale'), 'Stale');
   assert.equal(annotationStatusLabel('in_progress'), 'In progress');
+  assert.equal(isAgentAnnotation({ author: 'agent' }), true);
+  assert.equal(isAgentAnnotation({ author: 'user' }), false);
+  assert.equal(annotationAuthorLabel('agent'), 'Agent note');
+  assert.equal(annotationAuthorLabel('user'), 'User note');
   assert.deepEqual(annotationContextRef(result.annotations[0]), {
     kind: 'annotation',
     id: 'annotation_1',
@@ -2362,6 +2586,70 @@ test('scope boundaries resolve five levels, collapse pins and zoom in order', ()
   assert.match(line, /outbound=1/);
 });
 
+test('session export merge keeps hidden archive rows and pairs optimistic prompts', () => {
+  const archive = {
+    session: { id: 'as1', focusSeq: 2 },
+    messages: [
+      { id: 'am1', seq: 1, ref: 'm1', role: 'user', content: 'old', status: 'complete', createdAt: '' },
+      { id: 'am2', seq: 2, ref: 'm2', role: 'assistant', content: '', status: 'interrupted', createdAt: '' },
+      {
+        id: 'am3',
+        seq: 3,
+        ref: 'm3',
+        role: 'user',
+        content: 'Keep going',
+        status: 'complete',
+        origin: 'watcher:wat_auto',
+        createdAt: '',
+      },
+      { id: 'am4', seq: 4, ref: 'm4', role: 'assistant', content: '', status: 'complete', createdAt: '' },
+      { id: 'am5', seq: 5, ref: 'm5', role: 'user', content: 'proceed', status: 'complete', createdAt: '' },
+      { id: 'am6', seq: 6, ref: 'm6', role: 'assistant', content: '', status: 'streaming', createdAt: '' },
+    ],
+  };
+  const live = [
+    { id: 12, role: 'user', content: 'proceed' },
+    { id: 13, role: 'assistant', content: '', status: 'streaming', seq: 6 },
+  ];
+  const merged = mergeArchiveForExport(archive, live);
+  assert.deepEqual(
+    merged.map((turn) => [turn.seq, turn.role, turn.status, turn.origin]),
+    [
+      [1, 'user', 'complete', undefined],
+      [2, 'assistant', 'interrupted', undefined],
+      [3, 'user', 'complete', 'watcher:wat_auto'],
+      [4, 'assistant', 'complete', undefined],
+      [5, 'user', 'complete', undefined],
+      [6, 'assistant', 'streaming', undefined],
+    ],
+    'focus-hidden and empty archived rows survive without duplicating live turns'
+  );
+  assert.equal(merged.some((turn) => typeof turn.seq !== 'number'), false);
+});
+
+test('session export includes origin in JSON and Markdown', () => {
+  const exported = buildSessionExport({
+    sessionId: 'session-1',
+    scope: { id: 'scope-1', label: 'Scope', rootDir: 'repo' },
+    turns: [
+      {
+        id: 3,
+        role: 'user',
+        content: 'Keep going',
+        seq: 3,
+        status: 'complete',
+        origin: 'watcher:wat_auto',
+      },
+    ],
+    mode: 'build',
+    access: 'full',
+    now: new Date('2026-12-13T10:20:30Z'),
+  });
+  assert.equal(exported.messages[0].origin, 'watcher:wat_auto');
+  const markdown = renderSessionMarkdown(exported);
+  assert.match(markdown, /## m3 · user · complete · watcher:wat_auto/);
+});
+
 test('session export keeps message ids and resolves tool calls', () => {
   const turns = [
     { id: 1, role: 'user', content: 'Audit this function.', seq: 1 },
@@ -2830,11 +3118,11 @@ test('tool mode selector copy and CLI status stay honest per mode', () => {
   );
   assert.equal(
     TOOL_MODE_HELP.code,
-    'Code Mode gives the model one small code runner plus a tiny fnscope SDK instead of a large tool menu. Best for multi-step Blueprint and file workflows; legacy MCP/CLI remain available.'
+    'QuickJS sandbox + small fnscope SDK (fewer tokens).'
   );
   assert.equal(
     TOOL_MODE_HELP.cli,
-    'Unplugs MCP completely (zero MCP tool schemas) and instructs the assistant to use the fnscope CLI. Starts a fresh engine session.'
+    'Zero MCP schemas; instructs the assistant to use the fnscope CLI. Starts a fresh engine session.'
   );
   assert.equal(
     TOOL_MODE_HELP.both,
@@ -6339,6 +6627,21 @@ test('the session viewer derives breadcrumbs, siblings, read-only and labels', (
   assert.equal(sessionIsReadOnly(rows[0]), false);
   assert.equal(sessionIsReadOnly(undefined), false);
 
+  assert.equal(sessionWatcherId(rows[3]), 'w1');
+  assert.equal(sessionWatcherId(rows[0]), null);
+  assert.equal(sessionWatcherId(undefined), null);
+  assert.equal(
+    sessionWatcherId(row({ sessionKind: 'watcher', ownerKey: ' Watcher: w2 ' })),
+    'w2'
+  );
+  assert.equal(sessionWatcherId(row({ sessionKind: 'watcher', ownerKey: 'watcher:' })), null);
+
+  assert.equal(sessionIsTerminal('completed'), true);
+  assert.equal(sessionIsTerminal('failed'), true);
+  assert.equal(sessionIsTerminal('cancelled'), true);
+  assert.equal(sessionIsTerminal('running'), false);
+  assert.equal(sessionIsTerminal('idle'), false);
+
   assert.equal(sessionKindLabel('main'), 'Orchestrator');
   assert.equal(sessionKindLabel('subagent'), 'Sub-agent');
   assert.equal(sessionKindLabel('watcher'), 'Watcher');
@@ -6374,41 +6677,82 @@ test('watcher helpers label verdicts, summarize findings and stage prompts', () 
   assert.deepEqual(findingSummary(findings), { errors: 2, warnings: 1, infos: 1 });
   assert.deepEqual(findingSummary([]), { errors: 0, warnings: 0, infos: 0 });
 
-  const digest = stagedWatcherPrompt({
+  // Only a watcher-authored next prompt is stageable; halt without nextPrompt stays put.
+  const haltRun = {
     ok: true,
     verdict: 'halt',
     rationale: 'Two blocking issues',
     findings,
-  });
-  const lines = digest.split('\n');
-  assert.equal(lines[0], 'Watcher check \u00b7 Halt: Two blocking issues');
-  assert.equal(lines[1], 'Findings \u00b7 2 errors, 1 warning, 1 info');
-  // Errors rank first and the digest caps at three finding lines.
-  assert.equal(lines.length, 5);
-  assert.equal(lines[2], '- [error] Dangling relation: Order -> Missing');
-  assert.equal(lines[3], '- [error] Unknown target: draft edge');
-  assert.equal(lines[4], '- [warn] Empty schema: Wallet has no fields');
-
+  };
+  assert.equal(canStageWatcherRun(haltRun), false);
+  assert.equal(stagedWatcherPrompt(haltRun), '');
+  assert.equal(canStageWatcherRun(undefined), false);
   assert.equal(
-    stagedWatcherPrompt({
-      ok: true,
-      verdict: 'nudge',
-      rationale: 'Tighten the relation',
-      nextPrompt: '  Fix the dangling relation first  ',
-      findings: [],
-    }),
-    'Fix the dangling relation first'
-  );
-  assert.equal(
-    stagedWatcherPrompt({
+    canStageWatcherRun({
       ok: true,
       verdict: 'complete',
-      rationale: '',
+      rationale: 'done',
+      nextPrompt: '  should not stage  ',
+      findings: [],
+    }),
+    false,
+    'complete never stages even if a prompt slipped through'
+  );
+  const nudgeRun = {
+    ok: true,
+    verdict: 'nudge',
+    rationale: 'Tighten the relation',
+    nextPrompt: '  Fix the dangling relation first  ',
+    findings: [],
+  };
+  assert.equal(canStageWatcherRun(nudgeRun), true);
+  assert.equal(stagedWatcherPrompt(nudgeRun), 'Fix the dangling relation first');
+  assert.equal(
+    canStageWatcherRun({
+      ok: true,
+      verdict: 'continue',
+      rationale: 'goal still open',
       nextPrompt: '   ',
       findings: [],
     }),
-    'Watcher check \u00b7 Complete'
+    false
   );
+
+  const scopeFindings = [
+    {
+      watcherId: 'w1',
+      key: 'k1',
+      severity: 'error',
+      title: 'Open error',
+      detail: 'fix me',
+      createdAt: '2026-12-25T00:00:00Z',
+    },
+    {
+      watcherId: 'w2',
+      key: 'k2',
+      severity: 'warn',
+      title: 'Other watcher',
+      detail: '',
+      createdAt: '2026-12-25T00:00:00Z',
+    },
+    {
+      watcherId: ' ',
+      key: 'k3',
+      severity: 'info',
+      title: 'Dropped',
+      detail: '',
+      createdAt: '',
+    },
+  ];
+  const grouped = groupFindingsByWatcher(scopeFindings);
+  assert.deepEqual(Object.keys(grouped).sort(), ['w1', 'w2']);
+  assert.deepEqual(grouped.w1, [
+    { key: 'k1', severity: 'error', title: 'Open error', detail: 'fix me' },
+  ]);
+  const stored = grouped.w1;
+  assert.deepEqual(watcherDisplayFindings(undefined, stored), stored);
+  assert.deepEqual(watcherDisplayFindings(undefined, undefined), []);
+  assert.deepEqual(watcherDisplayFindings(haltRun, stored), findings);
 
   // The default allowlist is read-only; a mutating tool can never be granted.
   assert.ok(READ_ONLY_WATCHER_TOOLS.includes('workspace.read_file'));
@@ -6425,9 +6769,113 @@ test('watcher helpers label verdicts, summarize findings and stage prompts', () 
   }
 });
 
+test('watcher countdown, stop and origin helpers drive the presence strip', () => {
+  assert.equal(watcherOriginId('watcher:wat_auto'), 'wat_auto');
+  assert.equal(watcherOriginId('watcher: wat_auto '), 'wat_auto');
+  assert.equal(watcherOriginId('Watcher:W1'), 'W1');
+  assert.equal(watcherOriginId('watcher:'), null);
+  assert.equal(watcherOriginId('human'), null);
+  assert.equal(watcherOriginId(undefined), null);
+
+  assert.equal(
+    watcherOriginLabel('watcher:wat_auto', { wat_auto: ' Nightly ' }),
+    'Watcher \u00b7 Nightly'
+  );
+  assert.equal(watcherOriginLabel('watcher:wat_auto', {}), 'Watcher wat_auto');
+  assert.equal(watcherOriginLabel('watcher:wat_auto', { wat_auto: '   ' }), 'Watcher wat_auto');
+  assert.equal(watcherOriginLabel(undefined), null);
+
+  assert.equal(countdownClock(0), '0:00');
+  assert.equal(countdownClock(5), '0:05');
+  assert.equal(countdownClock(65), '1:05');
+  assert.equal(countdownClock(0.2), '0:01');
+  assert.equal(countdownClock(-5), '0:00');
+  assert.equal(countdownClock(Number.NaN), '0:00');
+
+  assert.equal(watcherCountdownPercent({ remainingSeconds: 15, totalSeconds: 30 }), 50);
+  assert.equal(watcherCountdownPercent({ remainingSeconds: 60, totalSeconds: 30 }), 100);
+  assert.equal(watcherCountdownPercent({ remainingSeconds: 0, totalSeconds: 30 }), 0);
+  assert.equal(watcherCountdownPercent({ remainingSeconds: 5, totalSeconds: 0 }), 0);
+
+  assert.equal(watcherStopLabel('halt'), 'Halted');
+  assert.equal(watcherStopLabel('activity'), 'Paused by activity');
+  assert.equal(watcherStopLabel('paused'), 'Paused');
+  assert.equal(watcherStopLabel('cancelled'), 'Cancelled');
+  assert.equal(watcherStopLabel('take_over'), 'Taken over');
+  assert.equal(watcherStopLabel('human'), 'Human turn');
+  assert.equal(watcherStopLabel('turn_limit'), 'Turn limit');
+  assert.equal(watcherStopLabel('dispatch_failed'), 'Dispatch failed');
+  assert.equal(watcherStopLabel('disabled'), 'Disabled');
+  assert.equal(watcherStopLabel('mystery'), 'Stopped');
+
+  assert.equal(watcherStopTone('halt'), 'err');
+  assert.equal(watcherStopTone('dispatch_failed'), 'err');
+  assert.equal(watcherStopTone('turn_limit'), 'err');
+  assert.equal(watcherStopTone('activity'), 'warn');
+  assert.equal(watcherStopTone('cancelled'), 'warn');
+
+  const idle = watcherStickerSummary([{ enabled: true }, { enabled: false }]);
+  assert.equal(idle.total, 2);
+  assert.equal(idle.enabled, 1);
+  assert.equal(idle.tone, 'ok');
+  assert.equal(idle.active, false);
+  assert.equal(idle.alert, false);
+  const running = watcherStickerSummary([
+    { enabled: true, countdown: { watcherId: 'w1', state: 'running', remainingSeconds: 5 } },
+  ]);
+  assert.equal(running.tone, 'active');
+  assert.equal(running.active, true);
+  const halted = watcherStickerSummary([
+    { enabled: true, stop: { reason: 'halt', message: 'failed', at: '' } },
+  ]);
+  assert.equal(halted.tone, 'err');
+  assert.equal(halted.alert, true);
+  const warned = watcherStickerSummary([
+    { enabled: true, stop: { reason: 'cancelled', message: 'stopped', at: '' } },
+  ]);
+  assert.equal(warned.tone, 'ok');
+  assert.equal(warned.alert, false);
+  assert.equal(watcherStickerSummary([]).tone, 'idle');
+
+  assert.equal(
+    watcherRunNotice('Auditor', {
+      ok: true,
+      verdict: 'nudge',
+      rationale: 'One warning worth a look.',
+      findings: [],
+    }),
+    'Ran Auditor: Nudge \u2014 One warning worth a look.'
+  );
+  const failed = watcherRunNotice('Auditor', {
+    ok: true,
+    verdict: 'halt',
+    rationale: "Watcher turn ended with `error`; halted for safety.",
+    findings: [
+      {
+        key: 'failure',
+        severity: 'error',
+        title: 'Watcher turn did not finish cleanly',
+        detail: 'All models exhausted: 1 route checked (1 rate-limited or on cooldown).',
+      },
+    ],
+  });
+  assert.ok(failed.includes('Watcher turn ended with `error`'));
+  assert.ok(failed.includes('All models exhausted'));
+  const alreadyExplained = watcherRunNotice('Auditor', {
+    ok: true,
+    verdict: 'halt',
+    rationale: 'Provider said All models exhausted',
+    findings: [
+      { key: 'failure', severity: 'error', title: 'x', detail: 'All models exhausted' },
+    ],
+  });
+  assert.equal(alreadyExplained, 'Ran Auditor: Halt \u2014 Provider said All models exhausted.');
+});
+
 test('watcher API drops malformed rows and keeps scope routes', async () => {
   const original = globalThis.fetch;
   const calls = [];
+  const bodies = [];
   const payloads = [
     {
       watchers: [
@@ -6457,6 +6905,24 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
           enabled: true,
           consecutiveTurns: 2,
           lastFinding: ' Empty schema ',
+          countdown: {
+            watcherId: 'w1',
+            state: 'paused',
+            remainingSeconds: 9,
+            totalSeconds: 20,
+            prompt: ' Keep going ',
+          },
+          stop: {
+            reason: 'activity',
+            message: ' Countdown paused: human activity. ',
+            at: '2026-12-25T00:00:00Z',
+          },
+        },
+        {
+          profile: { id: 'w2', name: 'Malformed countdown' },
+          enabled: false,
+          countdown: { watcherId: 'w2', state: 'running', remainingSeconds: 1, totalSeconds: 10, prompt: '  ' },
+          stop: { reason: ' ', message: 'missing reason' },
         },
         { profile: null, enabled: true },
       ],
@@ -6470,9 +6936,69 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
         { key: '', title: 'drop' },
       ],
     },
+    {
+      findings: [
+        {
+          watcherId: 'w1',
+          key: 'k1',
+          severity: 'error',
+          title: 'Persisted finding',
+          detail: 'still open',
+          createdAt: '2026-12-25T00:00:00Z',
+        },
+        { watcherId: '', key: 'drop-no-watcher', severity: 'info', title: 'Drop' },
+        { watcherId: 'w1', key: '', severity: 'info', title: 'Drop no key' },
+      ],
+    },
+    { ok: true, paused: 2 },
+    {
+      ok: true,
+      countdown: {
+        watcherId: 'w1',
+        state: 'paused',
+        remainingSeconds: 9,
+        totalSeconds: 20,
+        prompt: 'Keep going',
+      },
+    },
+    { ok: true, prompt: ' Keep going ' },
+    {
+      session: {
+        id: 'as1',
+        scopeId: 'project-1',
+        createdAt: '',
+        updatedAt: '',
+        compactionMode: 'deterministic',
+        tokenCeiling: 200000,
+        focusSeq: 0,
+        cultureNotes: '',
+      },
+      messages: [
+        {
+          id: 'am1',
+          seq: 1,
+          ref: 'm1',
+          role: 'user',
+          content: 'Keep going',
+          status: 'complete',
+          origin: ' watcher:w1 ',
+          createdAt: '',
+        },
+        {
+          id: 'am2',
+          seq: 2,
+          ref: 'm2',
+          role: 'assistant',
+          content: 'Auto continued.',
+          status: 'complete',
+          createdAt: '',
+        },
+      ],
+    },
   ];
   globalThis.fetch = async (url, init) => {
     calls.push([String(url), init?.method ?? 'GET']);
+    bodies.push(init?.body ? JSON.parse(String(init.body)) : undefined);
     const next = payloads.shift();
     return new Response(JSON.stringify(next), {
       status: 200,
@@ -6487,10 +7013,25 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
     assert.equal(profiles[0].mode, 'audit_only');
 
     const rows = await fetchScopeWatchers({ id: 'project-1', compatibility: false });
-    assert.equal(rows.length, 1);
+    assert.equal(rows.length, 2);
     assert.equal(rows[0].profile.id, 'w1');
     assert.equal(rows[0].lastFinding, 'Empty schema');
     assert.equal(rows[0].consecutiveTurns, 2);
+    assert.deepEqual(rows[0].countdown, {
+      watcherId: 'w1',
+      state: 'paused',
+      remainingSeconds: 9,
+      totalSeconds: 20,
+      prompt: ' Keep going ',
+    });
+    assert.deepEqual(rows[0].stop, {
+      reason: 'activity',
+      message: 'Countdown paused: human activity.',
+      at: '2026-12-25T00:00:00Z',
+    });
+    assert.equal(rows[1].profile.id, 'w2');
+    assert.equal(rows[1].countdown, undefined, 'a prompt-less countdown is dropped');
+    assert.equal(rows[1].stop, undefined, 'a reason-less stop notice is dropped');
 
     const run = await runScopeWatcher({ id: 'project-1', compatibility: false }, 'w1');
     assert.equal(run.verdict, 'halt', 'a malformed verdict falls back to halt');
@@ -6500,12 +7041,936 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
       [['k1', 'info']]
     );
 
+    const findings = await fetchScopeFindings({ id: 'project-1', compatibility: false });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].watcherId, 'w1');
+    assert.equal(findings[0].key, 'k1');
+    assert.equal(findings[0].severity, 'error');
+    assert.equal(findings[0].title, 'Persisted finding');
+    assert.equal(findings[0].createdAt, '2026-12-25T00:00:00Z');
+
+    const paused = await postAssistantActivity(
+      { id: 'project-1', compatibility: false },
+      'typing'
+    );
+    assert.equal(paused, 2);
+    const controlled = await controlScopeWatcherCountdown(
+      { id: 'project-1', compatibility: false },
+      'w1',
+      'pause'
+    );
+    assert.equal(controlled.ok, true);
+    assert.equal(controlled.countdown.state, 'paused');
+    assert.equal(controlled.prompt, undefined);
+    const taken = await controlScopeWatcherCountdown(
+      { id: 'project-1', compatibility: false },
+      'w1',
+      'take_over'
+    );
+    assert.equal(taken.ok, true);
+    assert.equal(taken.prompt, 'Keep going');
+    assert.equal(taken.countdown, undefined);
+
+    const session = await fetchAssistantSession({ id: 'project-1', compatibility: false });
+    assert.equal(session.messages[0].origin, 'watcher:w1');
+    assert.equal(session.messages[1].origin, undefined);
+
     assert.deepEqual(calls, [
       ['/api/watchers', 'GET'],
       ['/api/scopes/project-1/watchers', 'GET'],
       ['/api/scopes/project-1/watchers/w1/run', 'POST'],
+      ['/api/scopes/project-1/findings', 'GET'],
+      ['/api/scopes/project-1/assistant/activity', 'POST'],
+      ['/api/scopes/project-1/watchers/w1/countdown', 'POST'],
+      ['/api/scopes/project-1/watchers/w1/countdown', 'POST'],
+      ['/api/scopes/project-1/assistant/session', 'GET'],
+    ]);
+    assert.deepEqual(
+      bodies,
+      [
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { kind: 'typing' },
+        { action: 'pause' },
+        { action: 'take_over' },
+        undefined,
+      ],
+      'activity and countdown posts carry the exact server body'
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('AI header subtitle and runtime descriptions stay dynamic', () => {
+  assert.equal(
+    aiHeaderSubtitle({
+      runtime: 'Built-in',
+      toolMode: 'Code',
+      model: 'auto',
+      host: 'localhost:3001',
+    }),
+    'Built-in · Code · auto · localhost:3001'
+  );
+  assert.equal(
+    aiHeaderSubtitle({ runtime: '', toolMode: null, model: undefined, host: '' }),
+    'Auto · MCP · no model · localhost'
+  );
+  assert.equal(runtimeHelp('builtin'), "Uses fnscope's local agent loop.");
+  assert.match(runtimeHelp('auto'), /Picks OpenCode when it is installed/);
+  assert.match(runtimeHelp('opencode'), /managed OpenCode sidecar/);
+  assert.match(runtimeHelp('custom', 'My Engine'), /My Engine/);
+});
+
+test('model combobox helpers dedupe ids, strip prefixes and keep one row per id', () => {
+  assert.equal(cleanModelLabel('Default > openai/gpt-4o'), 'openai/gpt-4o');
+  assert.equal(cleanModelLabel('Default › gpt-4o'), 'gpt-4o');
+  assert.equal(cleanModelLabel('gpt-4o'), 'gpt-4o');
+
+  const models = [
+    { id: 'gpt-4o', label: 'Default > GPT-4o', provider: 'OpenAI', source: 'provider', vision: true, thinking: [] },
+    { id: 'gpt-4o', label: 'duplicate', provider: 'Other', source: 'provider', vision: false, thinking: [] },
+    { id: ' ', label: 'blank', provider: '', source: 'provider', vision: false, thinking: [] },
+    { id: 'claude', label: 'claude', provider: 'OpenCode', source: 'opencode', vision: true, thinking: ['low', 'high'] },
+  ];
+  assert.deepEqual(
+    dedupeModelOptions(models).map((entry) => entry.id),
+    ['gpt-4o', 'claude']
+  );
+  const rows = modelComboboxRows(models);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].id, 'gpt-4o');
+  assert.equal(rows[0].secondary, 'GPT-4o');
+  assert.equal(rows[0].provider, 'OpenAI');
+  assert.equal(rows[1].secondary, null);
+  assert.equal(rows[1].provider, 'OpenCode');
+  assert.equal(rows[1].source, 'opencode');
+
+  // Single-select search keeps keyboard-independent filtering behavior intact.
+  const filtered = filterModels(dedupeModelOptions(models), 'claude');
+  assert.deepEqual(filtered.map((entry) => entry.id), ['claude']);
+  assert.deepEqual(
+    sourceModelsFor(dedupeModelOptions(models), 'builtin').map((entry) => entry.id),
+    ['gpt-4o']
+  );
+});
+
+test('reasoning effort advertises a flat default pill when no variants exist', () => {
+  assert.equal(REASONING_NOT_ADVERTISED, 'Default · not advertised');
+  assert.equal(reasoningIsDefaultOnly([]), true);
+  assert.equal(reasoningIsDefaultOnly(['default']), true);
+  assert.equal(reasoningIsDefaultOnly(['default', 'low', 'high']), false);
+});
+
+test('model tab draft dirty tracking catches every editable field', () => {
+  const baseSettings = {
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'gpt-4o',
+    thinking: '',
+    modelSource: 'provider',
+    enrichScans: false,
+    tokenCeiling: 50000,
+    compactionMode: 'llm',
+    agentRuntimePreference: 'builtin',
+    toolMode: 'code',
+  };
+  const baseline = modelTabDraftFromSettings(baseSettings);
+  assert.equal(modelTabDirty({ ...baseline }, baseline), false);
+  assert.equal(MODEL_TAB_HEADER, 'Default engine, tool transport, and active model.');
+  assert.equal(modelTabDirty({ ...baseline, toolMode: 'mcp' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, agentRuntime: 'opencode' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, model: 'qwen2.5-coder' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, modelSource: 'opencode' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, thinking: 'low' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, tokenCeiling: 200000 }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, enrichScans: true }, baseline), true);
+
+  const fallback = runtimeOptionsFor(null);
+  assert.deepEqual(fallback.map((entry) => entry.id), ['auto', 'builtin', 'opencode']);
+  const withEngines = runtimeOptionsFor({
+    engines: [
+      { id: 'builtin', name: 'Built-in' },
+      { id: 'opencode', name: 'OpenCode' },
+      { id: 'custom', name: 'Custom Engine' },
+    ],
+  });
+  assert.deepEqual(
+    withEngines.map((entry) => entry.label),
+    ['Auto', 'Built-in', 'OpenCode', 'Custom Engine']
+  );
+});
+
+test('provider profile drafts support presets, dirty tracking and collapsed model views', () => {
+  const seed = emptyProviderDraft({
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'qwen2.5-coder',
+  });
+  const openai = PROVIDER_PRESETS.find((preset) => preset.name === 'OpenAI');
+  assert.ok(openai);
+  const filled = applyProviderPreset(emptyProviderDraft(), openai);
+  assert.equal(filled.name, 'OpenAI');
+  assert.equal(filled.baseUrl, openai.baseUrl);
+  assert.equal(filled.model, openai.defaultModel);
+  assert.deepEqual(filled.models, [openai.defaultModel]);
+
+  // Choosing Custom leaves a manually entered endpoint untouched.
+  const manual = { ...filled, name: 'My Proxy', baseUrl: 'https://proxy.example/v1' };
+  assert.equal(applyProviderPreset(manual, null), manual);
+  assert.equal(matchedProviderPreset(openai.baseUrl.toUpperCase() + '/')?.id, openai.id);
+  assert.equal(matchedProviderPreset('https://proxy.example/v1'), null);
+  assert.equal(presetChipLabel('https://proxy.example/v1'), 'Custom');
+
+  const savedProfile = {
+    id: 'p1',
+    name: 'Work',
+    baseUrl: openai.baseUrl,
+    apiKeySet: true,
+    apiKeyHint: '1234',
+    loopback: false,
+    model: 'gpt-4o',
+    thinking: '',
+    models: ['gpt-4o-mini'],
+    active: true,
+  };
+  const baseline = providerDraftFromProfile(savedProfile);
+  assert.deepEqual(baseline.models, ['gpt-4o-mini', 'gpt-4o']);
+  assert.equal(baseline.apiKey, '');
+  assert.equal(providerDraftDirty(baseline, providerDraftFromProfile(savedProfile)), false);
+  assert.equal(providerDraftDirty({ ...baseline, apiKey: 'sk-new' }, baseline), true);
+  assert.equal(providerDraftDirty({ ...baseline, model: 'gpt-4o-mini' }, baseline), true);
+  assert.equal(providerDraftDirty(emptyProviderDraft(), emptyProviderDraft()), false);
+  assert.equal(providerDraftDirty(seed, emptyProviderDraft()), true);
+  assert.deepEqual(providerDraftPayload({ ...baseline, model: '  gpt-4o  ' }).model, 'gpt-4o');
+
+  const many = Array.from({ length: 30 }, (_, index) => `model-${index}`);
+  const collapsed = profileModelView(many, '', false);
+  assert.equal(collapsed.total, 30);
+  assert.equal(collapsed.items.length, 12);
+  assert.equal(collapsed.hidden, 18);
+  assert.equal(collapsed.collapsible, true);
+  assert.equal(collapsed.searchable, true);
+  assert.equal(profileModelView(many, '', true).items.length, 30);
+  const searched = profileModelView(many, 'model-2', false);
+  assert.deepEqual(searched.items, ['model-2', 'model-20', 'model-21', 'model-22', 'model-23', 'model-24', 'model-25', 'model-26', 'model-27', 'model-28', 'model-29']);
+  assert.equal(profileModelView(many.slice(0, 4), '', false).collapsible, false);
+});
+
+test('watcher namespace pills compute live counts and toggle read-only groups only', () => {
+  const groups = watcherToolGroups();
+  const byName = Object.fromEntries(groups.map((group) => [group.namespace, group]));
+  assert.equal(byName.goal.count, READ_ONLY_WATCHER_TOOLS.filter((tool) => tool.startsWith('goal.')).length);
+  assert.equal(byName.blueprint.count, READ_ONLY_WATCHER_TOOLS.filter((tool) => tool.startsWith('blueprint.')).length);
+  assert.ok(byName.workspace.count >= 1);
+  assert.equal(byName.terminal, undefined, 'mutating namespaces are never listed');
+  assert.ok(groups.every((group) => group.label === `${group.namespace}.*`));
+  assert.equal(
+    groups.reduce((sum, group) => sum + group.count, 0),
+    READ_ONLY_WATCHER_TOOLS.length
+  );
+
+  const all = [...READ_ONLY_WATCHER_TOOLS];
+  assert.equal(countAllowedWatcherTools(all), READ_ONLY_WATCHER_TOOLS.length);
+  assert.equal(watcherNamespaceAllowed(all, 'goal'), true);
+  const noGoal = toggleWatcherNamespace(all, 'goal');
+  assert.equal(noGoal.some((tool) => tool.startsWith('goal.')), false);
+  assert.equal(watcherNamespaceAllowed(noGoal, 'goal'), false);
+  assert.equal(countAllowedWatcherTools(noGoal), all.length - byName.goal.count);
+  const back = toggleWatcherNamespace(noGoal, 'goal');
+  assert.deepEqual(back, all);
+
+  const oneOff = toggleWatcherTool(all, 'goal.list');
+  assert.equal(watcherNamespaceAllowed(oneOff, 'goal'), false);
+  assert.equal(countAllowedWatcherTools(oneOff), all.length - 1);
+  // Mutating tools and unknown names never enter the allowlist.
+  assert.deepEqual(toggleWatcherTool(all, 'workspace.write_file'), all);
+  assert.deepEqual(sanitizeWatcherTools(['workspace.write_file', 'goal.list', 'goal.list', '']), ['goal.list']);
+  assert.deepEqual(
+    toggleWatcherNamespace([], 'goal'),
+    READ_ONLY_WATCHER_TOOLS.filter((tool) => tool.startsWith('goal.'))
+  );
+  // Sanitizing reorders into the registry's canonical order.
+  assert.deepEqual(sanitizeWatcherTools(all, ['goal.list', 'goal.get']), ['goal.get', 'goal.list']);
+});
+
+test('watcher mode segmented control dims schedule fields for audit only', () => {
+  assert.deepEqual(WATCHER_MODES, ['audit_only', 'nudge', 'auto_continue']);
+  assert.equal(watcherModeDimsSchedule('audit_only'), true);
+  assert.equal(watcherModeDimsSchedule('nudge'), false);
+  assert.equal(watcherModeDimsSchedule('auto_continue'), false);
+  assert.equal(wholeNumber('12', 20, 0), 12);
+  assert.equal(wholeNumber('', 20, 0), 20);
+  assert.equal(wholeNumber('-4', 20, 0), 0);
+  assert.equal(wholeNumber('0', 1, 1), 1);
+});
+
+test('watcher editor dirty state tracks real edits and ignores whitespace/order noise', () => {
+  const profile = {
+    id: 'w1',
+    name: 'Auditor',
+    enabled: true,
+    builtin: true,
+    mode: 'nudge',
+    allowedTools: ['goal.list', 'goal.get'],
+    countdownSeconds: 20,
+    presenceAware: false,
+    maxConsecutiveTurns: 1,
+    instructions: 'Audit changes',
+    sessionPolicy: 'persistent',
+    engineId: 'builtin',
+    model: null,
+    thinking: null,
+    createdAt: '',
+    updatedAt: '',
+  };
+  const base = watcherDraftFromProfile(profile);
+  assert.equal(watcherDraftDirty({ ...base }, base), false);
+  assert.equal(watcherDraftDirty({ ...base, allowedTools: ['goal.get', 'goal.list'] }, base), false);
+  assert.equal(watcherDraftDirty({ ...base, name: ' Auditor ' }, base), false);
+  assert.equal(watcherDraftDirty({ ...base, mode: 'audit_only' }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, instructions: 'Changed' }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, presenceAware: true }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, countdownSeconds: '30' }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, allowedTools: ['goal.list'] }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, engineId: '' }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, model: 'qwen2.5-coder' }, base), true);
+
+  const fresh = emptyWatcherDraft();
+  assert.deepEqual(fresh.allowedTools, READ_ONLY_WATCHER_TOOLS);
+  assert.equal(fresh.mode, 'nudge');
+  assert.equal(fresh.engineId, 'builtin');
+  const payload = watcherDraftPayload({
+    ...fresh,
+    name: '  New  ',
+    countdownSeconds: '0',
+    maxConsecutiveTurns: '0',
+    allowedTools: ['goal.list', 'workspace.write_file'],
+    model: '  ',
+    thinking: 'high',
+  });
+  assert.equal(payload.name, 'New');
+  assert.equal(payload.countdownSeconds, 0);
+  assert.equal(payload.maxConsecutiveTurns, 1);
+  assert.deepEqual(payload.allowedTools, ['goal.list']);
+  assert.equal(payload.model, '');
+  assert.equal(payload.thinking, 'high');
+  const inherited = watcherDraftPayload({ ...fresh, name: 'Inherited', model: '', thinking: '  ' });
+  assert.equal(inherited.model, '');
+  assert.equal(inherited.thinking, '', 'empty overrides are sent so edits can clear them');
+});
+
+test('composer model rows strip a redundant Free suffix while keeping raw search text', () => {
+  const freeOption = {
+    id: 'opencode/deepseek-v4.1-flash-free',
+    label: 'DeepSeek V4.1 Flash 1214 Free',
+    provider: 'OpenCode',
+    source: 'opencode',
+    free: true,
+    vision: false,
+    thinking: ['low', 'high'],
+  };
+  assert.equal(composerModelTitle(freeOption), 'DeepSeek V4.1 Flash 1214');
+  assert.equal(
+    composerModelTitle({ ...freeOption, free: false }),
+    'DeepSeek V4.1 Flash 1214 Free'
+  );
+  assert.equal(composerModelTitle({ id: 'gpt-4o', label: 'gpt-4o', free: false }), 'gpt-4o');
+
+  const row = composerModelRow(freeOption);
+  assert.deepEqual(row, {
+    id: freeOption.id,
+    title: 'DeepSeek V4.1 Flash 1214',
+    showId: true,
+    free: true,
+  });
+  const sameId = composerModelRow({
+    id: 'gpt-4o',
+    label: 'gpt-4o',
+    provider: 'OpenAI',
+    source: 'provider',
+    free: false,
+    vision: true,
+    thinking: [],
+  });
+  assert.deepEqual(sameId, { id: 'gpt-4o', title: 'gpt-4o', showId: false, free: false });
+
+  // Search still indexes the raw id/label, so typing free finds the de-duped row.
+  assert.deepEqual(
+    filterModels([freeOption], 'free').map((option) => option.id),
+    [freeOption.id]
+  );
+});
+
+test('composer profile tabs only expose models that belong to the active profile', () => {
+  const catalog = [
+    {
+      id: 'opencode/deepseek-v4.1-flash-free',
+      label: 'DeepSeek V4.1 Flash 1214 Free',
+      provider: 'OpenCode',
+      source: 'opencode',
+      free: true,
+      vision: false,
+      thinking: ['low', 'high'],
+    },
+    {
+      id: 'gpt-4o-mini',
+      label: 'GPT-4o mini',
+      provider: 'api.openai.com',
+      source: 'provider',
+      free: false,
+      vision: true,
+      thinking: ['low', 'high'],
+    },
+  ];
+  const profile = {
+    id: 'p1',
+    name: 'OpenAI Work',
+    model: 'gpt-4o-mini',
+    models: ['gpt-4o-mini', 'gpt-4o'],
+  };
+
+  const own = profileModelOptions(profile, catalog);
+  assert.deepEqual(own.map((option) => option.id), ['gpt-4o-mini', 'gpt-4o']);
+  assert.equal(own[0].provider, 'OpenAI Work');
+  assert.equal(own[1].label, 'gpt-4o');
+  assert.equal(own.some((option) => option.id.startsWith('opencode/')), false);
+
+  const picked = composerPickerModels({
+    models: catalog,
+    engineId: 'opencode',
+    profile,
+    selectedModel: 'opencode/deepseek-v4.1-flash-free',
+  });
+  assert.deepEqual(picked.map((option) => option.id), ['gpt-4o-mini', 'gpt-4o']);
+
+  // No profile: engine source filtering still removes unrelated models.
+  const native = composerPickerModels({
+    models: catalog,
+    engineId: 'opencode',
+    selectedModel: 'gpt-4o-mini',
+  });
+  assert.deepEqual(native.map((option) => option.id), [
+    'opencode/deepseek-v4.1-flash-free',
+    'gpt-4o-mini',
+  ]);
+  const builtinOnly = composerPickerModels({
+    models: catalog,
+    engineId: 'builtin',
+    profile: null,
+    selectedModel: 'gpt-4o-mini',
+  });
+  assert.deepEqual(builtinOnly.map((option) => option.id), ['gpt-4o-mini']);
+
+  // A selected model missing from the provider catalog still stays visible when asked.
+  const missing = composerPickerModels({
+    models: catalog,
+    engineId: 'builtin',
+    selectedModel: 'qwen2.5-coder',
+  });
+  assert.equal(missing[0].id, 'qwen2.5-coder');
+  assert.deepEqual(
+    composerPickerModels({
+      models: catalog,
+      engineId: 'builtin',
+      selectedModel: 'qwen2.5-coder',
+      includeSelected: false,
+    }).map((option) => option.id),
+    ['gpt-4o-mini']
+  );
+
+  // The group heading follows the active profile name, never an unrelated provider.
+  const profileGroups = composerModelGroups(own, 'OpenAI Work');
+  assert.equal(profileGroups.length, 1);
+  assert.equal(profileGroups[0].label, 'OpenAI Work');
+  assert.equal(composerModelGroups([], 'OpenAI Work').length, 0);
+
+  // Without profiles, groups use sentence-case provider labels from real metadata.
+  const plainGroups = composerModelGroups(catalog, null);
+  assert.deepEqual(plainGroups.map((group) => group.label), ['OpenCode', 'api.openai.com']);
+  assert.equal(plainGroups.some((group) => group.label === 'OPENCODE'), false);
+});
+
+test('composer trigger, keyboard wrap and popover placement stay consistent', () => {
+  const option = {
+    id: 'opencode/hy4.1-flash-free',
+    label: 'Hy4.1 Flash Free',
+    provider: 'OpenCode',
+    source: 'opencode',
+    free: true,
+    vision: false,
+    thinking: ['low', 'high'],
+  };
+  assert.deepEqual(composerTriggerText(option, option.id, 'default'), {
+    title: 'Hy4.1 Flash',
+    reasoning: 'Default',
+    full: 'Hy4.1 Flash · Default',
+  });
+  assert.deepEqual(composerTriggerText(option, option.id, 'high'), {
+    title: 'Hy4.1 Flash',
+    reasoning: 'High',
+    full: 'Hy4.1 Flash · High',
+  });
+  assert.deepEqual(composerTriggerText(undefined, 'gpt-4o', ''), {
+    title: 'gpt-4o',
+    reasoning: 'Default',
+    full: 'gpt-4o · Default',
+  });
+
+  assert.equal(stepComposerIndex(0, -1, 3), 2);
+  assert.equal(stepComposerIndex(2, 1, 3), 0);
+  assert.equal(stepComposerIndex(1, 1, 1), 0);
+  assert.equal(stepComposerIndex(0, 1, 0), 0);
+
+  const above = composerPopoverLayout(
+    { left: 100, top: 500, bottom: 600, width: 400 },
+    { width: 1000, height: 800 }
+  );
+  assert.equal(above.above, true);
+  assert.equal(above.left, 100);
+  assert.equal(above.width, 336);
+  assert.equal(above.bottom, 306);
+  assert.equal(above.maxHeight, 460);
+
+  const clamped = composerPopoverLayout(
+    { left: 800, top: 500, bottom: 600, width: 400 },
+    { width: 1000, height: 800 }
+  );
+  assert.equal(clamped.left, 1000 - clamped.width - 8);
+  assert.equal(clamped.left + clamped.width <= 1000, true);
+
+  const narrow = composerPopoverLayout(
+    { left: 10, top: 500, bottom: 600, width: 400 },
+    { width: 320, height: 640 }
+  );
+  assert.equal(narrow.width, 304);
+  assert.equal(narrow.left >= 8, true);
+  assert.equal(narrow.left + narrow.width <= 312, true);
+
+  const below = composerPopoverLayout(
+    { left: 100, top: 40, bottom: 140, width: 400 },
+    { width: 1000, height: 800 }
+  );
+  assert.equal(below.above, false);
+  assert.equal(below.top, 146);
+  assert.equal(below.maxHeight <= 646, true);
+});
+
+test('composer model popover markup is single-column, opaque and shared by both surfaces', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const browser = read('src/ai/ModelBrowser.tsx');
+  const control = read('src/ai/ComposerModelControl.tsx');
+  const composer = read('src/assistant/AssistantComposer.tsx');
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  const hud = read('src/assistant/LiveOperatorHud.tsx');
+  const app = read('src/App.tsx');
+  const dialog = read('src/ai/AiSettingsDialog.tsx');
+  const settingsUi = read('src/ai/settingsUi.tsx');
+
+  // Flat popover shell: one opaque column, portal fixed placement, no split pane.
+  assert.match(control, /createPortal/);
+  assert.match(control, /data-composer-model-popover/);
+  assert.match(control, /bg-panel/);
+  assert.match(control, /border border-line/);
+  assert.match(control, /zIndex: 80/);
+  assert.match(control, /aria-haspopup="listbox"/);
+  assert.match(control, /envModelOverride/);
+  assert.match(control, /onOpenSettings/);
+  assert.equal(browser.includes('type="checkbox"'), false);
+  assert.equal(browser.includes('Default >'), false);
+  assert.equal(browser.includes('w-[148px]'), false);
+  assert.equal(browser.includes('border-l '), false);
+  assert.equal(browser.includes('bg-surface'), false);
+  assert.match(browser, /data-composer-model-picker/);
+  assert.match(browser, /bg-panel/);
+
+  // Underline profile tabs + gear button, hairline search row and single scroller.
+  assert.match(browser, /role="tablist"/);
+  assert.match(browser, /role="tab"/);
+  assert.match(browser, /aria-selected=\{isActive\}/);
+  assert.match(browser, /aria-label="Open AI Settings"/);
+  assert.match(browser, /placeholder="Search models\.\.\."/);
+  assert.match(browser, /role="listbox"/);
+  assert.match(browser, /role="option"/);
+  assert.match(browser, /overflow-y-auto/);
+  assert.match(browser, /REASONING_NOT_ADVERTISED/);
+  assert.match(browser, /semantic="radio"/);
+  assert.match(browser, /onKeyDown=\{handleSearchKeyDown\}/);
+  assert.match(browser, /event\.key === 'ArrowDown'/);
+  assert.match(browser, /event\.key === 'ArrowUp'/);
+  assert.match(browser, /event\.key === 'Escape'/);
+  assert.match(browser, /composerModelRow/);
+  assert.match(settingsUi, /role=\{semantic === 'radio' \? 'radiogroup' : 'group'\}/);
+
+  // Shared composer wiring for the drawer and HUD, plus mutual exclusion with @ and /.
+  assert.match(composer, /import ComposerModelControl from '\.\.\/ai\/ComposerModelControl'/);
+  assert.match(composer, /<ComposerModelControl/);
+  assert.match(composer, /onOpenSettings/);
+  assert.match(composer, /if \(picker \|\| modelMenuOpen\) return;/);
+  assert.match(composer, /setModelMenuOpen\(false\)/);
+  assert.match(composer, /opencodeModelEnvOverride/);
+  assert.equal(panel.includes("from '../ai/ModelBrowser'"), false);
+  assert.match(panel, /onOpenSettings=\{onOpenSettings\}/);
+  assert.match(hud, /onOpenSettings=\{onOpenSettings\}/);
+  assert.match(hud, /<AssistantComposer/);
+  assert.match(app, /onOpenSettings=\{openAiSettings\}/);
+  assert.match(app, /initialTab=\{aiSettingsTab\}/);
+  assert.match(dialog, /\}, \[open, initialTab\]\);/);
+});
+
+test('watcher sticker target and transcript badges prefer active work', () => {
+  const row = (id, patch = {}) => ({
+    profile: { id, name: id },
+    enabled: false,
+    consecutiveTurns: 0,
+    ...patch,
+  });
+
+  assert.equal(watcherStickerTargetId([]), null);
+  assert.equal(
+    watcherStickerTargetId([row('disabled'), row('enabled', { enabled: true })]),
+    'enabled'
+  );
+  assert.equal(
+    watcherStickerTargetId([
+      row('enabled', { enabled: true }),
+      row('stopped', { stop: { reason: 'halt', message: 'failed', at: '' } }),
+    ]),
+    'stopped'
+  );
+  assert.equal(
+    watcherStickerTargetId([
+      row('stopped', { stop: { reason: 'halt', message: 'failed', at: '' } }),
+      row('running', {
+        countdown: { watcherId: 'running', state: 'running', remainingSeconds: 5, totalSeconds: 10 },
+      }),
+    ]),
+    'running'
+  );
+  assert.equal(watcherStickerTargetId([row('first'), row('second')]), 'first');
+
+  assert.equal(watcherMessageStatusLabel('streaming'), 'Streaming');
+  assert.equal(watcherMessageStatusLabel('awaiting_confirmation'), 'Awaiting confirmation');
+  assert.equal(watcherMessageStatusLabel('interrupted'), 'Interrupted');
+  assert.equal(watcherMessageStatusLabel('complete'), 'Complete');
+
+  assert.equal(watcherMessageStatusTone('streaming'), 'accent');
+  assert.equal(watcherMessageStatusTone('awaiting_confirmation'), 'warn');
+  assert.equal(watcherMessageStatusTone('interrupted'), 'err');
+  assert.equal(watcherMessageStatusTone('complete'), 'neutral');
+});
+
+test('watcher engine choices surface every runtime and disable unavailable ones', () => {
+  const engines = {
+    active: 'opencode',
+    engines: [
+      { id: 'builtin', name: 'Built-in', available: true, active: false, reason: null },
+      { id: 'opencode', name: 'OpenCode', available: true, active: true, reason: null },
+      { id: 'claude', name: 'Claude', available: false, active: false, reason: ' Not installed ' },
+    ],
+  };
+  const choices = watcherEngineChoices(engines, '');
+  assert.deepEqual(
+    choices.map((choice) => [choice.id, choice.label, choice.disabled]),
+    [
+      ['builtin', 'Built-in', false],
+      ['', 'Active engine (OpenCode)', false],
+      ['opencode', 'OpenCode', false],
+      ['claude', 'Claude', true],
+    ]
+  );
+  assert.equal(choices[3].note, 'Not installed');
+
+  const selected = watcherEngineChoices(engines, 'claude');
+  assert.equal(selected.length, 4, 'a listed unavailable choice is not duplicated');
+  assert.equal(selected[3].disabled, true);
+
+  const ghost = watcherEngineChoices(engines, 'ghost');
+  const ghostChoice = ghost[ghost.length - 1];
+  assert.equal(ghostChoice.id, 'ghost');
+  assert.equal(ghostChoice.label, 'ghost');
+  assert.equal(ghostChoice.disabled, true);
+  assert.equal(ghostChoice.note, 'Not available on this machine');
+
+  const fallback = watcherEngineChoices(null, '');
+  assert.deepEqual(
+    fallback.map((choice) => [choice.id, choice.label]),
+    [
+      ['builtin', 'Built-in'],
+      ['', 'Active engine'],
+    ]
+  );
+  const unavailableActive = watcherEngineChoices(
+    {
+      active: 'broken',
+      engines: [
+        { id: 'broken', name: 'Broken', available: false, active: true, reason: ' Offline ' },
+      ],
+    },
+    'broken'
+  );
+  assert.equal(unavailableActive[1].label, 'Active engine (Broken)');
+  assert.equal(unavailableActive[2].note, 'Offline');
+  assert.equal(unavailableActive[2].disabled, true);
+});
+
+test('sticker placement keeps edge geometry outside and inline geometry inside panels', () => {
+  const inline = stickerPlacementLayout({ inline: true, panelOpen: true, panelWidth: 320 });
+  assert.equal(inline.placement, 'inline');
+  assert.match(inline.rootClass, /flex-row-reverse/);
+  assert.equal(inline.panelClass, 'ml-1');
+  assert.match(inline.buttonClass, /rounded-r-md/);
+  assert.equal(inline.style, undefined);
+
+  const docked = stickerPlacementLayout({ inline: false, panelOpen: true, panelWidth: 320 });
+  assert.equal(docked.placement, 'edge');
+  assert.deepEqual(docked.style, { right: 320 });
+  assert.equal(docked.panelClass, 'mr-1');
+  assert.equal(docked.rootClass.includes('right-0'), false);
+  assert.match(docked.buttonClass, /rounded-l-md/);
+
+  const closed = stickerPlacementLayout({ inline: false, panelOpen: false, panelWidth: 320 });
+  assert.equal(closed.placement, 'edge');
+  assert.equal(closed.style, undefined);
+  assert.match(closed.rootClass, /right-0/);
+  assert.match(closed.buttonClass, /rounded-l-md/);
+});
+
+test('watcher session and chat API validate payloads and trim requests', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  const bodies = [];
+  const payloads = [
+    { watcherId: ' w1 ', session: null, messages: [], agentSession: null },
+    {
+      ok: true,
+      watcherId: 'w1',
+      session: {
+        id: 'as1',
+        scopeId: 'project-1',
+        createdAt: '',
+        updatedAt: '',
+        compactionMode: 'deterministic',
+        tokenCeiling: 200000,
+        focusSeq: 0,
+        cultureNotes: '',
+      },
+      messages: [
+        {
+          id: 'm2',
+          seq: 2,
+          ref: 'r2',
+          role: 'assistant',
+          content: 'later',
+          status: 'streaming',
+          createdAt: '',
+        },
+        { id: '', seq: 9, role: 'user', status: 'complete' },
+        {
+          id: 'm1',
+          seq: 1,
+          ref: 'r1',
+          role: 'user',
+          content: ' earlier ',
+          status: 'complete',
+          origin: ' human ',
+          createdAt: '',
+        },
+      ],
+      agentSession: {
+        id: 'ags1',
+        projectScopeId: 'project-1',
+        sessionKind: 'watcher',
+        parentSessionId: null,
+        parentActionId: null,
+        ownerKey: 'watcher:w1',
+        engineId: 'opencode',
+        externalSessionId: null,
+        eventScopeId: 'project-1',
+        label: 'Watcher',
+        interactionMode: 'read_only',
+        model: null,
+        thinking: null,
+        status: 'idle',
+        createdAt: '',
+        updatedAt: '',
+      },
+    },
+    { watcherId: 'w1', session: {}, messages: [] },
+    { watcherId: 'w1', messages: [] },
+  ];
+  globalThis.fetch = async (url, init) => {
+    calls.push([String(url), init?.method ?? 'GET']);
+    bodies.push(init?.body ? JSON.parse(String(init.body)) : undefined);
+    const next = payloads.shift();
+    return new Response(JSON.stringify(next), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const scope = { id: 'project-1', compatibility: false };
+
+    const empty = await fetchWatcherSession(scope, ' w1 ');
+    assert.equal(empty.watcherId, 'w1');
+    assert.equal(empty.session, null);
+    assert.equal(empty.agentSession, null);
+    assert.deepEqual(empty.messages, []);
+
+    const chat = await sendWatcherChat(scope, ' w1 ', '  hello  ');
+    assert.equal(chat.ok, true);
+    assert.equal(chat.session.id, 'as1');
+    assert.equal(chat.agentSession.ownerKey, 'watcher:w1');
+    assert.deepEqual(
+      chat.messages.map((message) => message.seq),
+      [1, 2]
+    );
+    assert.equal(chat.messages[0].content, ' earlier ');
+    assert.equal(chat.messages[0].origin, 'human');
+    assert.equal(chat.messages[1].status, 'streaming');
+
+    assert.deepEqual(calls, [
+      ['/api/scopes/project-1/watchers/w1/session', 'GET'],
+      ['/api/scopes/project-1/watchers/w1/chat', 'POST'],
+    ]);
+    assert.deepEqual(bodies, [undefined, { message: 'hello' }]);
+
+    await assert.rejects(() => fetchWatcherSession(scope, 'w1'), /malformed watcher session/);
+    await assert.rejects(() => sendWatcherChat(scope, 'w1', 'again'), /watcher chat response/);
+
+    await assert.rejects(() => fetchWatcherSession(scope, '  '), /watcher id is required/);
+    await assert.rejects(() => sendWatcherChat(scope, 'w1', '   '), /watcher message is required/);
+    const compat = await fetchWatcherSession({ id: 'project-1', compatibility: true }, 'w1');
+    assert.deepEqual(compat, {
+      watcherId: 'w1',
+      session: null,
+      messages: [],
+      agentSession: null,
+    });
+    await assert.rejects(
+      () => sendWatcherChat({ id: 'project-1', compatibility: true }, 'w1', 'hi'),
+      /compatibility mode/
+    );
+    assert.equal(calls.length, 4);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('agent session events can target an earlier archived turn scope', async () => {
+  const original = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return new Response(
+      JSON.stringify({
+        scopeId: 's2',
+        projected: false,
+        events: [{ seq: 1, kind: 'Observation', payload: { note: 'older' }, createdAt: '' }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+  try {
+    const scope = { id: 'project-1', compatibility: false };
+    const latest = await fetchAgentSessionEvents(scope, 'fs_watch');
+    assert.equal(latest.events[0].payload.note, 'older');
+    const older = await fetchAgentSessionEvents(scope, 'fs_watch', undefined, {
+      scopeId: ' s2 ',
+    });
+    assert.equal(older.scopeId, 's2');
+    assert.deepEqual(urls, [
+      '/api/scopes/project-1/sessions/fs_watch/events',
+      '/api/scopes/project-1/sessions/fs_watch/events?scopeId=s2',
     ]);
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('watcher workspace dialog, editor and sticker placement follow the locked contract', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const app = read('src/App.tsx');
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  const dialog = read('src/ai/WatchersDialog.tsx');
+  const editor = read('src/ai/WatcherProfileEditor.tsx');
+  const settings = read('src/ai/AiSettingsDialog.tsx');
+  const aiIndex = read('src/ai/index.ts');
+  const sticker = read('src/assistant/WatcherSticker.tsx');
+  const watcherDock = read('src/assistant/WatcherStickerDock.tsx');
+  const tasks = read('src/assistant/TasksSticker.tsx');
+  const tasksDock = read('src/assistant/TasksStickerDock.tsx');
+
+  // The workspace dialog owns transcript/chat/findings/control routes and keeps panes mounted.
+  assert.match(dialog, /fetchWatcherSession\(scope, selectedId/);
+  assert.match(dialog, /sendWatcherChat\(scope, selectedId/);
+  assert.match(dialog, /fetchScopeWatchers\(scope/);
+  assert.match(dialog, /fetchScopeFindings\(scope/);
+  assert.match(dialog, /resetScopeWatcher\(scope/);
+  assert.match(dialog, /runScopeWatcher\(scope/);
+  assert.match(dialog, /data-watcher-dialog/);
+  assert.match(dialog, /data-watcher-transcript/);
+  assert.match(dialog, /data-watcher-chat/);
+  assert.match(dialog, /formatGeneratedAt\(message\.createdAt\)/);
+  assert.match(dialog, /<time dateTime=\{message\.createdAt\}/);
+  assert.match(dialog, /fnscope:open-session/);
+  assert.match(dialog, /hidden=\{tab !== 'session'\}/);
+  assert.match(dialog, /hidden=\{!creating && tab !== 'profile'\}/);
+  assert.match(dialog, /const sessionTabActive = !creating && tab === 'session'/);
+  assert.match(dialog, /const profileTabActive = creating \|\| tab === 'profile'/);
+  assert.match(dialog, /sessionTabActive \? 'flex' : 'hidden'/);
+  assert.match(dialog, /profileTabActive \? 'flex' : 'hidden'/);
+  assert.match(dialog, /<WatcherProfileEditor/);
+  assert.equal(dialog.includes('WatcherSettings'), false);
+
+  // The editor exposes every engine choice and drops the stale built-in-only gate.
+  assert.match(editor, /watcherEngineChoices\(engines, draft\.engineId\)/);
+  assert.match(
+    editor,
+    /Watcher turns stay read-only on the selected engine and fail closed\./
+  );
+  assert.equal(editor.includes('D-75'), false);
+  assert.equal(editor.includes('Only Built-in'), false);
+
+  // AI Settings only shortcuts into the manager instead of owning a duplicate pane.
+  assert.match(settings, /onOpenWatchers\?: \(watcherId\?: string\) => void/);
+  assert.match(settings, /onOpenWatchers\(\)/);
+  assert.match(settings, /Open Watchers/);
+  assert.equal(settings.includes('WatcherSettings'), false);
+  assert.match(aiIndex, /export \{ default as WatchersDialog \} from '\.\/WatchersDialog'/);
+
+  // App owns dialog state and renders floating/pop-out stickers inside the assistant surface.
+  assert.match(app, /const \[watchersOpen, setWatchersOpen\] = useState\(false\)/);
+  assert.match(app, /<WatchersDialog/);
+  assert.match(app, /onOpenWatchers=\{openWatchersDialog\}/);
+  assert.match(app, /stickers=\{inlineAssistantStickers\}/);
+  assert.match(app, /!PANEL_WINDOW && scope && panels\.assistant\.mode === 'docked'/);
+  assert.match(app, /PANEL_WINDOW === 'assistant'/);
+
+  // The panel carries inline stickers and listens for open-session requests.
+  assert.match(panel, /stickers\?: React\.ReactNode/);
+  assert.match(
+    panel,
+    /className="relative flex h-full w-full flex-col overflow-hidden bg-surface"/
+  );
+  assert.match(panel, /\{stickers\}/);
+  assert.match(panel, /window\.addEventListener\('fnscope:open-session', onOpenSession\)/);
+  assert.match(panel, /fetchWatcherSession\(scope, watcherId/);
+  assert.match(panel, /hydrateWatcherTurns\(payload\)/);
+  assert.match(panel, /scopeId: `s\$\{seq\}`/);
+  assert.match(panel, /data-watcher-session-transcript/);
+  assert.match(panel, /sessionIsTerminal\(viewingSession\.status\)/);
+
+  // Both compact stickers share placement geometry and docks forward inline mode.
+  assert.match(sticker, /stickerPlacementLayout/);
+  assert.match(sticker, /data-watcher-sticker-placement=\{layout\.placement\}/);
+  assert.match(sticker, /data-watcher-sticker-target=\{watcherStickerTargetId\(rows\) \?\? ''\}/);
+  assert.equal(sticker.includes('onOpenAssistant'), false);
+  assert.equal(sticker.includes('WatcherSettings'), false);
+  assert.match(watcherDock, /<WatcherSticker/);
+  assert.match(watcherDock, /inline=\{inline\}/);
+  assert.match(tasks, /stickerPlacementLayout/);
+  assert.match(tasks, /data-tasks-sticker-placement=\{layout\.placement\}/);
+  assert.match(tasksDock, /<TasksSticker/);
+  assert.match(tasksDock, /inline=\{inline\}/);
 });

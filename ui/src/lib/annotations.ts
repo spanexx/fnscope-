@@ -1,6 +1,8 @@
 /**
- * Pure annotation helpers (schema 22). Annotations are user intent; agents can
- * only reply with `planned` proposals and can never resolve them.
+ * Pure annotation helpers (schema 22). Annotations start as user intent;
+ * agents may reply with planned proposals, create their own open notes and
+ * move only their own notes between `open` and `in_progress`. They can never
+ * resolve, dismiss or edit annotations.
  */
 import type { ContextRef } from './types';
 
@@ -141,6 +143,16 @@ export function isActiveAnnotation(annotation: Pick<Annotation, 'status'>): bool
     annotation.status === 'stale' ||
     annotation.status === 'in_progress'
   );
+}
+
+/** True when the assistant authored this annotation note. */
+export function isAgentAnnotation(annotation: Pick<Annotation, 'author'>): boolean {
+  return annotation.author.trim().toLowerCase() === 'agent';
+}
+
+/** Badge text that distinguishes assistant-authored notes from human intent. */
+export function annotationAuthorLabel(author: string): string {
+  return author.trim().toLowerCase() === 'agent' ? 'Agent note' : 'User note';
 }
 
 /** Human label for annotation status. */

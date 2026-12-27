@@ -15,6 +15,7 @@ pub mod goal_context;
 pub mod guidance;
 pub mod mcp;
 pub mod mcp_bridge;
+pub(crate) mod mode;
 pub mod model;
 pub mod opencode;
 pub mod permission;

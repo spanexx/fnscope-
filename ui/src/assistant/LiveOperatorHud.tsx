@@ -46,6 +46,8 @@ export interface LiveOperatorHudProps {
   onExpand(seq: number | null): void;
   /** The full assistant drawer owns the screen; the floating surface hides. */
   drawerOpen?: boolean;
+  /** Opens AI Settings from the shared composer model picker gear. */
+  onOpenSettings?: (tab?: 'model' | 'provider') => void;
 }
 
 interface Gesture {
@@ -107,6 +109,7 @@ export default function LiveOperatorHud({
   onPositionChange,
   onExpand,
   drawerOpen = false,
+  onOpenSettings,
 }: LiveOperatorHudProps) {
   const assistant = useAssistant();
   const [expanded, setExpanded] = useState(false);
@@ -498,6 +501,7 @@ export default function LiveOperatorHud({
               disabled={!assistant.scope}
               sendLabel="Send to Live Operator"
               sendIcon="send"
+              onOpenSettings={onOpenSettings}
               header={
                 ticker ? (
                   <button

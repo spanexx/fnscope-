@@ -114,6 +114,8 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "build".to_owned(),
         access: "full".to_owned(),
+        allowed_tools: Vec::new(),
+        read_only: false,
         tool_mode: "mcp".to_owned(),
         backend,
         system: "system".to_owned(),
@@ -214,6 +216,8 @@ fn read_file_failure_is_an_observation_not_a_claim() {
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "build".to_owned(),
         access: "full".to_owned(),
+        allowed_tools: Vec::new(),
+        read_only: false,
         tool_mode: "mcp".to_owned(),
         backend,
         system: "system".to_owned(),
@@ -379,6 +383,8 @@ fn native_tool_calls_for_blueprint_are_validated_and_executed_without_a_fence() 
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "build".to_owned(),
         access: "full".to_owned(),
+        allowed_tools: Vec::new(),
+        read_only: false,
         tool_mode: "mcp".to_owned(),
         backend: Arc::new(Native {
             calls: std::sync::atomic::AtomicUsize::new(0),
@@ -431,6 +437,112 @@ fn native_tool_calls_for_blueprint_are_validated_and_executed_without_a_fence() 
 }
 
 #[test]
+fn limited_access_without_a_live_ui_fails_closed_without_persisting_a_prompt() {
+    let _lock = crate::agent::stream::test_sse_lock();
+    let root = temp_root();
+    let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+    let session = store
+        .get_or_create_assistant_session("/project/limited")
+        .expect("session");
+    assert!(!crate::agent::stream::has_live_sse_client(&session.id));
+    let user = store
+        .append_assistant_message(&session.id, "user", "Write a file", "complete", None, None)
+        .expect("user");
+    let assistant = store
+        .append_assistant_message(
+            &session.id,
+            "assistant",
+            "",
+            "streaming",
+            None,
+            Some(&user.id),
+        )
+        .expect("placeholder");
+    let backend = Arc::new(Scripted {
+        replies: Mutex::new(vec![
+            ScriptedReply::Calls(
+                "Loading the tool.".to_owned(),
+                vec![NativeToolCall {
+                    id: "call-discover".to_owned(),
+                    name: "tools.discover".to_owned(),
+                    arguments: json!({ "tools": ["workspace.write_file"] }),
+                }],
+            ),
+            ScriptedReply::Calls(
+                "Writing.".to_owned(),
+                vec![NativeToolCall {
+                    id: "call-limited-write".to_owned(),
+                    name: "workspace.write_file".to_owned(),
+                    arguments: json!({ "path": "src/blocked.ts", "content": "x" }),
+                }],
+            ),
+            ScriptedReply::Text("The write was not approved.".to_owned()),
+        ]),
+    });
+    let started = std::time::Instant::now();
+    let result = run_turn(TurnInput {
+        store: Arc::clone(&store),
+        session_id: session.id.clone(),
+        assistant_seq: assistant.seq,
+        scan_root: root.clone(),
+        terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
+        mode: "build".to_owned(),
+        access: "limited".to_owned(),
+        allowed_tools: Vec::new(),
+        read_only: false,
+        tool_mode: "mcp".to_owned(),
+        backend,
+        system: "system".to_owned(),
+        history: Vec::new(),
+        context: "Scope: demo".to_owned(),
+        question: "Write src/blocked.ts".to_owned(),
+        image: None,
+        cancel: fnscope_agent::CancelToken::new(),
+        rescan: None,
+        project_scope_id: String::new(),
+    })
+    .expect("turn");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "fail closed must not wait for the 600s approval timeout"
+    );
+    assert_eq!(result.status, "complete");
+    assert_eq!(result.reason, "final");
+    assert_eq!(result.answer, "The write was not approved.");
+    assert!(!root.join("src/blocked.ts").exists());
+
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
+    assert!(
+        events.iter().any(|event| {
+            event.kind == "ActionFailed"
+                && event
+                    .payload_json
+                    .contains("approval requires an attached UI stream")
+        }),
+        "{}",
+        events
+            .iter()
+            .map(|event| format!("{} {}", event.kind, event.payload_json))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != "PermissionAsked" && event.kind != "PermissionReplied"),
+        "an unanswerable prompt must not be persisted: {}",
+        events
+            .iter()
+            .map(|event| format!("{} {}", event.kind, event.payload_json))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn plan_mode_denies_a_server_mutation() {
     let root = temp_root();
     let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
@@ -479,6 +591,8 @@ fn plan_mode_denies_a_server_mutation() {
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "plan".to_owned(),
         access: "full".to_owned(),
+        allowed_tools: Vec::new(),
+        read_only: false,
         tool_mode: "mcp".to_owned(),
         backend,
         system: "system".to_owned(),
@@ -764,6 +878,8 @@ fn a_task_call_spawns_a_nested_scope_and_returns_its_summary() {
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "build".to_owned(),
         access: "full".to_owned(),
+        allowed_tools: Vec::new(),
+        read_only: false,
         tool_mode: "mcp".to_owned(),
         backend: Arc::new(Delegating {
             parent_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -865,7 +981,9 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "annotation.get",
         "annotation.list",
         "annotation.markInProgress",
+        "annotation.note",
         "annotation.reply",
+        "annotation.setStatus",
         "app.focus",
         "app.highlight",
         "app.navigate",
@@ -976,9 +1094,15 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         );
     }
     assert!(!plan_tools.iter().any(|name| name == "annotation.reply"));
+    assert!(!plan_tools.iter().any(|name| name == "annotation.note"));
+    assert!(!plan_tools.iter().any(|name| name == "annotation.setStatus"));
     assert!(!plan_tools
         .iter()
         .any(|name| name == "annotation.markInProgress"));
+    // A rescan mutates store/graph state, so plan neither advertises nor allows it.
+    assert!(!plan_tools
+        .iter()
+        .any(|name| name == "workspace.scanProject"));
 
     let ui_guard = Arc::new(UiBridge::new(Arc::clone(&store), "as_test", "s1"));
     let cancel_guard = fnscope_agent::CancelToken::new();
@@ -1019,6 +1143,8 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "workspace.list_dir",
         "annotation.list",
         "annotation.get",
+        "annotation.note",
+        "annotation.setStatus",
         "annotation.markInProgress",
         "annotation.reply",
         "goal.get",
@@ -1094,6 +1220,9 @@ fn code_mode_registers_code_run_only_with_a_code_context() {
         access: "full".to_owned(),
         rescan: None,
         project_scope_id: String::new(),
+        headless: false,
+        allowed_tools: Vec::new(),
+        read_only: false,
     };
     let with_code = build_registry_with_code(
         "s2",
@@ -1242,6 +1371,8 @@ fn ui_calls_are_bridged_acknowledged_and_observed_once_without_blocking_final() 
         2,
         "build",
         "full",
+        &[],
+        false,
         &session.id,
         "Move the view and select Order",
         &root,
@@ -1482,6 +1613,8 @@ fn mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final() 
         2,
         "build",
         "full",
+        &[],
+        false,
         &session.id,
         "Create, wire and show the blueprint",
         &root,

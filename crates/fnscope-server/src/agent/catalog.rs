@@ -82,7 +82,7 @@ pub fn example_for(name: &str) -> Option<&'static str> {
 
 /// Catalog filtered for the current mode. `plan` advertises only read/inspect actions.
 pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
-    if mode != "plan" {
+    if !crate::agent::mode::is_plan_mode(mode) {
         return all_tools();
     }
     all_tools()
@@ -95,7 +95,6 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "workspace.search_file"
                     | "workspace.delete_temp_file"
                     | "workspace.checkBlueprint"
-                    | "workspace.scanProject"
                     | "workspace.invokeFn"
                     | "flow.run"
                     | "workspace.searchFunctions"
@@ -160,6 +159,8 @@ pub fn tools_for_annotation_turn() -> Vec<ToolSpec> {
                     | "plan.get"
                     | "annotation.list"
                     | "annotation.get"
+                    | "annotation.note"
+                    | "annotation.setStatus"
                     | "annotation.markInProgress"
                     | "annotation.reply"
             ) || spec.name.starts_with("ui.")
@@ -564,10 +565,10 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "annotation.list",
-            "List project annotations with exact status counts; optional status filter open, stale, resolved, dismissed, active or all.",
+            "List project annotations with exact status counts; optional status filter open, stale, in_progress, resolved, dismissed, active or all.",
             object(
                 json!({
-                    "status": { "type": "string", "enum": ["open", "stale", "resolved", "dismissed", "active", "all"] }
+                    "status": { "type": "string", "enum": ["open", "stale", "in_progress", "resolved", "dismissed", "active", "all"] }
                 }),
                 &[],
             ),
@@ -595,8 +596,33 @@ fn all_tools() -> Vec<ToolSpec> {
             ),
         ),
         def(
+            "annotation.note",
+            "Create a new open annotation note authored by the assistant for follow-up work.",
+            object(
+                json!({
+                    "targetKind": { "type": "string", "enum": ["schema", "draft", "function", "type"] },
+                    "targetId": { "type": "string" },
+                    "targetName": { "type": "string" },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" }
+                }),
+                &["targetKind", "targetId", "title", "body"],
+            ),
+        ),
+        def(
+            "annotation.setStatus",
+            "Set one of your own agent-authored annotation notes to open or in_progress. Agents cannot change user annotations or resolve/dismiss notes.",
+            object(
+                json!({
+                    "annotationId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "in_progress"] }
+                }),
+                &["annotationId", "status"],
+            ),
+        ),
+        def(
             "annotation.markInProgress",
-            "Mark an active annotation as being worked on by the assistant (status in_progress). Agents cannot resolve or dismiss it.",
+            "Mark an agent-authored annotation note you own as in_progress. Agents may only move their own notes between open and in_progress.",
             object(
                 json!({
                     "annotationId": { "type": "string" }
@@ -937,12 +963,27 @@ mod tests {
     }
 
     #[test]
+    fn plan_mode_catalog_normalizes_spelling_and_excludes_scan() {
+        let plan = tools_for_mode(" PLAN\t");
+        assert!(plan.iter().any(|spec| spec.name == "workspace.read_file"));
+        assert!(!plan.iter().any(|spec| spec.name == "workspace.write_file"));
+        assert!(!plan.iter().any(|spec| spec.name == "workspace.scanProject"));
+        let build = tools_for_mode(" Build ");
+        assert!(build
+            .iter()
+            .any(|spec| spec.name == "workspace.scanProject"));
+    }
+
+    #[test]
     fn mutating_marker_is_argument_aware_and_conservative() {
         assert!(is_mutating("blueprint.upsertSchema"));
         assert!(is_mutating("blueprint.wireEdge"));
         assert!(is_mutating("plan.upsert"));
         assert!(is_mutating("workspace.generateCode"));
         assert!(is_mutating("terminal.run"));
+        assert!(is_mutating("annotation.note"));
+        assert!(is_mutating("annotation.setStatus"));
+        assert!(is_mutating("annotation.markInProgress"));
         assert!(!is_mutating("goal.list"));
         assert!(!is_mutating("skill.get"));
         assert!(!is_mutating("ui.switchView"));
