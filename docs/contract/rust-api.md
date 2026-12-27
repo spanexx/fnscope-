@@ -3257,7 +3257,10 @@ pub struct StopView { reason, message, at }
   resets the streak. Built-in, OpenCode and compliant external adapters run in order.
   Multi-watcher cycles are sequential and
   deterministic (`watcher_profiles` ordered by `created_at ASC, id ASC`), and every verdict
-  for one seal is collected before any countdown or veto decision.
+  for one seal is collected before any countdown or veto decision. Watcher wake cycles run
+  detached from the completed main turn and are serialized per project: the main turn finishes
+  and releases its conversation lease before watcher wakes complete, so a slow or retrying
+  watcher cannot delay the assistant response or block the next human ask.
 - Auto-continuation: after a clean final seal all eligible watcher verdicts are collected
   first. Any watcher `halt` is a project-wide veto: it drains every pending countdown in
   the project (including countdowns scheduled by an earlier seal), never starts new

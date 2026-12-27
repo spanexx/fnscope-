@@ -40,6 +40,8 @@ PRD-TRD: `docs/features/turn-controller/PRD-TRD-turn-controller.md`
       `StreamEvent`; scope-event responses include `turnId` when known.
 - [x] Add turn-targeted cancel route and assistant status route; update legacy cancel
       route to cancel queued/active turns while preserving returned count semantics.
+- [x] Detach post-seal watcher wake cycles and serialize them per project so the main
+      turn lease and assistant response complete before watcher wakes finish.
 
 ## Phase 4 — Tests for watcher collisions and cancellation
 

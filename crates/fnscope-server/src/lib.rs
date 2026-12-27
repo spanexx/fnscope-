@@ -134,6 +134,8 @@ pub(crate) struct AppState {
     rescan: Arc<rescan::RescanCoordinator>,
     /// Human presence clock and pending auto-continue countdowns per project.
     watcher_presence: Arc<watchers::WatcherPresence>,
+    /// Per-project serialization for detached post-seal watcher wake cycles.
+    watcher_wakes: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -182,6 +184,7 @@ impl AppState {
             engines,
             rescan,
             watcher_presence: Arc::new(watchers::WatcherPresence::new()),
+            watcher_wakes: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -3875,13 +3878,15 @@ async fn answer_in_scope_with_turn(
                 }
                 return match ran {
                     Ok(Ok(result)) => {
-                        if result.reason == "final" {
-                            wake_watchers_after_final(state, &scope, &result.answer).await;
-                        }
                         finish_turn_status(&lease, &result.status);
+                        let turn_id = lease.id().to_owned();
+                        drop(lease);
+                        if result.reason == "final" {
+                            spawn_wake_watchers_after_final(state, &scope, &result.answer);
+                        }
                         Json(assistant::AssistantResponse {
                             ok: true,
-                            turn_id: Some(lease.id().to_owned()),
+                            turn_id: Some(turn_id),
                             answer: Some(result.answer),
                             error: None,
                             context: Some(summary),
@@ -3984,13 +3989,15 @@ async fn answer_in_scope_with_turn(
                 }
                 return match ran {
                     Ok(Ok(result)) => {
-                        if result.reason == "final" {
-                            wake_watchers_after_final(state, &scope, &result.answer).await;
-                        }
                         finish_turn_status(&lease, &result.status);
+                        let turn_id = lease.id().to_owned();
+                        drop(lease);
+                        if result.reason == "final" {
+                            spawn_wake_watchers_after_final(state, &scope, &result.answer);
+                        }
                         Json(assistant::AssistantResponse {
                             ok: true,
-                            turn_id: Some(lease.id().to_owned()),
+                            turn_id: Some(turn_id),
                             answer: Some(result.answer),
                             error: None,
                             context: Some(summary),
@@ -4060,13 +4067,15 @@ async fn answer_in_scope_with_turn(
             }
             return match ran {
                 Ok(Ok(result)) => {
-                    if result.reason == "final" {
-                        wake_watchers_after_final(state, &scope, &result.answer).await;
-                    }
                     finish_turn_status(&lease, &result.status);
+                    let turn_id = lease.id().to_owned();
+                    drop(lease);
+                    if result.reason == "final" {
+                        spawn_wake_watchers_after_final(state, &scope, &result.answer);
+                    }
                     Json(assistant::AssistantResponse {
                         ok: true,
-                        turn_id: Some(lease.id().to_owned()),
+                        turn_id: Some(turn_id),
                         answer: Some(result.answer),
                         error: None,
                         context: Some(summary),
@@ -4216,11 +4225,6 @@ async fn answer_in_scope_with_turn(
         return assistant_error_archived(status_code, message, archived.as_ref(), status);
     }
 
-    // The plain answer path is a clean final turn too; wake watchers after archiving.
-    if let Some(answer) = answer.as_deref() {
-        wake_watchers_after_final(state, &scope, answer).await;
-    }
-
     let (session_id, user_seq, assistant_seq, assistant_status) = match archived.as_ref() {
         Some(archived) => (
             Some(archived.session_id.clone()),
@@ -4231,9 +4235,16 @@ async fn answer_in_scope_with_turn(
         None => (None, None, None, None),
     };
     finish_turn_status(&lease, status);
+    let turn_id = lease.id().to_owned();
+    drop(lease);
+    // The plain answer path is a clean final turn too; wake watchers after
+    // releasing this conversation so a slow watcher cannot block the next ask.
+    if let Some(answer) = answer.as_deref() {
+        spawn_wake_watchers_after_final(state, &scope, answer);
+    }
     Json(assistant::AssistantResponse {
         ok: true,
-        turn_id: Some(lease.id().to_owned()),
+        turn_id: Some(turn_id),
         answer,
         error: None,
         context: Some(summary),
@@ -5751,6 +5762,35 @@ async fn note_human_watcher_activity(state: &AppState, project_scope: &str) {
     let _ =
         tokio::task::spawn_blocking(move || store.reset_watcher_turns_for_project(&project_scope))
             .await;
+}
+
+/// Schedules watcher verdict wakes after a clean final without holding the
+/// completed conversation lease or delaying its response.
+///
+/// Cycles are serialized per project so two quick main turns still collect
+/// watcher verdicts in seal order.
+fn spawn_wake_watchers_after_final(state: &Arc<AppState>, scope: &ScopeConfig, answer: &str) {
+    if scope.project_root.is_none() {
+        return;
+    }
+    let state = Arc::clone(state);
+    let scope = scope.clone();
+    let answer = answer.to_owned();
+    tokio::spawn(async move {
+        let lane = {
+            let mut lanes = state
+                .watcher_wakes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(
+                lanes
+                    .entry(scope.id.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _guard = lane.lock().await;
+        wake_watchers_after_final(&state, &scope, &answer).await;
+    });
 }
 
 /// Wakes every enabled watcher for one project after a clean final seal, in order.
@@ -11989,6 +12029,92 @@ mod tests {
         }
     }
 
+    /// Returns main answers immediately and parks watcher wakes until released.
+    struct BlockingWatcherAssistant {
+        watcher_started: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl assistant::AssistantBackend for BlockingWatcherAssistant {
+        fn answer(
+            &self,
+            system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            if system.contains("Watch supervisor role") {
+                self.watcher_started
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (lock, ready) = &*self.release;
+                let mut released = lock.lock().expect("release flag");
+                while !*released {
+                    released = ready.wait(released).expect("release wait");
+                }
+                return Ok(
+                    "{\"verdict\":\"complete\",\"rationale\":\"done\",\"findings\":[]}".to_owned(),
+                );
+            }
+            Ok("Main answer done.".to_owned())
+        }
+    }
+
+    /// Answers by role/prompt so detached watcher wakes can overlap queued turns.
+    struct QueueFifoAssistant {
+        calls: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    impl assistant::AssistantBackend for QueueFifoAssistant {
+        fn answer(
+            &self,
+            system: &str,
+            _history: &[assistant::AssistantMessage],
+            prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            self.calls
+                .lock()
+                .expect("call log")
+                .push((system.to_owned(), prompt.to_owned()));
+            if system.contains("Watch supervisor role") {
+                let rationale = if system.contains("Watcher wat_a") {
+                    "done A"
+                } else {
+                    "done B"
+                };
+                return Ok(format!(
+                    "{{\"verdict\":\"complete\",\"rationale\":\"{rationale}\",\"findings\":[]}}"
+                ));
+            }
+            if prompt.contains("Keep A going") {
+                Ok("A continued.".to_owned())
+            } else if prompt.contains("Keep B going") {
+                Ok("B continued.".to_owned())
+            } else {
+                Ok("Mock assistant reply.".to_owned())
+            }
+        }
+    }
+
+    /// Releases a parked watcher backend even when a test assertion panics.
+    struct WatcherReleaseGuard {
+        release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl WatcherReleaseGuard {
+        fn release(&self) {
+            let (lock, ready) = &*self.release;
+            *lock.lock().expect("release flag") = true;
+            ready.notify_all();
+        }
+    }
+
+    impl Drop for WatcherReleaseGuard {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
     /// Backend that first attempts a mutation tool, then returns a final verdict.
     struct ToolAttemptAssistant {
         step: std::sync::atomic::AtomicUsize,
@@ -12165,6 +12291,16 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await["ok"], true);
+        for _ in 0..250 {
+            let calls_now = calls.lock().expect("calls").len();
+            let row = store
+                .get_watcher_scope_state(&scope_id, "wat_goal")
+                .expect("state");
+            if calls_now >= 2 && row.is_some_and(|row| row.consecutive_turns == 1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
 
         let recorded = calls.lock().expect("calls").clone();
         assert_eq!(recorded.len(), 2, "one main turn and one watcher wake");
@@ -12245,6 +12381,94 @@ mod tests {
         assert!(persisted
             .iter()
             .any(|finding| finding.finding_key == "goal-open"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn slow_watcher_wake_does_not_hold_the_completed_main_turn() {
+        let watcher_started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let backend = Arc::new(BlockingWatcherAssistant {
+            watcher_started: Arc::clone(&watcher_started),
+            release: Arc::clone(&release),
+        });
+        let guard = WatcherReleaseGuard {
+            release: Arc::clone(&release),
+        };
+        let (state, _root, dir) = assistant_store_state(Some(backend));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let profile = watcher_profile("wat_slow", "builtin", "nudge", 5);
+        seed_watcher(&state, &scope_id, &profile);
+
+        let first = tokio::time::timeout(
+            Duration::from_secs(3),
+            call(
+                app.clone(),
+                assistant_request(
+                    &format!("/api/scopes/{scope_id}/assistant"),
+                    "target",
+                    "First question",
+                    Vec::new(),
+                ),
+            ),
+        )
+        .await
+        .expect("assistant response must not wait for a blocked watcher wake");
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(body_json(first).await["ok"], true);
+
+        for _ in 0..100 {
+            if watcher_started.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            watcher_started.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the detached watcher wake should be running"
+        );
+
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let main_key = session_scope_key(&scope);
+        assert!(
+            state.turns.status(&main_key, "main").active_turn.is_none(),
+            "the first turn must release its main lease before watcher wakes finish"
+        );
+
+        let second = tokio::time::timeout(
+            Duration::from_secs(3),
+            call(
+                app.clone(),
+                assistant_request(
+                    &format!("/api/scopes/{scope_id}/assistant"),
+                    "target",
+                    "Second question",
+                    Vec::new(),
+                ),
+            ),
+        )
+        .await
+        .expect("second assistant response must not wait for a blocked watcher wake");
+        assert_eq!(second.status(), StatusCode::OK);
+
+        guard.release();
+        for _ in 0..200 {
+            let watcher_lane = state.turns.status(&main_key, "watcher:wat_slow");
+            if watcher_started.load(std::sync::atomic::Ordering::SeqCst) >= 2
+                && watcher_lane.active_turn.is_none()
+                && watcher_lane.queued.is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            watcher_started.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "both completed seals should wake the watcher"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -12664,9 +12888,23 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await["ok"], true);
 
-        let (status, listed) =
-            get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
-        assert_eq!(status, StatusCode::OK);
+        let mut listed = Value::Null;
+        for _ in 0..250 {
+            let (status, current) =
+                get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+            if status == StatusCode::OK
+                && current["watchers"].as_array().is_some_and(|rows| {
+                    rows.len() == 2
+                        && rows
+                            .iter()
+                            .all(|row| row["countdown"]["state"] == "running")
+                })
+            {
+                listed = current;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let rows = listed["watchers"].as_array().expect("watchers");
         assert_eq!(rows.len(), 2);
         for row in rows {
@@ -12829,7 +13067,23 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await["ok"], true);
 
-        let (_, listed) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+        let mut listed = Value::Null;
+        for _ in 0..250 {
+            let (status, current) =
+                get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+            if status == StatusCode::OK
+                && current["watchers"].as_array().is_some_and(|rows| {
+                    rows.len() == 2
+                        && rows.iter().all(|row| {
+                            row.get("countdown").is_none() && row["stop"]["reason"] == "halt"
+                        })
+                })
+            {
+                listed = current;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let rows = listed["watchers"].as_array().expect("watchers");
         assert_eq!(rows.len(), 2);
         for row in rows {
@@ -12914,6 +13168,12 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await["ok"], true);
+        for _ in 0..250 {
+            if calls.lock().expect("calls").len() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let recorded = calls.lock().expect("calls").clone();
         assert_eq!(recorded.len(), 3, "main turn plus two watcher wakes");
         assert!(recorded[1].0.contains("Order First"), "{:?}", recorded[1].0);
@@ -13235,18 +13495,10 @@ printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\
 
     #[tokio::test]
     async fn watcher_auto_continues_queue_fifo_while_main_conversation_is_busy() {
-        let complete_a =
-            Ok("{\"verdict\":\"complete\",\"rationale\":\"done A\",\"findings\":[]}".to_owned());
-        let complete_b =
-            Ok("{\"verdict\":\"complete\",\"rationale\":\"done B\",\"findings\":[]}".to_owned());
-        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
-            Ok("A continued.".to_owned()),
-            complete_a.clone(),
-            complete_b.clone(),
-            Ok("B continued.".to_owned()),
-            complete_a,
-            complete_b,
-        ]);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let assistant = QueueFifoAssistant {
+            calls: Arc::clone(&calls),
+        };
         let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
         let scope_id = state.registry.default_scope();
         let scope = state.registry.scope(&scope_id).expect("scope").clone();
@@ -13323,6 +13575,19 @@ printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\
             messages[0].seq < messages[2].seq,
             "queued watchers run in FIFO order"
         );
+        for _ in 0..250 {
+            let watcher_a = state.turns.status(&project_key, "watcher:wat_a");
+            let watcher_b = state.turns.status(&project_key, "watcher:wat_b");
+            if calls.lock().expect("calls").len() >= 6
+                && watcher_a.active_turn.is_none()
+                && watcher_a.queued.is_empty()
+                && watcher_b.active_turn.is_none()
+                && watcher_b.queued.is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(
             calls.lock().expect("calls").len(),
             6,

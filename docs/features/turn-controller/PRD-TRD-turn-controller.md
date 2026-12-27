@@ -43,6 +43,10 @@ specific turn.
   project-wide fallback.
 - `GET /api/scopes/{id}/assistant/status` returns the active and queued main
   conversation turns.
+- After a clean final turn, watcher wake cycles run detached and serialized per project.
+  The main turn finishes and releases its conversation lease before watcher wakes complete,
+  so a slow or retrying watcher cannot delay the assistant response or block the next human
+  ask.
 - The UI captures the live `turnId` from responses/SSE and uses the turn-targeted cancel
   route for Stop when known, falling back to the legacy route for older servers.
 

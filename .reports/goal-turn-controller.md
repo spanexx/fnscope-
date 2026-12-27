@@ -82,3 +82,13 @@ Action: Committed refreshed `ui/dist/app.js` (`d1a4211`), pushed, and re-ran Des
 Verification: Desktop run 52137416751 all package jobs succeeded; `bash scripts/check-surfaces.sh` -> `SURFACES_OK` (browser, WSL CLI, Windows CLI, Tauri desktop all `8f5043f08cd5fe50`); installed desktop started and `GET /api/health` reported `version: 0.20.0`, `ui_hash: 8f5043f08cd5fe50`, `assistant.configured: true`.
 Verdict: pass
 Next: User manual testing of the installed Tauri app; no merge/publish performed.
+
+### 10 — 2026-12-27T20:15
+Action: User reported the desktop UI showed a completed assistant message but the next send returned 409 "an assistant turn is already running" with no visible running turn. Live desktop inspection showed turn `trn_000000000000000018f53140a9b1d1a838c9` still `running` after assistant seq 30 completed; watcher turn `trn_000000000000000018f531554e621f783f74` was also `running` because OpenCode watcher wake entered a provider retry state ("Free usage exceeded") while `answer_in_scope_with_turn` awaited `wake_watchers_after_final` before finishing/dropping the main `TurnLease`.
+Root cause class: post-seal watcher wake ran inside the completed main turn's response/lease path, so a slow/retrying watcher blocked the main conversation and delayed the assistant response.
+Fix: Added `spawn_wake_watchers_after_final` with per-project serialization via `AppState::watcher_wakes`; every engine path now finishes and drops the main `TurnLease` before scheduling detached watcher wakes and returning the response. Existing tests that assumed synchronous wake completion now poll bounded state; `watcher_auto_continues_queue_fifo_while_main_conversation_is_busy` uses a role-routed backend so detached watcher wakes can overlap queued main turns deterministically.
+Regression test: `slow_watcher_wake_does_not_hold_the_completed_main_turn` parks the watcher backend, proves the first assistant response returns and the main lease is idle, then proves a second human turn returns 200.
+Docs: contract §53, PRD-TRD, IMPL, drift D-94.
+Verification: `cargo fmt --all -- --check` -> pass; `cargo test -p fnscope-server --lib -- --test-threads=1` -> 509 passed, 0 failed.
+Verdict: pass
+Next: Commit/push fix, rerun Desktop workflow, reinstall WSL CLI, Windows CLI and desktop, restart desktop, rerun surface gate.
