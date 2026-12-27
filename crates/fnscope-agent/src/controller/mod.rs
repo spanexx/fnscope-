@@ -286,6 +286,11 @@ pub fn run<M: AgentModel, S: EventSink>(
             }
         };
         let reasoning = model.last_reasoning();
+        // A stop requested while the model call was in flight must not accept a
+        // late final reply (or dispatch its tool calls) as a completed turn.
+        if config.cancel.is_cancelled() {
+            return finish(sink, cancelled(transcript, step));
+        }
         let (text, calls) = match reply {
             ModelReply::Final(text) => {
                 if looks_like_raw_tool_trace(&text) {

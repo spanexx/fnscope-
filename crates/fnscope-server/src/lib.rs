@@ -107,46 +107,6 @@ pub struct ServerConfig {
     pub invoke_mode: InvokeMode,
 }
 
-/// One in-flight assistant turn per archived session; overlapping asks would
-/// interleave abort/idle events and corrupt both turns.
-#[derive(Default)]
-struct AssistantTurnGate {
-    active: std::sync::Mutex<std::collections::HashSet<String>>,
-}
-
-/// Held for the whole turn and released on every return path, including panics.
-struct AssistantTurnLease {
-    gate: Arc<AssistantTurnGate>,
-    key: String,
-}
-
-impl AssistantTurnGate {
-    /// Claims a session key or reports that another turn already owns it.
-    fn try_acquire(self: &Arc<Self>, key: &str) -> Option<AssistantTurnLease> {
-        let mut active = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !active.insert(key.to_owned()) {
-            return None;
-        }
-        Some(AssistantTurnLease {
-            gate: Arc::clone(self),
-            key: key.to_owned(),
-        })
-    }
-}
-
-impl Drop for AssistantTurnLease {
-    fn drop(&mut self) {
-        self.gate
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.key);
-    }
-}
-
 /// Handler state shared by all routes; cheaply cloned behind an `Arc`.
 pub(crate) struct AppState {
     /// Scope registry plus its validated-manifest cache.
@@ -163,8 +123,8 @@ pub(crate) struct AppState {
     terminal: Arc<terminal::SessionRegistry>,
     /// Live agent turns, so a stop or a project delete can cancel them.
     runs: Arc<agent::runs::AgentRuns>,
-    /// Exclusive per-session ownership for orchestrated assistant turns.
-    assistant_turns: Arc<AssistantTurnGate>,
+    /// Server-owned assistant turn controller: one active turn per conversation.
+    turns: Arc<agent::turns::TurnController>,
     /// Runtime-composed UI transport; `None` uses the default loopback SSE bridge.
     ui_bridge: RwLock<Option<Arc<dyn agent::ui_bridge::UiBridgeTransport>>>,
     /// Optional OpenCode sidecar runtime selected by `FNSCOPE_AGENT_RUNTIME=opencode`.
@@ -175,6 +135,8 @@ pub(crate) struct AppState {
     rescan: Arc<rescan::RescanCoordinator>,
     /// Human presence clock and pending auto-continue countdowns per project.
     watcher_presence: Arc<watchers::WatcherPresence>,
+    /// Per-project serialization for detached post-seal watcher wake cycles.
+    watcher_wakes: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -207,6 +169,7 @@ impl AppState {
         engines.apply_preference(&ai.settings.agent_runtime);
         opencode.apply_tool_mode(&ai.settings.tool_mode);
         let registry = Arc::new(workspace::ScopeRegistry::new(config));
+        let turns = Arc::new(agent::turns::TurnController::new(registry.store()));
         let rescan = rescan::RescanCoordinator::new(registry.store(), Arc::clone(&registry));
         Self {
             registry,
@@ -216,12 +179,13 @@ impl AppState {
             ai_config_path,
             terminal: Arc::new(terminal::SessionRegistry::new()),
             runs: Arc::new(agent::runs::AgentRuns::new()),
-            assistant_turns: Arc::new(AssistantTurnGate::default()),
+            turns,
             ui_bridge: RwLock::new(None),
             opencode,
             engines,
             rescan,
             watcher_presence: Arc::new(watchers::WatcherPresence::new()),
+            watcher_wakes: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -441,6 +405,14 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/assistant/cancel",
             post(cancel_scoped_assistant),
+        )
+        .route(
+            "/api/scopes/{id}/assistant/status",
+            get(scoped_assistant_status),
+        )
+        .route(
+            "/api/scopes/{id}/turns/{turn_id}/cancel",
+            post(cancel_scoped_turn),
         )
         .route(
             "/api/scopes/{id}/assistant/session",
@@ -2451,6 +2423,7 @@ async fn remove_scope(
     // project we are about to forget. Cancel first, then wait a bounded moment so
     // the loop observes the token before the rows disappear.
     let root_key = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
+    state.turns.cancel_project(&session_scope_key(&scope));
     if !root_key.is_empty() {
         state.runs.cancel_root(&root_key);
         wait_for_idle(&state.runs, &root_key, DELETE_CANCEL_WAIT).await;
@@ -2791,7 +2764,50 @@ async fn cancel_scoped_assistant(
             "the project root could not be resolved".to_owned(),
         );
     };
-    let cancelled = state.runs.cancel_root(&root);
+    let controller_cancelled = state.turns.cancel_project(&session_scope_key(&scope));
+    let run_cancelled = state.runs.cancel_root(&root);
+    let cancelled = run_cancelled.max(controller_cancelled);
+    Json(json!({ "ok": true, "cancelled": cancelled })).into_response()
+}
+
+/// GET /api/scopes/{id}/assistant/status - active/queued main-conversation turns.
+async fn scoped_assistant_status(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let status = state.turns.status(
+        &session_scope_key(&scope),
+        fnscope_store::MAIN_SESSION_OWNER,
+    );
+    Json(status).into_response()
+}
+
+/// POST /api/scopes/{id}/turns/{turn_id}/cancel - cancel one specific turn.
+async fn cancel_scoped_turn(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, turn_id)): AxumPath<(String, String)>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let turn_id = turn_id.trim();
+    if turn_id.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "turn id is required".to_owned());
+    }
+    let project_key = session_scope_key(&scope);
+    if !state.turns.turn_belongs_to_project(turn_id, &project_key) {
+        return error_response(StatusCode::NOT_FOUND, format!("unknown turn: {turn_id}"));
+    }
+    let cancelled = state.turns.cancel_turn(turn_id);
     Json(json!({ "ok": true, "cancelled": cancelled })).into_response()
 }
 
@@ -3382,7 +3398,7 @@ async fn assistant_compat(
     Json(request): Json<assistant::AssistantRequest>,
 ) -> Response {
     let default_scope = state.registry.default_scope();
-    answer_in_scope(&state, &default_scope, request).await
+    answer_via_task(&state, &default_scope, request).await
 }
 
 /// Additive route: answers only inside one whitelisted scope.
@@ -3394,7 +3410,25 @@ async fn scoped_assistant(
     if !is_valid_scope_id(&id) {
         return unknown_scope(&id);
     }
-    answer_in_scope(&state, &id, request).await
+    answer_via_task(&state, &id, request).await
+}
+
+/// Runs one assistant turn on its own task so client aborts cannot drop the
+/// turn lease while blocking archive/model work is still running.
+async fn answer_via_task(
+    state: &Arc<AppState>,
+    scope_id: &str,
+    request: assistant::AssistantRequest,
+) -> Response {
+    let state = Arc::clone(state);
+    let scope_id = scope_id.to_owned();
+    match tokio::spawn(async move { answer_in_scope(&state, &scope_id, request).await }).await {
+        Ok(response) => response,
+        Err(error) => assistant_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("assistant task failed: {error}"),
+        ),
+    }
 }
 
 /// Body of `POST /api/scopes/{id}/assistant/activity`.
@@ -3436,6 +3470,16 @@ async fn answer_in_scope(
     state: &Arc<AppState>,
     scope_id: &str,
     request: assistant::AssistantRequest,
+) -> Response {
+    answer_in_scope_with_turn(state, scope_id, request, None).await
+}
+
+/// Runs one assistant turn inside an already-owned controller lease when supplied.
+async fn answer_in_scope_with_turn(
+    state: &Arc<AppState>,
+    scope_id: &str,
+    request: assistant::AssistantRequest,
+    preacquired: Option<agent::turns::TurnLease>,
 ) -> Response {
     let Some(scope) = state.registry.scope(scope_id) else {
         return unknown_scope(scope_id);
@@ -3500,12 +3544,57 @@ async fn answer_in_scope(
             )
         }
     };
-    let turn_key = format!("assistant:{}", session_scope_key(&scope));
-    let Some(_turn_lease) = state.assistant_turns.try_acquire(&turn_key) else {
-        return assistant_error(
-            StatusCode::CONFLICT,
-            "an assistant turn is already running for this session; wait for it to finish or stop it before sending another".to_owned(),
-        );
+    let project_key = session_scope_key(&scope);
+    let lease = if let Some(lease) = preacquired {
+        lease
+    } else if watcher_origin {
+        let origin = origin.clone();
+        match state
+            .turns
+            .acquire_queued(
+                &project_key,
+                "main",
+                origin.as_deref(),
+                agent::turns::OwnerKind::Watcher,
+            )
+            .await
+        {
+            Ok(lease) => lease,
+            Err(reason) => {
+                return assistant_error(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "watcher turn was cancelled before it started ({})",
+                        reason.stop_reason()
+                    ),
+                )
+            }
+        }
+    } else {
+        // Human turns have priority over watcher auto-continue on the main
+        // conversation; queued/cancelled watcher turns wake with a stop notice.
+        let displaced = state.turns.preempt_watchers(&project_key, "main");
+        for watcher_id in displaced {
+            state.watcher_presence.record_stop(
+                &scope.id,
+                &watcher_id,
+                "human",
+                "Stopped: the human sent a turn.",
+            );
+        }
+        match state
+            .turns
+            .start_human(&project_key, "main", None)
+            .await
+        {
+            Ok(lease) => lease,
+            Err(_) => {
+                return assistant_error(
+                    StatusCode::CONFLICT,
+                    "an assistant turn is already running for this session; wait for it to finish or stop it before sending another".to_owned(),
+                )
+            }
+        }
     };
     // Hidden context only enters the prompt tail; `question` alone is archived.
     let mut tail_question = assistant::compose_tail_question(
@@ -3747,6 +3836,13 @@ async fn answer_in_scope(
         }
         None => None,
     };
+    if let Some(archived) = archived.as_ref() {
+        lease.bind(
+            &archived.session_id,
+            archived.user_seq,
+            archived.assistant_seq,
+        );
+    }
 
     if watcher_origin {
         // Automatic continuations keep the streak so maxConsecutiveTurns bounds them.
@@ -3844,11 +3940,10 @@ async fn answer_in_scope(
             };
             let run_root = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
             let run_scope = format!("s{}", archived.assistant_seq);
-            let cancel = if run_root.is_empty() {
-                fnscope_agent::CancelToken::new()
-            } else {
-                state.runs.begin(&run_root, &run_scope)
-            };
+            let cancel = lease.cancel_token();
+            if !run_root.is_empty() {
+                state.runs.register(&run_root, &run_scope, cancel.clone());
+            }
             if active_engine == "opencode" {
                 if image.is_some() {
                     if !run_root.is_empty() {
@@ -3909,11 +4004,15 @@ async fn answer_in_scope(
                 }
                 return match ran {
                     Ok(Ok(result)) => {
+                        finish_turn_status(&lease, &result.status);
+                        let turn_id = lease.id().to_owned();
+                        drop(lease);
                         if result.reason == "final" {
-                            wake_watchers_after_final(state, &scope, &result.answer).await;
+                            spawn_wake_watchers_after_final(state, &scope, &result.answer);
                         }
                         Json(assistant::AssistantResponse {
                             ok: true,
+                            turn_id: Some(turn_id),
                             answer: Some(result.answer),
                             error: None,
                             context: Some(summary),
@@ -4016,11 +4115,15 @@ async fn answer_in_scope(
                 }
                 return match ran {
                     Ok(Ok(result)) => {
+                        finish_turn_status(&lease, &result.status);
+                        let turn_id = lease.id().to_owned();
+                        drop(lease);
                         if result.reason == "final" {
-                            wake_watchers_after_final(state, &scope, &result.answer).await;
+                            spawn_wake_watchers_after_final(state, &scope, &result.answer);
                         }
                         Json(assistant::AssistantResponse {
                             ok: true,
+                            turn_id: Some(turn_id),
                             answer: Some(result.answer),
                             error: None,
                             context: Some(summary),
@@ -4090,11 +4193,15 @@ async fn answer_in_scope(
             }
             return match ran {
                 Ok(Ok(result)) => {
+                    finish_turn_status(&lease, &result.status);
+                    let turn_id = lease.id().to_owned();
+                    drop(lease);
                     if result.reason == "final" {
-                        wake_watchers_after_final(state, &scope, &result.answer).await;
+                        spawn_wake_watchers_after_final(state, &scope, &result.answer);
                     }
                     Json(assistant::AssistantResponse {
                         ok: true,
+                        turn_id: Some(turn_id),
                         answer: Some(result.answer),
                         error: None,
                         context: Some(summary),
@@ -4240,12 +4347,8 @@ async fn answer_in_scope(
     }
 
     if let Some((status_code, message)) = failure {
+        finish_turn_status(&lease, status);
         return assistant_error_archived(status_code, message, archived.as_ref(), status);
-    }
-
-    // The plain answer path is a clean final turn too; wake watchers after archiving.
-    if let Some(answer) = answer.as_deref() {
-        wake_watchers_after_final(state, &scope, answer).await;
     }
 
     let (session_id, user_seq, assistant_seq, assistant_status) = match archived.as_ref() {
@@ -4257,8 +4360,17 @@ async fn answer_in_scope(
         ),
         None => (None, None, None, None),
     };
+    finish_turn_status(&lease, status);
+    let turn_id = lease.id().to_owned();
+    drop(lease);
+    // The plain answer path is a clean final turn too; wake watchers after
+    // releasing this conversation so a slow watcher cannot block the next ask.
+    if let Some(answer) = answer.as_deref() {
+        spawn_wake_watchers_after_final(state, &scope, answer);
+    }
     Json(assistant::AssistantResponse {
         ok: true,
+        turn_id: Some(turn_id),
         answer,
         error: None,
         context: Some(summary),
@@ -4272,6 +4384,16 @@ async fn answer_in_scope(
         duration_ms: None,
     })
     .into_response()
+}
+
+/// Maps an engine message status onto the durable turn lifecycle.
+fn finish_turn_status(lease: &agent::turns::TurnLease, status: &str) {
+    let terminal = match status {
+        "complete" | "completed" => "completed",
+        "failed" => "failed",
+        _ => "interrupted",
+    };
+    lease.finish(terminal, None);
 }
 
 /// One ask's persisted identity so the response can echo its `m<N>` refs.
@@ -4562,12 +4684,17 @@ async fn scoped_agent_scope_events(
         let Some(session) = store.get_assistant_session(&key)? else {
             return Ok(agent::store::ScopeEventsResponse {
                 scope_id,
+                turn_id: None,
                 projected: false,
                 events: Vec::new(),
                 scope: None,
             });
         };
-        agent::store::load_scope_events(&store, &session.id, &scope_id, after)
+        let mut payload = agent::store::load_scope_events(&store, &session.id, &scope_id, after)?;
+        if let Ok(Some(turn)) = store.turn_for_scope(&session.id, &scope_id) {
+            payload.turn_id = Some(turn.id);
+        }
+        Ok(payload)
     })
     .await;
     match loaded {
@@ -4727,8 +4854,16 @@ async fn scoped_agent_session_events(
             let Some(session) = session else {
                 anyhow::bail!("no assistant session for owner: {owner}");
             };
-            let scope_id = requested_scope.as_deref().unwrap_or(&target.event_scope_id);
-            agent::store::load_scope_events(&store, &session.id, scope_id, after)
+            let scope_id = requested_scope
+                .as_deref()
+                .unwrap_or(&target.event_scope_id)
+                .to_owned();
+            let mut payload =
+                agent::store::load_scope_events(&store, &session.id, &scope_id, after)?;
+            if let Ok(Some(turn)) = store.turn_for_scope(&session.id, &scope_id) {
+                payload.turn_id = Some(turn.id);
+            }
+            Ok(payload)
         },
     )
     .await;
@@ -5538,11 +5673,30 @@ async fn run_watcher_wake(
         return Err("the system store is unavailable".to_owned());
     };
     let manual = matches!(&trigger, watchers::WatcherTrigger::Manual);
+    let conversation_owner = watchers::session_owner(&profile.id);
+    let lease = match state
+        .turns
+        .acquire_queued(
+            &session_scope_key(scope),
+            &conversation_owner,
+            Some(&conversation_owner),
+            agent::turns::OwnerKind::Watcher,
+        )
+        .await
+    {
+        Ok(lease) => lease,
+        Err(reason) => {
+            return Err(format!(
+                "watcher turn cancelled before it started ({})",
+                reason.stop_reason()
+            ))
+        }
+    };
     let resolved = match resolve_watcher_backend(state, profile) {
         Ok(resolved) => resolved,
         Err(WatcherWakeBlock::Engine { engine, reason }) => {
             let rationale = format!("Watcher engine `{engine}` cannot run safely: {reason}");
-            return record_blocked_watcher_wake(
+            let result = record_blocked_watcher_wake(
                 store,
                 scope.clone(),
                 profile.clone(),
@@ -5552,12 +5706,21 @@ async fn run_watcher_wake(
                 manual,
             )
             .await;
+            lease.finish(
+                if result.is_ok() {
+                    "completed"
+                } else {
+                    "failed"
+                },
+                None,
+            );
+            return result;
         }
         Err(WatcherWakeBlock::Model) => {
             let rationale =
                 "No Built-in model backend is configured; the watcher cannot form a verdict."
                     .to_owned();
-            return record_blocked_watcher_wake(
+            let result = record_blocked_watcher_wake(
                 store,
                 scope.clone(),
                 profile.clone(),
@@ -5567,6 +5730,15 @@ async fn run_watcher_wake(
                 manual,
             )
             .await;
+            lease.finish(
+                if result.is_ok() {
+                    "completed"
+                } else {
+                    "failed"
+                },
+                None,
+            );
+            return result;
         }
     };
     let deps = watchers::WatcherWakeDeps {
@@ -5581,13 +5753,22 @@ async fn run_watcher_wake(
         thinking: resolved.thinking,
         token_ceiling: resolved.token_ceiling,
         compaction_mode: resolved.compaction_mode,
+        cancel: lease.cancel_token(),
+        turn_id: Some(lease.id().to_owned()),
     };
     let scope = scope.clone();
     let profile = profile.clone();
-    tokio::task::spawn_blocking(move || watchers::wake_watcher(&deps, &scope, &profile, trigger))
-        .await
-        .map_err(|error| format!("watcher task failed: {error}"))?
-        .map_err(|error| format!("watcher wake failed: {error}"))
+    let result = tokio::task::spawn_blocking(move || {
+        watchers::wake_watcher(&deps, &scope, &profile, trigger)
+    })
+    .await
+    .map_err(|error| format!("watcher task failed: {error}"))?
+    .map_err(|error| format!("watcher wake failed: {error}"));
+    match &result {
+        Ok(_) => lease.finish("completed", None),
+        Err(error) => lease.finish("failed", Some(error)),
+    }
+    result
 }
 
 /// Runs one bounded read-only human chat turn without touching findings or scope state.
@@ -5603,17 +5784,38 @@ async fn run_watcher_chat(
     let Some(store) = state.registry.store() else {
         return Err("the system store is unavailable".to_owned());
     };
+    let conversation_owner = watchers::session_owner(&profile.id);
+    let lease = match state
+        .turns
+        .acquire_queued(
+            &session_scope_key(scope),
+            &conversation_owner,
+            None,
+            agent::turns::OwnerKind::Human,
+        )
+        .await
+    {
+        Ok(lease) => lease,
+        Err(reason) => {
+            return Err(format!(
+                "watcher chat turn cancelled before it started ({})",
+                reason.stop_reason()
+            ))
+        }
+    };
     let resolved = match resolve_watcher_backend(state, profile) {
         Ok(resolved) => resolved,
         Err(WatcherWakeBlock::Engine { engine, reason }) => {
+            lease.finish("failed", Some("watcher engine blocked"));
             return Err(format!(
                 "Watcher engine `{engine}` cannot reply safely: {reason}"
-            ))
+            ));
         }
         Err(WatcherWakeBlock::Model) => {
+            lease.finish("failed", Some("watcher model unavailable"));
             return Err(
                 "No Built-in model backend is configured; the watcher cannot reply.".to_owned(),
-            )
+            );
         }
     };
     let deps = watchers::WatcherWakeDeps {
@@ -5628,15 +5830,24 @@ async fn run_watcher_chat(
         thinking: resolved.thinking,
         token_ceiling: resolved.token_ceiling,
         compaction_mode: resolved.compaction_mode,
+        cancel: lease.cancel_token(),
+        turn_id: Some(lease.id().to_owned()),
     };
     let scope = scope.clone();
     let profile = profile.clone();
     let message = message.to_owned();
-    tokio::task::spawn_blocking(move || watchers::chat_watcher(&deps, &scope, &profile, &message))
-        .await
-        .map_err(|error| format!("watcher chat task failed: {error}"))?
-        .map(|_answer| ())
-        .map_err(|error| format!("watcher chat failed: {error}"))
+    let result = tokio::task::spawn_blocking(move || {
+        watchers::chat_watcher(&deps, &scope, &profile, &message)
+    })
+    .await
+    .map_err(|error| format!("watcher chat task failed: {error}"))?
+    .map(|_answer| ())
+    .map_err(|error| format!("watcher chat failed: {error}"));
+    match &result {
+        Ok(()) => lease.finish("completed", None),
+        Err(error) => lease.finish("failed", Some(error)),
+    }
+    result
 }
 
 /// Serializes one watcher's session metadata, transcript and mapped agent row.
@@ -5677,6 +5888,35 @@ async fn note_human_watcher_activity(state: &AppState, project_scope: &str) {
     let _ =
         tokio::task::spawn_blocking(move || store.reset_watcher_turns_for_project(&project_scope))
             .await;
+}
+
+/// Schedules watcher verdict wakes after a clean final without holding the
+/// completed conversation lease or delaying its response.
+///
+/// Cycles are serialized per project so two quick main turns still collect
+/// watcher verdicts in seal order.
+fn spawn_wake_watchers_after_final(state: &Arc<AppState>, scope: &ScopeConfig, answer: &str) {
+    if scope.project_root.is_none() {
+        return;
+    }
+    let state = Arc::clone(state);
+    let scope = scope.clone();
+    let answer = answer.to_owned();
+    tokio::spawn(async move {
+        let lane = {
+            let mut lanes = state
+                .watcher_wakes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(
+                lanes
+                    .entry(scope.id.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _guard = lane.lock().await;
+        wake_watchers_after_final(&state, &scope, &answer).await;
+    });
 }
 
 /// Wakes every enabled watcher for one project after a clean final seal, in order.
@@ -5916,6 +6156,44 @@ async fn dispatch_watcher_auto_continue(
         );
         return;
     }
+    let conversation_key = session_scope_key(&scope);
+    let origin = watchers::session_owner(watcher_id);
+    let lease = match state
+        .turns
+        .acquire_queued(
+            &conversation_key,
+            "main",
+            Some(&origin),
+            agent::turns::OwnerKind::Watcher,
+        )
+        .await
+    {
+        Ok(lease) => lease,
+        Err(reason) => {
+            state.watcher_presence.record_stop(
+                project_scope,
+                watcher_id,
+                reason.stop_reason(),
+                "Stopped: watcher auto-continue was cancelled before it started.",
+            );
+            return;
+        }
+    };
+    // Revalidate after waiting: a queued watcher can be disabled, hit its cap
+    // or disappear before a busy main conversation becomes idle.
+    let profile = match store.get_watcher_profile(watcher_id) {
+        Ok(Some(profile)) if profile.enabled && profile.mode == "auto_continue" => profile,
+        _ => {
+            lease.finish("cancelled", Some("watcher disabled before dequeue"));
+            state.watcher_presence.record_stop(
+                project_scope,
+                watcher_id,
+                "disabled",
+                "Auto-continue stopped: the watcher is disabled or no longer in auto-continue mode.",
+            );
+            return;
+        }
+    };
     let store_for_state = Arc::clone(&store);
     let project_for_state = project_scope.to_owned();
     let watcher_for_state = watcher_id.to_owned();
@@ -5926,10 +6204,24 @@ async fn dispatch_watcher_auto_continue(
     .ok()
     .and_then(Result::ok)
     .flatten();
+    if !row.as_ref().is_some_and(|row| row.enabled) {
+        lease.finish("cancelled", Some("watcher disabled before dequeue"));
+        state.watcher_presence.record_stop(
+            project_scope,
+            watcher_id,
+            "disabled",
+            "Auto-continue stopped: the watcher is disabled for this project.",
+        );
+        return;
+    }
     if !watchers::auto_wake_allowed(&profile, row.as_ref()) {
         let max_turns = profile.max_consecutive_turns.max(1);
         let rationale = format!(
             "Watcher reached maxConsecutiveTurns ({max_turns}); auto-continue was stopped."
+        );
+        lease.finish(
+            "cancelled",
+            Some("watcher turn limit reached before dequeue"),
         );
         state
             .watcher_presence
@@ -5946,15 +6238,26 @@ async fn dispatch_watcher_auto_continue(
         .await;
         return;
     }
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        lease.finish("cancelled", Some("empty watcher prompt"));
+        state.watcher_presence.record_stop(
+            project_scope,
+            watcher_id,
+            "disabled",
+            "Auto-continue stopped: the watcher prompt was empty.",
+        );
+        return;
+    }
     let request = assistant::AssistantRequest {
         question: prompt.to_owned(),
         agent_loop: true,
         mode: "build".to_owned(),
         access: "full".to_owned(),
-        origin: Some(watchers::session_owner(watcher_id)),
+        origin: Some(origin),
         ..Default::default()
     };
-    let response = answer_in_scope(state, project_scope, request).await;
+    let response = answer_in_scope_with_turn(state, project_scope, request, Some(lease)).await;
     if !response.status().is_success() {
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
@@ -6590,6 +6893,7 @@ fn assistant_error(status: StatusCode, message: String) -> Response {
         status,
         Json(assistant::AssistantResponse {
             ok: false,
+            turn_id: None,
             answer: None,
             error: Some(message),
             context: None,
@@ -6617,6 +6921,7 @@ fn assistant_error_archived(
         status,
         Json(assistant::AssistantResponse {
             ok: false,
+            turn_id: None,
             answer: None,
             error: Some(message),
             context: None,
@@ -11850,6 +12155,92 @@ mod tests {
         }
     }
 
+    /// Returns main answers immediately and parks watcher wakes until released.
+    struct BlockingWatcherAssistant {
+        watcher_started: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl assistant::AssistantBackend for BlockingWatcherAssistant {
+        fn answer(
+            &self,
+            system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            if system.contains("Watch supervisor role") {
+                self.watcher_started
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (lock, ready) = &*self.release;
+                let mut released = lock.lock().expect("release flag");
+                while !*released {
+                    released = ready.wait(released).expect("release wait");
+                }
+                return Ok(
+                    "{\"verdict\":\"complete\",\"rationale\":\"done\",\"findings\":[]}".to_owned(),
+                );
+            }
+            Ok("Main answer done.".to_owned())
+        }
+    }
+
+    /// Answers by role/prompt so detached watcher wakes can overlap queued turns.
+    struct QueueFifoAssistant {
+        calls: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    impl assistant::AssistantBackend for QueueFifoAssistant {
+        fn answer(
+            &self,
+            system: &str,
+            _history: &[assistant::AssistantMessage],
+            prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            self.calls
+                .lock()
+                .expect("call log")
+                .push((system.to_owned(), prompt.to_owned()));
+            if system.contains("Watch supervisor role") {
+                let rationale = if system.contains("Watcher wat_a") {
+                    "done A"
+                } else {
+                    "done B"
+                };
+                return Ok(format!(
+                    "{{\"verdict\":\"complete\",\"rationale\":\"{rationale}\",\"findings\":[]}}"
+                ));
+            }
+            if prompt.contains("Keep A going") {
+                Ok("A continued.".to_owned())
+            } else if prompt.contains("Keep B going") {
+                Ok("B continued.".to_owned())
+            } else {
+                Ok("Mock assistant reply.".to_owned())
+            }
+        }
+    }
+
+    /// Releases a parked watcher backend even when a test assertion panics.
+    struct WatcherReleaseGuard {
+        release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl WatcherReleaseGuard {
+        fn release(&self) {
+            let (lock, ready) = &*self.release;
+            *lock.lock().expect("release flag") = true;
+            ready.notify_all();
+        }
+    }
+
+    impl Drop for WatcherReleaseGuard {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
     /// Backend that first attempts a mutation tool, then returns a final verdict.
     struct ToolAttemptAssistant {
         step: std::sync::atomic::AtomicUsize,
@@ -11965,6 +12356,21 @@ mod tests {
             .expect("enable watcher");
     }
 
+    async fn wait_for_queued_turns(
+        state: &AppState,
+        project_key: &str,
+        owner_key: &str,
+        count: usize,
+    ) {
+        for _ in 0..300 {
+            if state.turns.status(project_key, owner_key).queued.len() >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {count} queued turn(s)");
+    }
+
     /// Reads the JSON body for a GET request.
     async fn get_json(app: Router, uri: &str) -> (StatusCode, Value) {
         let response = call(
@@ -12011,6 +12417,16 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await["ok"], true);
+        for _ in 0..250 {
+            let calls_now = calls.lock().expect("calls").len();
+            let row = store
+                .get_watcher_scope_state(&scope_id, "wat_goal")
+                .expect("state");
+            if calls_now >= 2 && row.is_some_and(|row| row.consecutive_turns == 1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
 
         let recorded = calls.lock().expect("calls").clone();
         assert_eq!(recorded.len(), 2, "one main turn and one watcher wake");
@@ -12096,6 +12512,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn slow_watcher_wake_does_not_hold_the_completed_main_turn() {
+        let watcher_started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let backend = Arc::new(BlockingWatcherAssistant {
+            watcher_started: Arc::clone(&watcher_started),
+            release: Arc::clone(&release),
+        });
+        let guard = WatcherReleaseGuard {
+            release: Arc::clone(&release),
+        };
+        let (state, _root, dir) = assistant_store_state(Some(backend));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let profile = watcher_profile("wat_slow", "builtin", "nudge", 5);
+        seed_watcher(&state, &scope_id, &profile);
+
+        let first = tokio::time::timeout(
+            Duration::from_secs(3),
+            call(
+                app.clone(),
+                assistant_request(
+                    &format!("/api/scopes/{scope_id}/assistant"),
+                    "target",
+                    "First question",
+                    Vec::new(),
+                ),
+            ),
+        )
+        .await
+        .expect("assistant response must not wait for a blocked watcher wake");
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(body_json(first).await["ok"], true);
+
+        for _ in 0..100 {
+            if watcher_started.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            watcher_started.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the detached watcher wake should be running"
+        );
+
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let main_key = session_scope_key(&scope);
+        assert!(
+            state.turns.status(&main_key, "main").active_turn.is_none(),
+            "the first turn must release its main lease before watcher wakes finish"
+        );
+
+        let second = tokio::time::timeout(
+            Duration::from_secs(3),
+            call(
+                app.clone(),
+                assistant_request(
+                    &format!("/api/scopes/{scope_id}/assistant"),
+                    "target",
+                    "Second question",
+                    Vec::new(),
+                ),
+            ),
+        )
+        .await
+        .expect("second assistant response must not wait for a blocked watcher wake");
+        assert_eq!(second.status(), StatusCode::OK);
+
+        guard.release();
+        for _ in 0..200 {
+            let watcher_lane = state.turns.status(&main_key, "watcher:wat_slow");
+            if watcher_started.load(std::sync::atomic::Ordering::SeqCst) >= 2
+                && watcher_lane.active_turn.is_none()
+                && watcher_lane.queued.is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            watcher_started.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "both completed seals should wake the watcher"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn overlapping_assistant_turns_return_conflict_before_archiving() {
         let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (state, _root, dir) = assistant_store_state(Some(Arc::new(MockAssistant {
@@ -12104,11 +12608,11 @@ mod tests {
         let app = build_router(Arc::clone(&state));
         let scope_id = state.registry.default_scope();
         let scope = state.registry.scope(&scope_id).expect("scope").clone();
-        let key = format!("assistant:{}", session_scope_key(&scope));
         let lease = state
-            .assistant_turns
-            .try_acquire(&key)
-            .expect("pre-acquired session gate");
+            .turns
+            .start_human(&session_scope_key(&scope), "main", None)
+            .await
+            .expect("pre-acquired session lease");
 
         let response = call(
             app.clone(),
@@ -12510,9 +13014,23 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await["ok"], true);
 
-        let (status, listed) =
-            get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
-        assert_eq!(status, StatusCode::OK);
+        let mut listed = Value::Null;
+        for _ in 0..250 {
+            let (status, current) =
+                get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+            if status == StatusCode::OK
+                && current["watchers"].as_array().is_some_and(|rows| {
+                    rows.len() == 2
+                        && rows
+                            .iter()
+                            .all(|row| row["countdown"]["state"] == "running")
+                })
+            {
+                listed = current;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let rows = listed["watchers"].as_array().expect("watchers");
         assert_eq!(rows.len(), 2);
         for row in rows {
@@ -12675,7 +13193,23 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await["ok"], true);
 
-        let (_, listed) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+        let mut listed = Value::Null;
+        for _ in 0..250 {
+            let (status, current) =
+                get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+            if status == StatusCode::OK
+                && current["watchers"].as_array().is_some_and(|rows| {
+                    rows.len() == 2
+                        && rows.iter().all(|row| {
+                            row.get("countdown").is_none() && row["stop"]["reason"] == "halt"
+                        })
+                })
+            {
+                listed = current;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let rows = listed["watchers"].as_array().expect("watchers");
         assert_eq!(rows.len(), 2);
         for row in rows {
@@ -12760,6 +13294,12 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await["ok"], true);
+        for _ in 0..250 {
+            if calls.lock().expect("calls").len() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let recorded = calls.lock().expect("calls").clone();
         assert_eq!(recorded.len(), 3, "main turn plus two watcher wakes");
         assert!(recorded[1].0.contains("Order First"), "{:?}", recorded[1].0);
@@ -13076,6 +13616,417 @@ printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\
         );
         assert_eq!(blocked_state.consecutive_turns, 0);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_auto_continues_queue_fifo_while_main_conversation_is_busy() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let assistant = QueueFifoAssistant {
+            calls: Arc::clone(&calls),
+        };
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let project_key = session_scope_key(&scope);
+        let store = state.registry.store().expect("store");
+        for id in ["wat_a", "wat_b"] {
+            let mut profile = watcher_profile(id, "builtin", "auto_continue", 5);
+            profile.countdown_seconds = 300;
+            seed_watcher(&state, &scope_id, &profile);
+        }
+
+        let busy = state
+            .turns
+            .start_human(&project_key, "main", None)
+            .await
+            .expect("hold main conversation");
+        let first = tokio::spawn({
+            let state = Arc::clone(&state);
+            let scope_id = scope_id.clone();
+            async move {
+                dispatch_watcher_auto_continue(&state, &scope_id, "wat_a", "Keep A going").await;
+            }
+        });
+        let second = tokio::spawn({
+            let state = Arc::clone(&state);
+            let scope_id = scope_id.clone();
+            async move {
+                dispatch_watcher_auto_continue(&state, &scope_id, "wat_b", "Keep B going").await;
+            }
+        });
+        wait_for_queued_turns(&state, &project_key, "main", 2).await;
+        let status = state.turns.status(&project_key, "main");
+        assert_eq!(
+            status.active_turn.as_ref().map(|turn| turn.id.as_str()),
+            Some(busy.id())
+        );
+        assert_eq!(status.queued.len(), 2);
+        assert!(
+            !first.is_finished(),
+            "first watcher waits for main to be idle"
+        );
+        assert!(
+            !second.is_finished(),
+            "second watcher waits behind the first"
+        );
+
+        busy.finish("completed", None);
+        drop(busy);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let _ = first.await.expect("first dispatch join");
+            let _ = second.await.expect("second dispatch join");
+        })
+        .await
+        .expect("queued watcher auto-continues should finish");
+
+        let main_id = store
+            .get_assistant_session(&project_key)
+            .expect("session")
+            .expect("main session")
+            .id;
+        let messages = store
+            .list_assistant_messages(&main_id, 20)
+            .expect("messages");
+        assert_eq!(messages.len(), 4, "both queued watchers archived turns");
+        assert_eq!(messages[0].content, "Keep A going");
+        assert_eq!(messages[0].origin.as_deref(), Some("watcher:wat_a"));
+        assert_eq!(messages[1].content, "A continued.");
+        assert_eq!(messages[1].origin.as_deref(), Some("watcher:wat_a"));
+        assert_eq!(messages[2].content, "Keep B going");
+        assert_eq!(messages[2].origin.as_deref(), Some("watcher:wat_b"));
+        assert_eq!(messages[3].content, "B continued.");
+        assert_eq!(messages[3].origin.as_deref(), Some("watcher:wat_b"));
+        assert!(
+            messages[0].seq < messages[2].seq,
+            "queued watchers run in FIFO order"
+        );
+        for _ in 0..250 {
+            let watcher_a = state.turns.status(&project_key, "watcher:wat_a");
+            let watcher_b = state.turns.status(&project_key, "watcher:wat_b");
+            if calls.lock().expect("calls").len() >= 6
+                && watcher_a.active_turn.is_none()
+                && watcher_a.queued.is_empty()
+                && watcher_b.active_turn.is_none()
+                && watcher_b.queued.is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            calls.lock().expect("calls").len(),
+            6,
+            "two auto-continues plus the follow-up watcher verdict wakes"
+        );
+        let (_, status) = get_json(
+            build_router(Arc::clone(&state)),
+            &format!("/api/scopes/{scope_id}/assistant/status"),
+        )
+        .await;
+        assert!(status.get("activeTurn").is_none());
+        assert!(status["queued"].as_array().expect("queued").is_empty());
+        let (countdowns, stops) = state.watcher_presence.snapshot(&scope_id);
+        assert!(countdowns.is_empty());
+        assert!(
+            !stops.values().any(|stop| stop.reason == "dispatch_failed"),
+            "queued dispatches must not record dispatch_failed: {stops:?}"
+        );
+        let main_turns: Vec<_> = store
+            .list_turns(&project_key)
+            .expect("turns")
+            .into_iter()
+            .filter(|turn| turn.owner_key == "main" && turn.origin.is_some())
+            .collect();
+        assert_eq!(main_turns.len(), 2);
+        assert!(main_turns
+            .iter()
+            .all(|turn| turn.status == "completed" && turn.scope_id.is_some()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn queued_watcher_disabled_before_dequeue_stops_without_calling_model() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(Vec::new());
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let project_key = session_scope_key(&scope);
+        let store = state.registry.store().expect("store");
+        let mut profile = watcher_profile("wat_off", "builtin", "auto_continue", 5);
+        profile.countdown_seconds = 300;
+        seed_watcher(&state, &scope_id, &profile);
+
+        let busy = state
+            .turns
+            .start_human(&project_key, "main", None)
+            .await
+            .expect("hold main conversation");
+        let dispatch = tokio::spawn({
+            let state = Arc::clone(&state);
+            let scope_id = scope_id.clone();
+            async move {
+                dispatch_watcher_auto_continue(&state, &scope_id, "wat_off", "Keep going").await;
+            }
+        });
+        wait_for_queued_turns(&state, &project_key, "main", 1).await;
+        store
+            .set_watcher_scope_enabled(&scope_id, "wat_off", false)
+            .expect("disable queued watcher");
+        busy.finish("completed", None);
+        drop(busy);
+        dispatch.await.expect("dispatch join");
+
+        assert!(calls.lock().expect("calls").is_empty());
+        let (_, stops) = state.watcher_presence.snapshot(&scope_id);
+        assert_eq!(stops["wat_off"].reason, "disabled");
+        assert!(store
+            .get_assistant_session(&project_key)
+            .expect("session")
+            .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn human_turn_preempts_active_and_queued_watcher_auto_continues() {
+        let (assistant, _replies, calls) =
+            ScriptedAssistant::new(vec![Ok("Human answer.".to_owned())]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let project_key = session_scope_key(&scope);
+        let store = state.registry.store().expect("store");
+
+        let active = state
+            .turns
+            .acquire_queued(
+                &project_key,
+                "main",
+                Some("watcher:wat_a"),
+                agent::turns::OwnerKind::Watcher,
+            )
+            .await
+            .expect("active watcher lease");
+        let queued = tokio::spawn({
+            let state = Arc::clone(&state);
+            let project_key = project_key.clone();
+            async move {
+                state
+                    .turns
+                    .acquire_queued(
+                        &project_key,
+                        "main",
+                        Some("watcher:wat_b"),
+                        agent::turns::OwnerKind::Watcher,
+                    )
+                    .await
+            }
+        });
+        wait_for_queued_turns(&state, &project_key, "main", 1).await;
+
+        let human = tokio::spawn({
+            let app = app.clone();
+            let scope_id = scope_id.clone();
+            async move {
+                call(
+                    app,
+                    assistant_request(
+                        &format!("/api/scopes/{scope_id}/assistant"),
+                        "target",
+                        "Human takes over",
+                        Vec::new(),
+                    ),
+                )
+                .await
+            }
+        });
+        for _ in 0..300 {
+            if active.cancel_token().is_cancelled() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            active.cancel_token().is_cancelled(),
+            "human preempts the active watcher turn"
+        );
+        match queued.await.expect("queued join") {
+            Err(agent::turns::TurnCancelReason::Human) => {}
+            _ => panic!("queued watcher should be cancelled by the human turn"),
+        }
+        let (_, stops) = state.watcher_presence.snapshot(&scope_id);
+        assert_eq!(stops["wat_a"].reason, "human");
+        assert_eq!(stops["wat_b"].reason, "human");
+        assert!(
+            !human.is_finished(),
+            "human waits for the cancelled watcher release"
+        );
+
+        active.finish("interrupted", Some("human takeover"));
+        drop(active);
+        let response = human.await.expect("human join");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(response).await["turnId"]
+                .as_str()
+                .map(|id| id.starts_with("trn_")),
+            Some(true)
+        );
+        assert_eq!(calls.lock().expect("calls").len(), 1);
+
+        let main_id = store
+            .get_assistant_session(&project_key)
+            .expect("session")
+            .expect("main session")
+            .id;
+        let messages = store
+            .list_assistant_messages(&main_id, 20)
+            .expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "Human takes over");
+        assert!(messages.iter().all(|message| message.origin.is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn turn_id_and_status_routes_expose_and_cancel_specific_turns() {
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(MockAssistant {
+            prompts: Arc::new(std::sync::Mutex::new(Vec::new())),
+        })));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let project_key = session_scope_key(&scope);
+        let store = state.registry.store().expect("store");
+
+        let response = call(
+            app.clone(),
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Record my turn",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let answered = body_json(response).await;
+        let turn_id = answered["turnId"]
+            .as_str()
+            .expect("response turn id")
+            .to_owned();
+        assert!(turn_id.starts_with("trn_"));
+        let assistant_seq = answered["assistantSeq"].as_i64().expect("assistant seq");
+        let stored = store
+            .get_turn(&turn_id)
+            .expect("get turn")
+            .expect("stored turn");
+        assert_eq!(stored.status, "completed");
+        let expected_scope = format!("s{assistant_seq}");
+        assert_eq!(stored.scope_id.as_deref(), Some(expected_scope.as_str()));
+        assert_eq!(
+            stored.assistant_session_id,
+            answered["sessionId"].as_str().map(str::to_owned)
+        );
+
+        let (status, events) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/assistant/scopes/s{assistant_seq}/events"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(events["turnId"], turn_id);
+        let (status, assistant_status) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/assistant/status"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(assistant_status.get("activeTurn").is_none());
+        assert!(assistant_status["queued"]
+            .as_array()
+            .expect("queued")
+            .is_empty());
+
+        let active = state
+            .turns
+            .acquire_queued(
+                &project_key,
+                "main",
+                Some("watcher:wat_a"),
+                agent::turns::OwnerKind::Watcher,
+            )
+            .await
+            .expect("active watcher turn");
+        let queued = tokio::spawn({
+            let state = Arc::clone(&state);
+            let project_key = project_key.clone();
+            async move {
+                state
+                    .turns
+                    .acquire_queued(
+                        &project_key,
+                        "main",
+                        Some("watcher:wat_b"),
+                        agent::turns::OwnerKind::Watcher,
+                    )
+                    .await
+            }
+        });
+        wait_for_queued_turns(&state, &project_key, "main", 1).await;
+        let (_, assistant_status) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/assistant/status"),
+        )
+        .await;
+        assert_eq!(assistant_status["activeTurn"]["id"], active.id());
+        let queued_id = assistant_status["queued"][0]["id"]
+            .as_str()
+            .expect("queued id")
+            .to_owned();
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/turns/{queued_id}/cancel"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["cancelled"], true);
+        match queued.await.expect("queued join") {
+            Err(agent::turns::TurnCancelReason::User) => {}
+            _ => panic!("queued target should be cancelled"),
+        }
+        assert!(!active.cancel_token().is_cancelled());
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/turns/{}/cancel", active.id()),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["cancelled"], true);
+        assert!(active.cancel_token().is_cancelled());
+        active.finish("interrupted", None);
+        drop(active);
+
+        let response = call(
+            app,
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/turns/trn_missing/cancel"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

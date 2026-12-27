@@ -377,6 +377,9 @@ pub struct AssistantContextSummary {
 pub struct AssistantResponse {
     /// Whether an answer was produced.
     pub ok: bool,
+    /// Durable server-owned turn id, when the server assigned one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     /// Answer text when `ok`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,

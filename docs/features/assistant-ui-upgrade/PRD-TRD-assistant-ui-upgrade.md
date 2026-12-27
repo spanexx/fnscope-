@@ -63,7 +63,7 @@ Add the server-owned Blueprint inspection model, the centered Blueprint Issues m
 6. After either action the modal re-reads the inspection (`runInspection`) and the panel strip
    updates live from the shared provider state.
 
-### 3. Backend contract (additive, contract §58, store schema 30)
+### 3. Backend contract (additive, contract §59, store schema 30)
 
 - `AnnotationAnchor { afterStep?, field?, lineRange? }`, `AnnotationLineRange { start, end }`;
   `Annotation` gains `anchor?` and `authorKind` (`user` | `agent`).

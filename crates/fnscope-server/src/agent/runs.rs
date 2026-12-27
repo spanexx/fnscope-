@@ -35,6 +35,14 @@ impl AgentRuns {
     /// a retried scope id must never leave an uncancellable run behind.
     pub fn begin(&self, root: &str, scope_id: &str) -> CancelToken {
         let token = CancelToken::new();
+        self.register(root, scope_id, token.clone());
+        token
+    }
+
+    /// Registers an existing turn-owned cancel token for one live run.
+    ///
+    /// Replacing an existing entry for the same key cancels the old token first.
+    pub fn register(&self, root: &str, scope_id: &str, token: CancelToken) {
         let key = run_key(root, scope_id);
         let mut entries = self.lock();
         if let Some(previous) = entries.get(&key) {
@@ -44,10 +52,9 @@ impl AgentRuns {
             key,
             RunEntry {
                 root: root.to_owned(),
-                token: token.clone(),
+                token,
             },
         );
-        token
     }
 
     /// Retires one turn, but only when the entry still holds this exact token.
@@ -107,6 +114,18 @@ mod tests {
         assert!(first.is_cancelled());
         assert!(!second.is_cancelled());
         assert_eq!(runs.active_for_root("/work/beta"), 1);
+    }
+
+    #[test]
+    fn cancelling_a_registered_external_token_cancels_only_that_run() {
+        let runs = AgentRuns::new();
+        let token = CancelToken::new();
+        runs.register("/work/alpha", "s9", token.clone());
+        assert_eq!(runs.active_for_root("/work/alpha"), 1);
+        assert_eq!(runs.cancel_root("/work/alpha"), 1);
+        assert!(token.is_cancelled());
+        runs.end("/work/alpha", "s9", &token);
+        assert_eq!(runs.active_for_root("/work/alpha"), 0);
     }
 
     #[test]

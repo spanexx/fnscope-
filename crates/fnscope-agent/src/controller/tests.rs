@@ -948,6 +948,46 @@ fn a_cancel_during_the_model_reply_stops_before_the_tool_runs() {
     assert_eq!(sealed_reason(&sink), Some("cancelled".to_owned()));
 }
 
+#[test]
+fn a_cancel_during_final_reply_seals_cancelled_without_accepting_the_answer() {
+    struct CancelDuringFinal {
+        token: CancelToken,
+    }
+    impl AgentModel for CancelDuringFinal {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            self.token.cancel();
+            Ok(ModelReply::Final("Late answer after stop.".to_owned()))
+        }
+    }
+    let config = ControllerConfig::default();
+    let mut model = CancelDuringFinal {
+        token: config.cancel.clone(),
+    };
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s10",
+        10,
+        "build",
+        "Answer after stop",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &config,
+    );
+    assert_eq!(outcome.reason, SealingReason::Cancelled);
+    assert_eq!(outcome.answer, "");
+    let kinds: Vec<&str> = sink.events.iter().map(|event| event.kind()).collect();
+    assert!(!kinds.contains(&"FinalReply"));
+    assert_eq!(sealed_reason(&sink), Some("cancelled".to_owned()));
+}
+
 /// Reads the seal reason the sink recorded, so tests assert the wire value.
 fn sealed_reason(sink: &Recorder) -> Option<String> {
     sink.events.iter().find_map(|event| match event {

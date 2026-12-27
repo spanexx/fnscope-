@@ -23,6 +23,7 @@ import type {
   AssistantSessionResponse,
   AssistantSessionView,
   AssistantTokenCeiling,
+  AssistantTurnStatusResponse,
   AssistantUsage,
   BlueprintInspectAnnotateResult,
   BlueprintInspectFixResult,
@@ -73,6 +74,7 @@ import type {
   WatcherVerdict,
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
+import { normalizeTurnId, normalizeTurnStatus } from './assistant/turns';
 import { normalizeToolMode } from './lib/toolMode';
 import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
 import { normalizeSchemaLinks, type FunctionSchemaLink } from './lib/schemaLinks';
@@ -1197,6 +1199,32 @@ export async function cancelAssistantTurn(
   return typeof cancelled === 'number' && Number.isFinite(cancelled) && cancelled > 0
     ? Math.floor(cancelled)
     : 0;
+}
+
+/** Cancels one specific server-owned turn id, leaving other turns untouched. */
+export async function cancelAssistantTurnById(
+  scope: ScopeDescriptor,
+  turnId: string,
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (scope.compatibility) return false;
+  const id = normalizeTurnId(turnId);
+  if (!id) return false;
+  const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/turns/${encodeURIComponent(
+    id
+  )}/cancel`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return isRecord(raw) && raw.cancelled === true;
+}
+
+/** Reads the active/queued turns for one scope's main conversation. */
+export async function fetchAssistantTurnStatus(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<AssistantTurnStatusResponse> {
+  if (scope.compatibility) return { queued: [] };
+  const raw = await requestJsonDetailed(`${assistantUrl(scope)}/status`, { signal });
+  return normalizeTurnStatus(raw);
 }
 
 /**

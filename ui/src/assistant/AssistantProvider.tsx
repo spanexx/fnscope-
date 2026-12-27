@@ -14,6 +14,7 @@ import {
   askAssistant,
   assistantScopeStreamUrl,
   cancelAssistantTurn,
+  cancelAssistantTurnById,
   cancelAssistantTurnOnUnload,
   createBlueprintInspectAnnotations,
   fetchAiSettings,
@@ -43,6 +44,7 @@ import {
   type ActionChip,
 } from './actions';
 import { hydrateConversation, mergeArchivedTurns, stripActiveContext } from './session';
+import { responseTurnId, streamTurnId } from './turns';
 import { getUiState } from '../state/uiState';
 import { createVoicePlugin, probeVoiceStatus, type VoicePlugin } from '../voice';
 import {
@@ -453,6 +455,8 @@ export function AssistantProvider({
   const requestRef = useRef<AbortController | null>(null);
   /** Scope whose ask is currently in flight, so a stop can cancel it server-side. */
   const askScopeRef = useRef<ScopeDescriptor | null>(null);
+  /** Durable turn id from the ask response or first live SSE frame, for targeted Stop. */
+  const activeTurnId = useRef<string | null>(null);
   const checkRef = useRef<AbortController | null>(null);
   const turnSeq = useRef(0);
   /** Bumped on every ask/reset so a slow hydration cannot overwrite newer turns. */
@@ -633,13 +637,18 @@ export function AssistantProvider({
   const cancelActiveTurn = useCallback(() => {
     const controller = requestRef.current;
     const active = askScopeRef.current;
+    const turnId = activeTurnId.current;
     requestRef.current = null;
     askScopeRef.current = null;
+    activeTurnId.current = null;
     controller?.abort();
     askGeneration.current += 1;
     const generation = askGeneration.current;
     if (active) {
-      void cancelAssistantTurn(active)
+      const cancel = turnId
+        ? cancelAssistantTurnById(active, turnId)
+        : cancelAssistantTurn(active);
+      void cancel
         .catch(() => {
           // A failed cancel leaves the turn running; the next stop or delete retries.
         })
@@ -723,7 +732,10 @@ export function AssistantProvider({
     }
     const onEvent = (message: MessageEvent<string>) => {
       try {
-        const frame = JSON.parse(message.data) as AgentEventView & { scopeId?: string };
+        const frame = JSON.parse(message.data) as AgentEventView & {
+          scopeId?: string;
+          turnId?: string;
+        };
         const scopeId = typeof frame.scopeId === 'string' ? frame.scopeId : '';
         if (!scopeId) return;
         const event: AgentEventView = {
@@ -736,6 +748,10 @@ export function AssistantProvider({
               : {},
           createdAt: String(frame.createdAt ?? ''),
         };
+        const frameTurnId = streamTurnId(frame);
+        if (frameTurnId && (event.kind === 'ScopeOpened' || !activeTurnId.current)) {
+          activeTurnId.current = frameTurnId;
+        }
         const list = liveEvents.current.get(scopeId) ?? [];
         list.push(event);
         liveEvents.current.set(scopeId, list);
@@ -1494,6 +1510,7 @@ export function AssistantProvider({
       const controller = new AbortController();
       requestRef.current = controller;
       askScopeRef.current = scope;
+      activeTurnId.current = null;
       askGeneration.current += 1;
       const generation = askGeneration.current;
 
@@ -1577,6 +1594,8 @@ export function AssistantProvider({
           controller.signal
         );
         if (controller.signal.aborted) return;
+        const responseTurn = responseTurnId(response);
+        if (responseTurn) activeTurnId.current = responseTurn;
         if (response.sessionId) setSessionId(response.sessionId);
         const userSeq = typeof response.userSeq === 'number' ? response.userSeq : undefined;
         assistantSeq =
@@ -1673,7 +1692,10 @@ export function AssistantProvider({
           }
         }
         if (!controller.signal.aborted) {
-          if (requestRef.current === controller) requestRef.current = null;
+          if (requestRef.current === controller) {
+            requestRef.current = null;
+            activeTurnId.current = null;
+          }
           if (askScopeRef.current === scope) askScopeRef.current = null;
           setBusy(false);
         }

@@ -5,7 +5,7 @@ branch `feature/assistant-ui-upgrade`, base `main` `566f4b7`.
 
 ## Phase 0 — docs and pure helpers
 
-- Feature pack (this directory), ADR `docs/decisions/0010-assistant-ui-upgrade.md`, contract §58,
+- Feature pack (this directory), ADR `docs/decisions/0010-assistant-ui-upgrade.md`, contract §59,
   drift entry for any doc-vs-code gap found while implementing.
 - Add pure helpers first with tests in `ui/scripts/test-lib.mjs`:
   `ui/src/assistant/streamFormat.ts`, `ui/src/assistant/header.ts`,
@@ -67,7 +67,7 @@ branch `feature/assistant-ui-upgrade`, base `main` `566f4b7`.
 
 ## Phase 4 — docs, gates, surfaces
 
-- Update contract §58, drift log, `docs/features/assistant-ui-upgrade/VERIFY-assistant-ui-upgrade.md`
+- Update contract §59, drift log, `docs/features/assistant-ui-upgrade/VERIFY-assistant-ui-upgrade.md`
   with real gate output.
 - Gates: `npm --prefix ui test`, `npm --prefix ui run check`, `bash ui/build.sh`,
   `bash scripts/check-culture.sh`, `cargo fmt --all -- --check`, targeted cargo tests then

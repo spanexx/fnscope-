@@ -82,7 +82,7 @@ deleted peer draft (real dangling draft edge).
 ## Decisions recorded under delegated authority
 
 - GRILL `docs/features/assistant-ui-upgrade/GRILL-assistant-ui-upgrade.txt` (locked, no open
-  questions); ADR `docs/decisions/0010-assistant-ui-upgrade.md`; contract §58.
+  questions); ADR `docs/decisions/0010-assistant-ui-upgrade.md`; contract §59.
 - Auto-fix scope is limited to pruning dangling edges/relations; no invented inverse-relation
   bucket. Dismiss is session-local. Annotation target kind `project` added additively.
 

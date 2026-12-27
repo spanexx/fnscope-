@@ -1647,13 +1647,17 @@ pub fn delete_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str
 the same shape. Invalid ceiling/mode → 400.
 
 `POST /api/assistant` / `/api/scopes/{id}/assistant` responses add:
-`"sessionId": String`, `"userSeq": i64`, `"assistantSeq": i64`, `"assistantStatus": String`.
-Existing `ok`, `answer`, `error`, `context` and status codes are unchanged. Wave 4 (§42) removed
-the active `actions` response field; historical archives still expose `actions` on message rows.
+`"sessionId": String`, `"userSeq": i64`, `"assistantSeq": i64`, `"assistantStatus": String`,
+`"turnId": String` (§58). Existing `ok`, `answer`, `error`, `context` and status codes are
+unchanged. Wave 4 (§42) removed the active `actions` response field; historical archives still
+expose `actions` on message rows.
 
-`POST /api/scopes/{id}/assistant` returns `409 Conflict` (JSON `AssistantResponse` with `ok:false`)
-when another assistant turn is already in flight for that project's `main` session, before
-persisting or calling the model. A late `session.idle` from a prior aborted turn is ignored until
+`POST /api/scopes/{id}/assistant` runs through the server TurnController (§58). A human request
+on the main conversation gets `409 Conflict` (JSON `AssistantResponse` with `ok:false`) only when
+another human turn is already active on that conversation; rejection happens before persisting
+or calling the model. If a watcher auto-continue is active, the human request cancels it, drops
+queued watcher auto-continues with `human` stop notices, waits for the active lease to release,
+and then runs the human turn. A late `session.idle` from a prior aborted turn is ignored until
 the current turn reports busy, creates an assistant message or finishes.
 
 `POST /api/scopes/{id}/assistant/cancel` — cancels every live agent turn whose project root
@@ -1662,6 +1666,8 @@ unknown or invalid scope is a 404 with the usual error body. The controller chec
 `CancelToken` at every step boundary and before every tool call, so the turn seals as
 `interrupted` at the next boundary; a model or tool call already executing finishes. The
 browser must call this route because aborting the ask fetch does not stop the blocking loop.
+§58 adds the turn-targeted cancel route (`POST /api/scopes/{id}/turns/{turn_id}/cancel`) and
+the `GET /api/scopes/{id}/assistant/status` snapshot.
 
 `DELETE /api/scopes/{id}` cancels every live turn for the project, waits up to five seconds for
 the loop to retire its registry entry, then calls `Store::forget`. A turn cancelled this way
@@ -3251,7 +3257,10 @@ pub struct StopView { reason, message, at }
   resets the streak. Built-in, OpenCode and compliant external adapters run in order.
   Multi-watcher cycles are sequential and
   deterministic (`watcher_profiles` ordered by `created_at ASC, id ASC`), and every verdict
-  for one seal is collected before any countdown or veto decision.
+  for one seal is collected before any countdown or veto decision. Watcher wake cycles run
+  detached from the completed main turn and are serialized per project: the main turn finishes
+  and releases its conversation lease before watcher wakes complete, so a slow or retrying
+  watcher cannot delay the assistant response or block the next human ask.
 - Auto-continuation: after a clean final seal all eligible watcher verdicts are collected
   first. Any watcher `halt` is a project-wide veto: it drains every pending countdown in
   the project (including countdowns scheduled by an earlier seal), never starts new
@@ -3259,13 +3268,21 @@ pub struct StopView { reason, message, at }
   affected watcher. Otherwise a watcher with `mode == "auto_continue"`, a
   non-empty `nextPrompt`, and a still-allowed streak schedules an in-memory countdown
   (`countdown_seconds` clamped to 3600) keyed by `(scope, watcher)`. The countdown task
-  polls presence every 250 ms; when it reaches zero it dispatches the prompt through the
-  normal assistant route with `origin: "watcher:<id>"`, so both archived rows carry that
-  origin. Watcher-origin turns do not reset the streak or preempt other countdowns, so
-  the cap applies; human turns reset the streak and cancel pending countdowns (`human`).
-  `presenceAware` countdowns pause on `/assistant/activity`. Every stop (halt, activity,
-  paused, cancelled, take_over, human, turn_limit, dispatch_failed, disabled) records a
-  `stop` notice that wakes the human; resume, a successful manual run and reset clear it.
+  polls presence every 250 ms; when it reaches zero it queues the prompt through the
+  TurnController (§58) with `origin: "watcher:<id>"` for the main conversation, so both
+  archived rows carry that origin. A busy main conversation queues the watcher instead
+  of failing it; on dequeue the watcher is revalidated (profile exists, profile+scope
+  enabled, mode `auto_continue`, turn cap allows another turn, non-empty prompt) before
+  archiving or calling the model. Only real route/model failures record
+  `dispatch_failed`; a human turn preempts active and queued watcher auto-continues with
+  `human` stop notices. Watcher-origin turns do not reset the streak or preempt other
+  countdowns, so the cap applies; human turns reset the streak and cancel pending
+  countdowns (`human`). `presenceAware` countdowns pause on `/assistant/activity`. Every
+  stop (halt, activity, paused, cancelled, take_over, human, turn_limit, dispatch_failed,
+  disabled) records a `stop` notice that wakes the human; resume, a successful manual run
+  and reset clear it. Watcher verdict wakes, manual runs and direct chat acquire the
+  watcher's own conversation lease and serialize only within that watcher; different
+  watchers keep independent conversations, sidecar keys and engine bindings.
   Countdowns are ephemeral: a server restart leaves no automatic turn behind. An automatic
   `auto_continue` wake whose parsed `nextPrompt` equals the previous automatic watcher verdict's
   prompt halts with a `watcher-repeated-prompt` error finding instead of scheduling another turn.
@@ -3682,7 +3699,91 @@ pub struct AiSettingsView {
 active; it is omitted otherwise so older clients and saved files are unaffected. The composer
 trigger tooltip and picker footer surface the override to the user.
 
-## 58. Blueprint inspection, anchored agent annotations and structured OpenCode observations (2026-12-27, additive)
+## 58. Server-owned assistant turns and watcher queueing (schema 30, additive)
+
+Store schema 30 adds a `turns` table; existing conversations, messages, scopes and findings
+are unchanged. A Turn is one durable server-owned request/response job:
+
+```sql
+turns(
+  id TEXT PRIMARY KEY,                 -- trn_<hex>
+  project_scope_id TEXT NOT NULL,      -- canonical project root
+  owner_key TEXT NOT NULL,             -- main | watcher:<id> | ...
+  origin TEXT,                         -- NULL for human, watcher:<id> for watcher
+  owner_kind TEXT NOT NULL,            -- human | watcher | system
+  status TEXT NOT NULL,                -- queued | running | completed |
+                                       -- interrupted | failed | cancelled
+  queued_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  assistant_session_id TEXT,
+  user_seq INTEGER,
+  assistant_seq INTEGER,
+  scope_id TEXT,
+  error TEXT,
+  updated_at TEXT NOT NULL
+)
+```
+
+`crates/fnscope-store` adds `TurnRecord` plus `create_turn`, `get_turn`,
+`update_turn_status`, `bind_turn`, `list_turns`, `turn_for_scope` (child scopes inherit the
+parent scope's turn) and `interrupt_dangling_turns`; schema 30 is written on open and
+`forget` deletes project turns.
+
+`crates/fnscope-server/src/agent/turns.rs` owns a `TurnController` keyed by conversation
+`(canonical project root, owner_key)` with one active turn and a FIFO queue per conversation.
+Conversation keys used by the product are `main` (the human orchestrator conversation,
+shared by human turns and watcher auto-continue injection) and `watcher:<id>` (each
+watcher's private transcript). `TurnController` creates a durable turn row, stores a
+per-turn `CancelToken` registered in `AgentRuns` via `AgentRuns::register`, and releases the
+conversation slot on every return path via a `TurnLease` guard; release wakes the next
+queued turn and updates its status to `running`. Active/queued state is process-local while
+the turn rows/status are durable; startup marks dangling queued/running turns `interrupted`.
+The conversation lease is also the OpenCode/engine exclusivity lease: only the active turn
+in a conversation may call `ensure_session` and submit a prompt to that conversation's
+external engine binding.
+
+Request policies:
+
+- A human turn on `main` preempts watcher turns. `preempt_watchers` cancels the active
+  watcher token and drains queued watcher auto-continues with `human` stop notices; the
+  human waits for that active watcher lease to release and then runs. If another **human**
+  turn is active, the new human request returns `409 Conflict` before archiving or calling
+  a model.
+- A watcher auto-continue into `main` acquires the queued path instead of failing on a
+  busy conversation. After waking it revalidates profile existence, profile+scope
+  enabled, mode `auto_continue`, turn cap and non-empty prompt before archiving or calling
+  the model; a stale queued turn finishes `cancelled` and records the appropriate
+  `disabled`/`turn_limit` stop without a model call. Only actual dispatch/model failures
+  record `dispatch_failed` and `watcher-auto-continue-failed`.
+- Watcher verdict wakes, manual runs and direct watcher chat acquire the watcher's own
+  `watcher:<id>` conversation lease; different watchers run independently. Subagent child
+  scopes belong to their parent turn and do not acquire another top-level turn.
+
+HTTP/wire additions:
+
+- `AssistantResponse` gains optional `turnId` (`trn_<hex>`).
+- Live SSE frames (`StreamEvent`) gain optional `turnId`; the server binds each live
+  conversation scope (`s<assistantSeq>`, child scopes inherit) to its turn while running.
+- `GET .../assistant/scopes/{scope_id}/events` and
+  `GET .../sessions/{session_id}/events` include optional `turnId` on the response when
+  the scope belongs to a known turn.
+- `POST /api/scopes/{id}/turns/{turn_id}/cancel` -> `{"ok":true,"cancelled":bool}` (404 for
+  an unknown scope or a turn id outside that project). Active turns have their turn token
+  cancelled; queued turns are removed and wake their waiter with a cancelled reason. The
+  legacy `POST /api/scopes/{id}/assistant/cancel` still cancels all project turns/runs and
+  reports the live cancelled count.
+- `GET /api/scopes/{id}/assistant/status` -> `{"activeTurn"?: TurnInfo, "queued":
+  [TurnInfo]}` for the main conversation, where `TurnInfo` is
+  `{id, projectScopeId, ownerKey, origin?, ownerKind, status, queuedAt, startedAt?}`
+  serialized in camelCase.
+- UI: `AssistantProvider` captures `turnId` from the ask response or the first live SSE
+  frame for the active scope and Stop calls `cancelAssistantTurnById` when known, falling
+  back to legacy `cancelAssistantTurn` for older servers. `ui/src/assistant/turns.ts`
+  normalizes `trn_…` ids and status rows; `fetchAssistantTurnStatus` reads the status
+  route.
+
+## 59. Blueprint inspection, anchored agent annotations and structured OpenCode observations (2026-12-27, additive)
 
 ### Internal Blueprint inspection model
 
