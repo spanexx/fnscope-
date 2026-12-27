@@ -479,6 +479,22 @@ pub struct AssistantMessageView {
     pub created_at: String,
 }
 
+/// One pending human input in a session's queue/steer inbox.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPendingView {
+    /// Durable inbox id (`inb_<hex>`).
+    pub id: String,
+    /// Monotonic session inbox order.
+    pub seq: i64,
+    /// `queue` (wait for idle) or `steer` (next safe boundary).
+    pub delivery: String,
+    /// Visible user prompt text.
+    pub text: String,
+    /// Admission instant.
+    pub created_at: String,
+}
+
 /// Body of the session GET/reset routes.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -487,6 +503,9 @@ pub struct AssistantSessionResponse {
     pub session: AssistantSessionView,
     /// Every archived turn, oldest first.
     pub messages: Vec<AssistantMessageView>,
+    /// Durable human inputs waiting to become turns, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<SessionPendingView>,
 }
 
 impl From<&fnscope_store::AssistantSession> for AssistantSessionView {
@@ -1192,6 +1211,8 @@ pub enum BackendReply {
 /// without hiding a real provider error.
 pub(crate) const NATIVE_MESSAGES_UNSUPPORTED: &str =
     "native messages are unsupported by this backend";
+/// Stream stop error used when a turn's cooperative cancel token fires mid-read.
+pub(crate) const STREAM_CANCELLED_ERROR: &str = "assistant turn cancelled";
 
 /// One model backend; tests inject a fake.
 pub trait AssistantBackend: Send + Sync {
@@ -1305,6 +1326,37 @@ pub trait AssistantBackend: Send + Sync {
     ) -> Result<BackendReply, String> {
         let fallback = images.last().map(String::as_str).or(image);
         self.answer_with_tools_streaming(system, history, prompt, fallback, tools, on_delta)
+    }
+
+    /// Cooperative-cancel streaming variant for the legacy prompt path.
+    ///
+    /// The default keeps fakes and older backends unchanged; a backend that
+    /// blocks before producing output only stops after its call returns.
+    fn answer_with_tools_streaming_with_images_cancellable(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        images: &[String],
+        on_delta: &mut dyn FnMut(&str),
+        _cancel: &fnscope_agent::CancelToken,
+    ) -> Result<BackendReply, String> {
+        self.answer_with_tools_streaming_with_images(
+            system, history, prompt, image, tools, images, on_delta,
+        )
+    }
+
+    /// Cooperative-cancel streaming variant for the native message path.
+    fn answer_with_messages_streaming_cancellable(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+        _cancel: &fnscope_agent::CancelToken,
+    ) -> Result<BackendReply, String> {
+        self.answer_with_messages_streaming(messages, tools, on_delta)
     }
 }
 
@@ -1767,6 +1819,23 @@ impl AssistantBackend for OpenAiAssistant {
         images: &[String],
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<BackendReply, String> {
+        let cancel = fnscope_agent::CancelToken::new();
+        self.answer_with_tools_streaming_with_images_cancellable(
+            system, history, prompt, image, tools, images, on_delta, &cancel,
+        )
+    }
+
+    fn answer_with_tools_streaming_with_images_cancellable(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        images: &[String],
+        on_delta: &mut dyn FnMut(&str),
+        cancel: &fnscope_agent::CancelToken,
+    ) -> Result<BackendReply, String> {
         // Count streamed fragments: an empty stream must be retried, not re-sent.
         // Falling back to a second full request after a completed stream doubles
         // cost and latency without visibility.
@@ -1779,12 +1848,25 @@ impl AssistantBackend for OpenAiAssistant {
             }
             on_delta(text);
         };
-        match self.stream_with_tools(system, history, prompt, image, tools, images, &mut counted) {
+        match self.stream_with_tools(
+            system,
+            history,
+            prompt,
+            image,
+            tools,
+            images,
+            &mut counted,
+            cancel,
+        ) {
             Ok(reply) => Ok(reply),
             // A gateway that rejects `stream` still answers normally; the
             // fallback forwards its whole reasoning as one delta. Only when the
-            // stream produced nothing at all.
-            Err(error) if deltas.get() == 0 && !error.contains("empty answer") => {
+            // stream produced nothing at all, and the turn was not cancelled.
+            Err(error)
+                if !cancel.is_cancelled()
+                    && deltas.get() == 0
+                    && !error.contains("empty answer") =>
+            {
                 eprintln!(
                     "assistant stream failed before any output ({error}); retrying without streaming"
                 );
@@ -1813,6 +1895,17 @@ impl AssistantBackend for OpenAiAssistant {
         tools: &[serde_json::Value],
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<BackendReply, String> {
+        let cancel = fnscope_agent::CancelToken::new();
+        self.answer_with_messages_streaming_cancellable(messages, tools, on_delta, &cancel)
+    }
+
+    fn answer_with_messages_streaming_cancellable(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+        cancel: &fnscope_agent::CancelToken,
+    ) -> Result<BackendReply, String> {
         // Same guard as the legacy wrapper: only retry a stream that produced
         // no output at all, so a rejected `stream` flag still answers once.
         let deltas = std::cell::Cell::new(0usize);
@@ -1822,9 +1915,13 @@ impl AssistantBackend for OpenAiAssistant {
             }
             on_delta(text);
         };
-        match self.stream_with_messages(messages.clone(), tools, &mut counted) {
+        match self.stream_with_messages(messages.clone(), tools, &mut counted, cancel) {
             Ok(reply) => Ok(reply),
-            Err(error) if deltas.get() == 0 && !error.contains("empty answer") => {
+            Err(error)
+                if !cancel.is_cancelled()
+                    && deltas.get() == 0
+                    && !error.contains("empty answer") =>
+            {
                 eprintln!(
                     "assistant stream failed before any output ({error}); retrying without streaming"
                 );
@@ -1983,11 +2080,12 @@ impl OpenAiAssistant {
         tools: &[serde_json::Value],
         images: &[String],
         on_delta: &mut dyn FnMut(&str),
+        cancel: &fnscope_agent::CancelToken,
     ) -> Result<BackendReply, String> {
         let mut all_images: Vec<&str> = image.into_iter().collect();
         all_images.extend(images.iter().map(String::as_str));
         let messages = build_messages_with_images(system, history, prompt, &all_images);
-        self.stream_with_messages(messages, tools, on_delta)
+        self.stream_with_messages(messages, tools, on_delta, cancel)
     }
 
     /// Streams one prepared message list through the SSE chat path.
@@ -1999,6 +2097,7 @@ impl OpenAiAssistant {
         messages: Vec<serde_json::Value>,
         tools: &[serde_json::Value],
         on_delta: &mut dyn FnMut(&str),
+        cancel: &fnscope_agent::CancelToken,
     ) -> Result<BackendReply, String> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut body = chat_stream_body(&self.model, messages, tools);
@@ -2007,8 +2106,12 @@ impl OpenAiAssistant {
         let response = self.post_chat(&url, &body, Some("text/event-stream"))?;
         let reader = std::io::BufReader::new(response.into_body().into_reader());
         let mut usage = None;
-        let reply = read_chat_stream(reader, on_delta, &mut usage)?;
-        self.record_stream_usage(usage);
+        let reply = read_chat_stream_with_cancel(reader, on_delta, &mut usage, Some(cancel))?;
+        // A cancelled stream must not leak its partial usage into the next turn's
+        // accounting, because the stop happens before this call can finish.
+        if !cancel.is_cancelled() {
+            self.record_stream_usage(usage);
+        }
         Ok(reply)
     }
 }
@@ -2251,10 +2354,21 @@ fn merge_frame_usage(accumulated: &mut Option<BackendUsage>, observed: BackendUs
 }
 
 /// Reads OpenAI-style SSE frames, forwarding reasoning and pre-tool prose.
+#[cfg(test)]
 fn read_chat_stream<R: std::io::BufRead>(
     reader: R,
     on_delta: &mut dyn FnMut(&str),
     usage: &mut Option<BackendUsage>,
+) -> Result<BackendReply, String> {
+    read_chat_stream_with_cancel(reader, on_delta, usage, None)
+}
+
+/// Reads SSE frames and stops before parsing the next frame after a cancel.
+fn read_chat_stream_with_cancel<R: std::io::BufRead>(
+    reader: R,
+    on_delta: &mut dyn FnMut(&str),
+    usage: &mut Option<BackendUsage>,
+    cancel: Option<&fnscope_agent::CancelToken>,
 ) -> Result<BackendReply, String> {
     let mut prose = String::new();
     let mut reasoning = String::new();
@@ -2264,6 +2378,10 @@ fn read_chat_stream<R: std::io::BufRead>(
     let mut finish_reason = String::new();
     let mut raw = String::new();
     for line in reader.lines() {
+        if cancel.is_some_and(|token| token.is_cancelled()) {
+            log_stream_line(&finish_reason, usage.as_ref(), "cancelled");
+            return Err(STREAM_CANCELLED_ERROR.to_owned());
+        }
         let line = match line {
             Ok(line) => line,
             Err(error) => {

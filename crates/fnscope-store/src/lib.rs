@@ -30,7 +30,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 30;
+pub const STORE_SCHEMA_VERSION: i64 = 31;
 
 /// Owner key of the human's primary assistant session in a project.
 pub const MAIN_SESSION_OWNER: &str = "main";
@@ -290,6 +290,31 @@ pub struct TurnRecord {
     pub scope_id: Option<String>,
     /// Failure or cancellation explanation, when any.
     pub error: Option<String>,
+    /// Last write instant.
+    pub updated_at: String,
+}
+
+/// One durable pending human input waiting to become a session turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInboxItem {
+    /// Stable `inb_<hex>` identity.
+    pub id: String,
+    /// Owning assistant session.
+    pub assistant_session_id: String,
+    /// Canonical project root for human-priority checks.
+    pub project_scope_id: String,
+    /// Conversation owner key (`main`).
+    pub owner_key: String,
+    /// Monotonic per session enqueue order.
+    pub seq: i64,
+    /// `queue` (wait for idle) or `steer` (next safe boundary).
+    pub delivery: String,
+    /// User-visible pending prompt text.
+    pub text: String,
+    /// Full serialized `AssistantRequest` payload for delivery.
+    pub request_json: String,
+    /// Creation instant.
+    pub created_at: String,
     /// Last write instant.
     pub updated_at: String,
 }
@@ -1196,6 +1221,22 @@ impl Store {
                 ON turns(project_scope_id, owner_key, queued_at, id);
             CREATE INDEX IF NOT EXISTS turns_scope
                 ON turns(assistant_session_id, scope_id);
+            CREATE TABLE IF NOT EXISTS session_inbox (
+                id TEXT PRIMARY KEY,
+                assistant_session_id TEXT NOT NULL
+                    REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                project_scope_id TEXT NOT NULL,
+                owner_key TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                delivery TEXT NOT NULL,
+                text TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(assistant_session_id, seq)
+            );
+            CREATE INDEX IF NOT EXISTS session_inbox_session
+                ON session_inbox(assistant_session_id, seq);
             "#,
         )?;
         // Schema 20: concepts became project-local skills. Move old rows and columns in place
@@ -4611,6 +4652,209 @@ impl Store {
         Ok(changed)
     }
 
+    /// Admits one durable pending human input into one session's inbox.
+    pub fn admit_session_inbox(
+        &self,
+        assistant_session_id: &str,
+        project_scope_id: &str,
+        owner_key: &str,
+        delivery: &str,
+        text: &str,
+        request_json: &str,
+    ) -> Result<SessionInboxItem> {
+        if !matches!(delivery, "queue" | "steer") {
+            bail!("unknown session inbox delivery: {delivery}");
+        }
+        let owner_key = owner_key.trim();
+        if owner_key.is_empty() {
+            bail!("session inbox owner_key must not be empty");
+        }
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let seq: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM session_inbox
+             WHERE assistant_session_id = ?1",
+            [assistant_session_id],
+            |row| row.get(0),
+        )?;
+        let id = new_assistant_id("inb");
+        let now = Utc::now().to_rfc3339();
+        transaction.execute(
+            "INSERT INTO session_inbox
+                 (id, assistant_session_id, project_scope_id, owner_key, seq,
+                  delivery, text, request_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![
+                &id,
+                assistant_session_id,
+                project_scope_id,
+                owner_key,
+                seq,
+                delivery,
+                text,
+                request_json,
+                &now
+            ],
+        )?;
+        transaction.execute(
+            "UPDATE assistant_sessions SET updated_at = ?2 WHERE id = ?1",
+            params![assistant_session_id, &now],
+        )?;
+        transaction.commit()?;
+        Ok(SessionInboxItem {
+            id,
+            assistant_session_id: assistant_session_id.to_owned(),
+            project_scope_id: project_scope_id.to_owned(),
+            owner_key: owner_key.to_owned(),
+            seq,
+            delivery: delivery.to_owned(),
+            text: text.to_owned(),
+            request_json: request_json.to_owned(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// Lists one session's pending inputs oldest-first.
+    pub fn list_session_inbox(&self, assistant_session_id: &str) -> Result<Vec<SessionInboxItem>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, assistant_session_id, project_scope_id, owner_key, seq,
+                    delivery, text, request_json, created_at, updated_at
+             FROM session_inbox WHERE assistant_session_id = ?1
+             ORDER BY seq ASC",
+        )?;
+        let rows = statement.query_map([assistant_session_id], map_session_inbox_item)?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        Ok(items)
+    }
+
+    /// Reads one pending input by id.
+    pub fn get_session_inbox(&self, id: &str) -> Result<Option<SessionInboxItem>> {
+        let connection = self.lock();
+        Ok(connection
+            .query_row(
+                "SELECT id, assistant_session_id, project_scope_id, owner_key, seq,
+                        delivery, text, request_json, created_at, updated_at
+                 FROM session_inbox WHERE id = ?1",
+                [id],
+                map_session_inbox_item,
+            )
+            .optional()?)
+    }
+
+    /// Changes one pending input's delivery mode.
+    pub fn update_session_inbox_delivery(
+        &self,
+        id: &str,
+        delivery: &str,
+    ) -> Result<Option<SessionInboxItem>> {
+        if !matches!(delivery, "queue" | "steer") {
+            bail!("unknown session inbox delivery: {delivery}");
+        }
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let existing = transaction
+            .query_row(
+                "SELECT id, assistant_session_id, project_scope_id, owner_key, seq,
+                        delivery, text, request_json, created_at, updated_at
+                 FROM session_inbox WHERE id = ?1",
+                [id],
+                map_session_inbox_item,
+            )
+            .optional()?;
+        let Some(mut item) = existing else {
+            return Ok(None);
+        };
+        let now = Utc::now().to_rfc3339();
+        transaction.execute(
+            "UPDATE session_inbox SET delivery = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, delivery, &now],
+        )?;
+        transaction.commit()?;
+        item.delivery = delivery.to_owned();
+        item.updated_at = now;
+        Ok(Some(item))
+    }
+
+    /// Removes one pending input without delivering it.
+    pub fn cancel_session_inbox(&self, id: &str) -> Result<Option<SessionInboxItem>> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let existing = transaction
+            .query_row(
+                "SELECT id, assistant_session_id, project_scope_id, owner_key, seq,
+                        delivery, text, request_json, created_at, updated_at
+                 FROM session_inbox WHERE id = ?1",
+                [id],
+                map_session_inbox_item,
+            )
+            .optional()?;
+        if existing.is_some() {
+            transaction.execute("DELETE FROM session_inbox WHERE id = ?1", [id])?;
+        }
+        transaction.commit()?;
+        Ok(existing)
+    }
+
+    /// Consumes the next deliverable pending input for a session: steers first, then queue FIFO.
+    pub fn promote_session_inbox(
+        &self,
+        assistant_session_id: &str,
+    ) -> Result<Option<SessionInboxItem>> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let next = transaction
+            .query_row(
+                "SELECT id, assistant_session_id, project_scope_id, owner_key, seq,
+                        delivery, text, request_json, created_at, updated_at
+                 FROM session_inbox WHERE assistant_session_id = ?1
+                 ORDER BY CASE delivery WHEN 'steer' THEN 0 ELSE 1 END, seq ASC
+                 LIMIT 1",
+                [assistant_session_id],
+                map_session_inbox_item,
+            )
+            .optional()?;
+        if let Some(item) = next.as_ref() {
+            transaction.execute("DELETE FROM session_inbox WHERE id = ?1", [&item.id])?;
+        }
+        transaction.commit()?;
+        Ok(next)
+    }
+
+    /// Sessions that still have durable pending inbox rows, newest activity first.
+    pub fn pending_session_inbox_sessions(&self) -> Result<Vec<AssistantSession>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT s.id, s.scope_id, s.owner_key, s.culture_notes,
+                    s.compaction_mode, s.token_ceiling, s.focus_seq, s.created_at, s.updated_at
+             FROM assistant_sessions s
+             JOIN session_inbox i ON i.assistant_session_id = s.id
+             ORDER BY s.updated_at DESC, s.id ASC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(AssistantSession {
+                id: row.get(0)?,
+                scope_id: row.get(1)?,
+                owner_key: row.get(2)?,
+                culture_notes: row.get(3)?,
+                compaction_mode: row.get(4)?,
+                token_ceiling: row.get(5)?,
+                focus_seq: row.get(6)?,
+                created_at: row.get(7)?,
+                updated_at: row.get(8)?,
+            })
+        })?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row?);
+        }
+        Ok(sessions)
+    }
+
     /// Resets every watcher's consecutive-turn counter for one project.
     ///
     /// A human turn starts a fresh run streak, so `max_consecutive_turns` only
@@ -5162,6 +5406,11 @@ impl Store {
             [&key],
         )?;
         transaction.execute("DELETE FROM turns WHERE project_scope_id = ?1", [&key])?;
+        transaction.execute(
+            "DELETE FROM session_inbox
+             WHERE assistant_session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
+            [&key],
+        )?;
         transaction.execute(
             "DELETE FROM assistant_messages
              WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
@@ -8969,6 +9218,22 @@ fn map_turn_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRecord> {
         scope_id: row.get(12)?,
         error: row.get(13)?,
         updated_at: row.get(14)?,
+    })
+}
+
+/// Maps one `session_inbox` row in the shared column order.
+fn map_session_inbox_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionInboxItem> {
+    Ok(SessionInboxItem {
+        id: row.get(0)?,
+        assistant_session_id: row.get(1)?,
+        project_scope_id: row.get(2)?,
+        owner_key: row.get(3)?,
+        seq: row.get(4)?,
+        delivery: row.get(5)?,
+        text: row.get(6)?,
+        request_json: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
     })
 }
 
@@ -14498,6 +14763,92 @@ mod tests {
     }
 
     #[test]
+    fn schema_31_has_session_inbox_and_helpers_keep_fifo_steer_priority_and_forget_cleanup() {
+        let dir = TestDir::new("schema-31-session-inbox");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        store
+            .create_project(&target, &sample_blueprint())
+            .expect("create project");
+        let root = canonical_root(&target).expect("canonical root");
+        let session = store
+            .get_or_create_assistant_session(&root)
+            .expect("session");
+        let first = store
+            .admit_session_inbox(&session.id, &root, "main", "queue", "first", "{}")
+            .expect("admit first");
+        let second = store
+            .admit_session_inbox(&session.id, &root, "main", "queue", "second", "{}")
+            .expect("admit second");
+        let steer = store
+            .admit_session_inbox(&session.id, &root, "main", "steer", "guide", "{}")
+            .expect("admit steer");
+        assert_eq!((first.seq, second.seq, steer.seq), (1, 2, 3));
+        assert_eq!(
+            store
+                .list_session_inbox(&session.id)
+                .expect("list")
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "second", "guide"]
+        );
+
+        let promoted = store
+            .promote_session_inbox(&session.id)
+            .expect("promote")
+            .expect("steer wins");
+        assert_eq!(promoted.text, "guide");
+        let updated = store
+            .update_session_inbox_delivery(&second.id, "steer")
+            .expect("update")
+            .expect("row");
+        assert_eq!(updated.delivery, "steer");
+        let promoted = store
+            .promote_session_inbox(&session.id)
+            .expect("promote")
+            .expect("steer promoted");
+        assert_eq!(promoted.id, second.id);
+        assert_eq!(
+            store
+                .list_session_inbox(&session.id)
+                .expect("list remaining")
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .pending_session_inbox_sessions()
+                .expect("pending sessions")
+                .len(),
+            1
+        );
+        let cancelled = store
+            .cancel_session_inbox(&first.id)
+            .expect("cancel")
+            .expect("cancelled");
+        assert_eq!(cancelled.text, "first");
+        assert!(store
+            .cancel_session_inbox(&first.id)
+            .expect("recancel")
+            .is_none());
+        assert!(store
+            .list_session_inbox(&session.id)
+            .expect("empty inbox")
+            .is_empty());
+
+        let pending = store
+            .admit_session_inbox(&session.id, &root, "main", "queue", "forget me", "{}")
+            .expect("admit pending");
+        assert!(store.forget(&target).expect("forget"));
+        assert!(store
+            .get_session_inbox(&pending.id)
+            .expect("get after forget")
+            .is_none());
+    }
+
+    #[test]
     fn record_watcher_manual_run_preserves_enablement() {
         let dir = TestDir::new("watcher-manual-scope-record");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
@@ -15013,7 +15364,7 @@ mod tests {
         }
 
         let store = Store::open(&path).expect("migrate v27 store");
-        assert_eq!(STORE_SCHEMA_VERSION, 30);
+        assert_eq!(STORE_SCHEMA_VERSION, 31);
         let version: String = store
             .lock()
             .query_row(

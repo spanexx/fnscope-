@@ -34,6 +34,7 @@ import {
 } from './liveStatus';
 import { useAssistant } from './AssistantProvider';
 import AssistantComposer from './AssistantComposer';
+import PendingQueue from './PendingQueue';
 import OperatorMark from '../components/OperatorMark';
 
 export interface LiveOperatorHudProps {
@@ -316,7 +317,7 @@ export default function LiveOperatorHud({
 
   const send = () => {
     const text = assistant.question.trim();
-    if (!text || assistant.busy || assistant.configured === false || !assistant.scope) return;
+    if (!text || assistant.configured === false || !assistant.scope) return;
     dismissReply();
     void assistant.ask(text);
   };
@@ -480,6 +481,7 @@ export default function LiveOperatorHud({
           ) : null}
 
           <div className="shrink-0">
+            <PendingQueue compact />
             <AssistantComposer
               variant="floating"
               textareaRef={textareaRef}

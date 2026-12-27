@@ -1,0 +1,133 @@
+Status: Locked
+Date: 2026-12-27
+Decisions by: agent (delegated by user, 2026-12-27)
+Pack: session-runtime
+Scope: isolated server session module plus durable queued/steered human messages and queue UI
+
+This record uses [agent decision] entries because the user delegated implementation
+decisions in the goal prompt ("proceed with goal skill") instead of answering a
+live grill. OpenCode V2 (`anomalyco/opencode` dev branch: `specs/v2/session.md`,
+`packages/core/src/session/inbox.ts`, `session/session.ts`, `run-coordinator.ts`)
+is the design reference. No user question text is invented here.
+
+Q: What is the session module and where does the seam sit?
+A: [agent decision] Add `crates/fnscope-server/src/session/` as the single
+   session-owned module. It owns session keys, durable pending-input inbox
+   operations, pending-input pump/admission into turns, session snapshot
+   hydration (messages + pending + active/queued status), and inbox change
+   notifications. HTTP handlers, watcher routes, and the stream route call this
+   module; engine execution remains behind engine adapters (built-in, OpenCode
+   sidecar, external).
+WHY: Session identity, queueing, cancellation, archive hydration and stream
+notifications were spread across `lib.rs`, `agent/opencode.rs`, `agent/turns.rs`
+and `AssistantProvider.tsx`, allowing stale scopes and duplicate writers. A
+single module with a small interface makes admission, ordering and snapshot
+consistency testable in one place while keeping engines replaceable.
+SOURCE: `crates/fnscope-server/src/lib.rs` 14438-line handler file, `ui/src/assistant/AssistantProvider.tsx`; OpenCode `specs/v2/session.md` "Session Operations Own Admission Policy" and "Durable Events Are Session-Scoped".
+
+Q: How are pending human messages modeled durably?
+A: [agent decision] Add additive store schema 31 table `session_inbox`:
+   `id`, `assistant_session_id` (cascade FK), `project_scope_id`, `owner_key`,
+   `seq` (monotonic per session), `delivery` (`queue` | `steer`), `text`,
+   `request_json`, `created_at`, `updated_at`. Pending rows stay outside
+   `assistant_messages` until delivery. Delivery deletes the pending row and
+   archives the normal user/assistant pair through the existing turn path.
+WHY: OpenCode keeps pending input outside model-visible Session History and
+projects it into the transcript atomically on delivery. In fnscope this gives
+queue/steer durability across server restarts, FIFO ordering, reload hydration
+and a clean UI contract, without rewriting existing archived transcripts.
+SOURCE: OpenCode `session/inbox.ts` `admit` / `promote` / `projectDelivered`; OpenCode `specs/v2/session.md` "Prompt Admission Precedes Execution".
+
+Q: What delivery modes exist and what do they mean in fnscope?
+A: [agent decision] `queue` waits for the current turn to finish and then runs
+   FIFO as its own normal turn. `steer` is delivered ahead of queued items at the
+   next safe boundary: if a turn for the same session is active, the session
+   runtime cancels that active turn cooperatively (preserving its partial
+   output via the stop fix), waits for its lease to release, then starts the
+   steered prompt; if idle it starts immediately. Queue items remain pending
+   while active; steer items take priority over queue items.
+WHY: OpenCode uses steer-at-safe-step-boundary and queue-at-idle-boundary.
+fnscope's OpenCode sidecar adapter is opaque between steps, so the safe
+observable boundary available across every engine is the turn boundary. Using
+cooperative cancel keeps the existing cancel/partial-output contract and makes
+steer deterministic for built-in, OpenCode and external engines. Queued items
+still auto-run FIFO after idle.
+SOURCE: OpenCode `session/inbox.ts` `plan`/`Promotable`/`Reach`; OpenCode `runner/index.ts` `reach`; fnscope base branch `fix/stop-preserve-output-revert` partial-output preservation.
+
+Q: How do existing direct assistant requests behave?
+A: [agent decision] The legacy `POST /api/scopes/{id}/assistant` direct path
+   keeps its existing direct-turn semantics, including 409 when a human turn is
+   already active. Queue/steer clients use the new scoped inbox admission route
+   (`POST /api/scopes/{id}/assistant/inbox`). The UI uses the direct path when
+   idle and inbox admission when busy or when a pending item is being steered.
+WHY: Existing providers, tests and contract §28§53 behavior remain stable while
+new clients get admission-before-execution. It also lets the session module own
+pending admission without weakening the existing direct overlap guard.
+SOURCE: existing `overlapping_assistant_turns_return_conflict_before_archiving`; OpenCode prompt admission idempotency.
+
+Q: How can pending messages be changed or removed?
+A: [agent decision] Add session-module operations and routes:
+   `POST /api/scopes/{id}/assistant/inbox/{item_id}/steer` flips a pending
+   `queue` item to `steer` and wakes the pump; `.../queue` flips back;
+   `.../cancel` deletes a pending item without calling the model. Unknown or
+   already-delivered ids return 404. A pending `steer` cancellation only removes
+   the pending row; the active turn is only cancelled by the boundary pump when
+   a deliverable steer exists.
+WHY: Mirrors OpenCode's pending-input steer/queue/cancel commands and gives the
+UI the essential controls without drag reordering or editing in this pass.
+SOURCE: OpenCode `session/inbox.ts` `cancel`, `steer`, `queue`; OpenCode `session/session.ts` `cancelInbox`/`steerInbox`/`queueInbox`.
+
+Q: What does the session snapshot expose?
+A: [agent decision] `AssistantSessionResponse` gains `pending` rows (id,
+   delivery, text, createdAt, seq) alongside session metadata and archived
+   messages. `GET /api/scopes/{id}/assistant/session` (and the assistant alias)
+   returns this snapshot; `GET /api/scopes/{id}/assistant/status` continues to
+   expose active/queued turns. Pending changes publish a lightweight
+   `InboxChanged` frame on the existing per-session live stream so open tabs
+   refresh pending rows; pending rows are also restored on reload.
+WHY: The UI should not invent queue state locally or race direct polls. A single
+snapshot plus a lightweight refresh signal keeps queue state server-owned while
+reusing the existing SSE connection and archive hydration.
+SOURCE: OpenCode `specs/v2/session.md` "Durable Events Are Session-Scoped"; fnscope existing `GET .../assistant/session` and SSE stream.
+
+Q: What is the UI visual for queueing and steering?
+A: [agent decision] Keep the composer usable while a turn is active. When busy,
+   submit adds a queued pending message (clears the composer optimistically and
+   refreshes the server snapshot) instead of returning 409. Render a pending
+   queue strip directly above the composer in the assistant panel: each item
+   shows its text, `Queued` or `Steering` badge, a `Steer` action for queued
+   items and a `Remove` action; steering a pending item calls the steer route.
+   The Stop button remains separate. When a pending item is delivered it
+   disappears from the strip and appears as the normal archived user/assistant
+   turn via existing SSE/refresh.
+WHY: This is the essential OpenCode follow-up workflow (send while active,
+visible pending queue, steer/remove) without drag reorder or inline editing.
+SOURCE: OpenCode PR #44683 / #40922 summary: queue pullout above composer, steer/remove actions; user request "that requires ui visual too, the essentials of queueing and sending message to steer assistant".
+
+Q: How is the pump kept single-flight per session?
+A: [agent decision] The session module keeps an in-process set of active pump
+   keys; admission/wake starts a pump if absent. The pump loops, checks active
+   turn status through `TurnController`, preempts watcher turns for human
+   priority, cooperatively cancels active human work only for a pending steer,
+   waits for the main lease, promotes one pending item (steer priority, else
+   queue FIFO), starts a human `TurnLease`, and executes the existing turn
+   path with a preacquired lease. On startup/route build, pending rows wake the
+   corresponding pump (durable doorbell behavior).
+WHY: Mirrors OpenCode's per-session run coordinator/doorbell: one execution
+busy period per session, different sessions independent, pending input durable,
+and no duplicate drainers.
+SOURCE: OpenCode `run-coordinator.ts`, `doorbell.ts`; fnscope `TurnController`.
+
+FOLLOW-UPS (locked by these decisions):
+- Store schema 31 `session_inbox` + store helpers/tests.
+- Server session module, inbox routes, pump, snapshot pending, stream InboxChanged.
+- UI types/API queue strip/composer-busy queueing + tests + dist rebuild.
+- Docs contract/drift/PRD/IMPL and browser verification.
+
+ADDENDUM 2026-12-27 (implementation discovery, agent decision):
+Built-in SSE model reads are now cancellation-aware at the next streamed frame,
+with blocking provider reads isolated on a worker so steer/Stop can seal partial
+streamed prose without waiting for a stalled connection. Non-streaming backends
+and opaque engines keep the turn-boundary adaptation and finish their in-flight
+step. This extends the locked "next safe boundary" decision without changing
+the inbox schema, routes or UI contract.

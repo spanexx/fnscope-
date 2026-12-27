@@ -34,6 +34,7 @@ import Badge from '../components/Badge';
 import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
 import AssistantComposer from './AssistantComposer';
+import PendingQueue from './PendingQueue';
 import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
 import {
   fetchAgentSessionEvents,
@@ -2098,6 +2099,7 @@ export default function AssistantPanel({
         ) : null}
 
         <div className="shrink-0 border-t border-line bg-surface px-2.5 py-2">
+          <PendingQueue />
           {sessionIsReadOnly(viewingSession) ? (
             <div
               data-session-readonly

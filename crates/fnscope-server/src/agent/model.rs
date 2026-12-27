@@ -7,9 +7,11 @@ use crate::assistant::{
     AssistantBackend, AssistantMessage, BackendReply, TurnUsage, NATIVE_MESSAGES_UNSUPPORTED,
 };
 use fnscope_agent::tool_names::{resolve_tool_name, wire_tool_name};
-use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use fnscope_agent::{
+    AgentModel, CancelToken, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage,
+};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Longest rendered transcript kept in the model prompt; oldest text is trimmed first.
 const MAX_TRANSCRIPT_CHARS: usize = 240_000;
@@ -35,6 +37,14 @@ pub struct FenceModel {
     usage: Arc<Mutex<TurnUsage>>,
     /// Optional per-step trace sink; `None` keeps tracing off.
     tracer: Option<Arc<crate::agent::trace::Tracer>>,
+    /// Cooperative stop flag checked while a streamed model reply is pending.
+    cancel: CancelToken,
+}
+
+/// One event sent from the model-stream worker to the controller thread.
+enum ModelStreamEvent {
+    Delta(String),
+    Done(Result<BackendReply, String>),
 }
 
 impl FenceModel {
@@ -58,12 +68,19 @@ impl FenceModel {
             last_image_signature: None,
             usage,
             tracer: None,
+            cancel: CancelToken::new(),
         }
     }
 
     /// Attaches a tracer so every model step records its usage and outcome.
     pub fn with_tracer(mut self, tracer: Arc<crate::agent::trace::Tracer>) -> Self {
         self.tracer = Some(tracer);
+        self
+    }
+
+    /// Shares the turn's cancel token so an in-flight stream can stop promptly.
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = cancel;
         self
     }
 
@@ -195,38 +212,95 @@ impl AgentModel for FenceModel {
             .iter()
             .map(ToolSpec::to_openai)
             .collect::<Vec<_>>();
-        let native = if native_messages_enabled() {
+        let native_messages = if native_messages_enabled() {
             let mut native_images = images.clone();
             if let Some(image) = self.image.as_deref() {
                 native_images.insert(0, image.to_owned());
             }
-            let messages =
-                self.native_messages(transcript, capabilities, advertised, &native_images);
-            match self
-                .backend
-                .answer_with_messages_streaming(messages, &tools, &mut *on_delta)
-            {
-                Err(error) if error == NATIVE_MESSAGES_UNSUPPORTED => None,
-                result => Some(result),
-            }
+            Some(self.native_messages(transcript, capabilities, advertised, &native_images))
         } else {
             None
         };
-        let result = match native {
-            Some(result) => result,
-            None => {
-                let prompt = self.prompt(transcript, capabilities, advertised);
-                self.backend.answer_with_tools_streaming_with_images(
-                    &self.system,
-                    &self.history,
+        let prompt = self.prompt(transcript, capabilities, advertised);
+        let backend = Arc::clone(&self.backend);
+        let system = self.system.clone();
+        let history = self.history.clone();
+        let image = self.image.clone();
+        let cancel_for_worker = self.cancel.clone();
+        let (sender, receiver) = mpsc::channel::<ModelStreamEvent>();
+        // The blocking provider read lives on its own thread so the controller
+        // can stop at the next safe boundary while keeping streamed prose. A
+        // backend that never emits a delta is still awaited to completion.
+        std::thread::spawn(move || {
+            let sender_for_delta = sender.clone();
+            let mut forward = |text: &str| {
+                let _ = sender_for_delta.send(ModelStreamEvent::Delta(text.to_owned()));
+            };
+            let run_legacy = |backend: &Arc<dyn AssistantBackend>,
+                              forward: &mut dyn FnMut(&str)| {
+                backend.answer_with_tools_streaming_with_images_cancellable(
+                    &system,
+                    &history,
                     &prompt,
-                    self.image.as_deref(),
+                    image.as_deref(),
                     &tools,
                     &images,
-                    on_delta,
+                    forward,
+                    &cancel_for_worker,
                 )
+            };
+            let result = match native_messages {
+                Some(messages) => {
+                    match backend.answer_with_messages_streaming_cancellable(
+                        messages,
+                        &tools,
+                        &mut forward,
+                        &cancel_for_worker,
+                    ) {
+                        Err(error) if error == NATIVE_MESSAGES_UNSUPPORTED => {
+                            run_legacy(&backend, &mut forward)
+                        }
+                        result => result,
+                    }
+                }
+                None => run_legacy(&backend, &mut forward),
+            };
+            let _ = sender.send(ModelStreamEvent::Done(result));
+        });
+        let mut partial = String::new();
+        let mut completed: Option<Result<BackendReply, String>> = None;
+        loop {
+            match receiver.recv_timeout(Duration::from_millis(25)) {
+                Ok(ModelStreamEvent::Delta(text)) => {
+                    if !text.is_empty() {
+                        partial.push_str(&text);
+                        on_delta(&text);
+                    }
+                    if self.cancel.is_cancelled() && !partial.is_empty() {
+                        break;
+                    }
+                }
+                Ok(ModelStreamEvent::Done(result)) => {
+                    completed = Some(result);
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.cancel.is_cancelled() && !partial.is_empty() {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    completed = Some(Err("assistant stream task stopped unexpectedly".to_owned()));
+                    break;
+                }
             }
-        };
+        }
+        if self.cancel.is_cancelled() {
+            self.record_step(started, "cancelled", None);
+            return Ok(ModelReply::Final(partial));
+        }
+        let result = completed
+            .unwrap_or_else(|| Err("assistant stream task stopped unexpectedly".to_owned()));
         match &result {
             Ok(_) => self.record_step(started, "ok", None),
             Err(error) => self.record_step(started, "error", Some(error)),
@@ -712,6 +786,89 @@ mod tests {
         assert_eq!(total.usage.input_tokens, 20);
         assert_eq!(total.usage.output_tokens, 10);
         assert_eq!(total.usage.total_tokens, 30);
+    }
+
+    #[test]
+    fn fence_model_streaming_cancel_returns_partial_delta_without_waiting_for_provider() {
+        struct SlowStreamBackend {
+            release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        }
+        impl AssistantBackend for SlowStreamBackend {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Err("unused".to_owned())
+            }
+
+            fn answer_with_tools_streaming_with_images_cancellable(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+                _tools: &[serde_json::Value],
+                _images: &[String],
+                on_delta: &mut dyn FnMut(&str),
+                cancel: &CancelToken,
+            ) -> Result<BackendReply, String> {
+                on_delta("Partial stream. ");
+                let (flag, ready) = &*self.release;
+                let mut done = flag.lock().expect("release flag");
+                while !*done {
+                    done = ready.wait(done).expect("release wait");
+                }
+                if cancel.is_cancelled() {
+                    Err(crate::assistant::STREAM_CANCELLED_ERROR.to_owned())
+                } else {
+                    Ok(BackendReply::Text {
+                        text: "Partial stream. Late final.".to_owned(),
+                        reasoning: None,
+                    })
+                }
+            }
+        }
+
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let cancel = CancelToken::new();
+        let cancel_for_thread = cancel.clone();
+        let releaser = Arc::clone(&release);
+        let mut model = FenceModel::new(
+            Arc::new(SlowStreamBackend { release }),
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+            Arc::new(Mutex::new(TurnUsage::default())),
+        )
+        .with_cancel(cancel);
+        let started = Instant::now();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            cancel_for_thread.cancel();
+        });
+        let mut deltas = Vec::new();
+        let reply = model
+            .complete_streaming(&[TranscriptMessage::user("hi")], &[], &[], &mut |text| {
+                deltas.push(text.to_owned())
+            })
+            .expect("streaming result");
+        let elapsed = started.elapsed();
+        canceller.join().expect("canceller");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "cancel must not wait for a stalled provider, took {elapsed:?}"
+        );
+        assert_eq!(reply, ModelReply::Final("Partial stream. ".to_owned()));
+        assert_eq!(deltas, vec!["Partial stream. ".to_owned()]);
+        {
+            let (flag, ready) = &*releaser;
+            *flag.lock().expect("release flag") = true;
+            ready.notify_all();
+        }
     }
 
     #[test]

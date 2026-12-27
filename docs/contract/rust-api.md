@@ -1634,10 +1634,40 @@ pub fn delete_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str
 ```json
 {
   "session": {"id":"as_…","scopeId":"…","createdAt":"…","updatedAt":"…","compactionMode":"deterministic","tokenCeiling":200000,"focusSeq":0,"cultureNotes":""},
-  "messages": [{"id":"am_…","seq":1,"ref":"m1","role":"user","content":"…","status":"complete","createdAt":"…"}]
+  "messages": [{"id":"am_…","seq":1,"ref":"m1","role":"user","content":"…","status":"complete","createdAt":"…"}],
+  "pending": [{"id":"inb_…","seq":1,"delivery":"queue","text":"…","createdAt":"…"}]
 }
 ```
-404 unknown scope; 400 missing `scopeId`. `GET /api/scopes/{id}/assistant/session` is an alias.
+`pending` is omitted when empty. 404 unknown scope; 400 missing `scopeId`.
+`GET /api/scopes/{id}/assistant/session` is an alias.
+
+The server-owned session runtime lives in `crates/fnscope-server/src/session/`
+and owns session keys, durable pending-input inbox admission/list/steer/queue/
+cancel, pending pump delivery, cancellation/status routes and snapshot hydration.
+Schema 31 adds `session_inbox` (`id`, `assistant_session_id` cascade FK,
+`project_scope_id`, `owner_key`, monotonic `seq`, `delivery` = `queue`|`steer`,
+`text`, `request_json`, timestamps). Pending rows stay outside
+`assistant_messages` until delivery.
+
+Session inbox routes:
+
+- `POST /api/scopes/{id}/assistant/inbox` — `AssistantRequest` fields plus
+  `delivery: "queue" | "steer"` (default `queue`). Returns 200
+  `{"ok":true,"sessionId":"as_…","pending":{…}}`; validates question/mode/access
+  before admission. `queue` waits for the active main turn then runs FIFO;
+  `steer` takes priority at the next safe boundary (cooperatively cancels an
+  active human turn while preserving partial output, then runs the steered
+  prompt). Human admission cancels watcher countdowns and queued watcher
+  auto-continues with `human` stop notices.
+- `GET /api/scopes/{id}/assistant/inbox` — `{"pending":[...]}` oldest-first.
+- `POST /api/scopes/{id}/assistant/inbox/{item_id}/steer` and `.../queue` —
+  change one pending row's delivery; unknown/delivered ids are 404.
+- `POST /api/scopes/{id}/assistant/inbox/{item_id}/cancel` —
+  `{"ok":true,"cancelled":true,"id":"inb_…"}` without calling the model.
+
+Pending changes publish a session-level `StreamEvent` with `kind:"InboxChanged"`,
+empty `scopeId`, and `payload:{"pending":N}` on the existing assistant stream.
+Pending rows survive restart and wake their session pump on router start.
 
 `POST /api/assistant/session/reset?scopeId=…` — advances `focus_seq` to the newest message, clears
 `culture_notes`, returns the same shape.
@@ -1664,15 +1694,17 @@ the current turn reports busy, creates an assistant message or finishes.
 matches that scope and returns `{"ok":true,"cancelled":N}` with the number of live turns; an
 unknown or invalid scope is a 404 with the usual error body. The controller checks its
 `CancelToken` at every step boundary and before every tool call, so the turn seals as
-`interrupted` at the next boundary; a model or tool call already executing finishes. Any
-assistant prose already produced (late reply text, streamed text or accumulated OpenCode text
-parts) stays on the interrupted assistant message, and no late `FinalReply` is emitted, so Stop
-does not erase the current output. UI hydration also keeps an interrupted assistant row whose
-persisted scope trace has events even when no prose arrived; truly empty interrupted placeholders
-stay hidden. The browser must call this route because aborting the ask
-fetch does not stop the blocking loop. §58 adds the turn-targeted cancel route
-(`POST /api/scopes/{id}/turns/{turn_id}/cancel`) and the
-`GET /api/scopes/{id}/assistant/status` snapshot.
+`interrupted` at the next boundary. A non-streaming backend, tool or opaque engine call already
+executing still finishes; built-in SSE model reads are cancellation-aware, so a cancel/steer
+stops at the next streamed frame and returns the streamed prose collected so far without
+accepting later frames or recording the cancelled call's usage. Any assistant prose already
+produced (late reply text, streamed text or accumulated OpenCode text parts) stays on the
+interrupted assistant message, and no late `FinalReply` is emitted, so Stop/steer does not erase
+the current output. UI hydration also keeps an interrupted assistant row whose persisted scope
+trace has events even when no prose arrived; truly empty interrupted placeholders stay hidden.
+The browser must call the cancel route because aborting the ask fetch does not stop the blocking
+loop. §58 adds the turn-targeted cancel route (`POST /api/scopes/{id}/turns/{turn_id}/cancel`)
+and the `GET /api/scopes/{id}/assistant/status` snapshot.
 
 `DELETE /api/scopes/{id}` cancels every live turn for the project, waits up to five seconds for
 the loop to retire its registry entry, then calls `Store::forget`. A turn cancelled this way

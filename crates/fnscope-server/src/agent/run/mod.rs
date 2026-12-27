@@ -341,7 +341,8 @@ fn execute_scope_with_ui(
         })),
     );
     let mut model = FenceModel::new(backend, system, history, context, image, Arc::clone(&usage))
-        .with_tracer(Arc::clone(&tracer));
+        .with_tracer(Arc::clone(&tracer))
+        .with_cancel(cancel.clone());
     let mut sink = StoreSink {
         store: Arc::clone(store),
         session_id: session_id.to_owned(),

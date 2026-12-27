@@ -1,6 +1,7 @@
 # Assistant message queueing and steering
 
-Status: Deferred follow-up feature. Not implemented in `turn-controller`.
+Status: Implemented as part of `docs/features/session-runtime/` (see its GRILL,
+PRD-TRD and IMPL). This file remains the original deferred placeholder.
 
 ## Purpose
 

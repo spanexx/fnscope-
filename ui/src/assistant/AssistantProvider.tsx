@@ -12,9 +12,11 @@ import {
   applyBlueprintPatch,
   askAssistant,
   assistantScopeStreamUrl,
+  cancelAssistantPending,
   cancelAssistantTurn,
   cancelAssistantTurnById,
   cancelAssistantTurnOnUnload,
+  enqueueAssistantMessage,
   fetchAiSettings,
   fetchAssistantSession,
   fetchBlueprintCheck,
@@ -30,6 +32,7 @@ import {
   replyScopePermission,
   resetAssistantSession,
   saveAiSettings,
+  steerAssistantPending,
 } from '../api';
 import { captureViewport, shouldAttachViewport } from '../vision';
 import type { ActiveContextHeader } from '../lib/contextHeader';
@@ -72,6 +75,7 @@ import type {
   SchemaRecord,
   ScopeDescriptor,
   ScreenSnapshot,
+  SessionPendingInput,
   ViewId,
 } from '../lib/types';
 import type { GoalRecord, SkillRecord } from '../lib/goals';
@@ -159,6 +163,7 @@ export async function fetchChildScopes(
 interface HydratedScopeSession {
   sessionId: string;
   turns: Turn[];
+  pending: SessionPendingInput[];
   nextId: number;
 }
 
@@ -206,7 +211,12 @@ async function fetchHydratedSession(
       };
     })
   );
-  return { sessionId: session.session.id, turns, nextId: hydrated.nextId };
+  return {
+    sessionId: session.session.id,
+    turns,
+    pending: session.pending ?? [],
+    nextId: hydrated.nextId,
+  };
 }
 
 /**
@@ -232,6 +242,12 @@ export interface AssistantRuntime {
   /** Durable assistant session id, once the archive route or an ask returns it. */
   sessionId: string | null;
   turns: Turn[];
+  /** Durable human prompts waiting in the session inbox. */
+  pending: SessionPendingInput[];
+  /** Promotes one queued prompt to steer delivery. */
+  steerPending(id: string): Promise<void>;
+  /** Removes one pending prompt without calling the model. */
+  removePending(id: string): Promise<void>;
   question: string;
   setQuestion(value: string): void;
   mode: 'plan' | 'build';
@@ -391,6 +407,7 @@ export function AssistantProvider({
   const [catalog, setCatalog] = useState<AgentCatalogResponse | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [pending, setPending] = useState<SessionPendingInput[]>([]);
   const [question, setQuestion] = useState('');
   const [mode, setMode] = useState<'plan' | 'build'>('build');
   const [access, setAccessState] = useState<AgentAccess>('full');
@@ -505,6 +522,7 @@ export function AssistantProvider({
       if (discover) {
         try {
           const session = await fetchAssistantSession(scope);
+          setPending(session.pending ?? []);
           const hydrated = hydrateConversation(session);
           const localAssistantSeqs = new Set(
             turnsRef.current
@@ -578,6 +596,7 @@ export function AssistantProvider({
     if (projectKeyRef.current !== (target.rootDir || target.id)) return;
     setSessionId(hydrated.sessionId);
     setTurns(hydrated.turns);
+    setPending(hydrated.pending);
     let hydratedFocus: AgentFocus | null = null;
     for (const turn of hydrated.turns) {
       for (const event of turn.events ?? []) {
@@ -607,9 +626,9 @@ export function AssistantProvider({
    * Ends the current ask for real. Aborting the fetch only frees this tab; the
    * server owns the turn, so it is cancelled through its own route as well.
    */
-  const cancelActiveTurn = useCallback(() => {
+  const cancelActiveTurn = useCallback((override?: ScopeDescriptor | null) => {
     const controller = requestRef.current;
-    const active = askScopeRef.current;
+    const active = askScopeRef.current ?? override ?? null;
     const turnId = activeTurnId.current;
     requestRef.current = null;
     askScopeRef.current = null;
@@ -642,6 +661,7 @@ export function AssistantProvider({
     liveEvents.current.clear();
     liveTurnIds.current.clear();
     setTurns([]);
+    setPending([]);
     setSessionId(null);
     setQuestion('');
     setMentions([]);
@@ -669,6 +689,7 @@ export function AssistantProvider({
         if (controller.signal.aborted || askGeneration.current !== generation) return;
         setSessionId(hydrated.sessionId);
         setTurns(hydrated.turns);
+        setPending(hydrated.pending);
         // Focus is part of the trace: replay the last FocusChanged so a reload
         // keeps the composer chip on the target the agent isolated.
         let hydratedFocus: AgentFocus | null = null;
@@ -702,6 +723,10 @@ export function AssistantProvider({
           scopeId?: string;
           turnId?: string;
         };
+        if (String(frame.kind ?? '') === 'InboxChanged') {
+          void refreshKnownScopesRef.current(true);
+          return;
+        }
         const scopeId = typeof frame.scopeId === 'string' ? frame.scopeId : '';
         if (!scopeId) return;
         const event: AgentEventView = {
@@ -1384,7 +1409,7 @@ export function AssistantProvider({
   const ask = useCallback(
     async (text: string) => {
       const trimmed = text.trim();
-      if (!trimmed || busy || configured === false || !scope) return;
+      if (!trimmed || configured === false || !scope) return;
       const activeMentions = mentions;
       const focusParts: string[] = [];
       if (activeMentions.length) {
@@ -1421,7 +1446,9 @@ export function AssistantProvider({
       const note = contextNote(contextHeader ?? null);
       // Only `trimmed` is archived and rendered; the focus/context blocks ride in
       // the hidden prompt tail, so a saved user bubble can never contain context JSON.
-      const serverQuestion = trimmed;      let image: string | undefined;
+      const serverQuestion = trimmed;
+      const reply = replyTo;
+      let image: string | undefined;
       if (shouldAttachViewport({ vision, requested: attachViewport, question: trimmed })) {
         try {
           image = (await captureViewport('auto')).data;
@@ -1439,6 +1466,46 @@ export function AssistantProvider({
           // never replayed to the model as if the user had typed it.
           content: turn.role === 'user' ? stripActiveContext(turn.content) : turn.content,
         }));
+      const terminalDigest = await activeTerminalDigest();
+      const requestPayload = {
+        fnId: requestFnId,
+        question: serverQuestion,
+        history,
+        include,
+        ...(requestContextRefs.length ? { contextRefs: requestContextRefs } : {}),
+        ...(focus ? { focus } : {}),
+        ...(note ? { activeContext: note } : {}),
+        agentLoop: true,
+        mode,
+        access,
+        ...(image ? { image } : {}),
+        ...(terminalDigest ? { terminalDigest } : {}),
+        ...(reply ? { replyToSeq: reply.seq } : {}),
+        ...(reply ? { replySnippet: replySnippet(reply.content, 400) } : {}),
+        ...(screenSnapshot ? { screenSnapshot } : {}),
+      };
+      if (busy || hasStreamingTurn) {
+        setQuestion('');
+        setMentions([]);
+        setContextRefs([]);
+        setReplyToState(null);
+        setError(null);
+        try {
+          const admitted = await enqueueAssistantMessage(scope, requestPayload, 'queue');
+          if (admitted.sessionId) setSessionId(admitted.sessionId);
+          setPending((previous) => {
+            const next = previous.filter((item) => item.id !== admitted.pending.id);
+            next.push(admitted.pending);
+            next.sort((left, right) => left.seq - right.seq);
+            return next;
+          });
+        } catch (caught) {
+          setQuestion((current) => (current.trim() ? current : trimmed));
+          setContextRefs((current) => (current.length ? current : explicitRefs));
+          setError(caught instanceof Error ? caught.message : String(caught));
+        }
+        return;
+      }
       requestRef.current?.abort();
       const controller = new AbortController();
       requestRef.current = controller;
@@ -1448,7 +1515,6 @@ export function AssistantProvider({
       const generation = askGeneration.current;
 
       const userTurnId = ++turnSeq.current;
-      const reply = replyTo;
       setTurns((previous) => [
         ...previous,
         {
@@ -1503,29 +1569,7 @@ export function AssistantProvider({
       let assistantSeq: number | undefined;
       let failedResponse = false;
       try {
-        const terminalDigest = await activeTerminalDigest();
-        if (controller.signal.aborted) return;
-        const response = await askAssistant(
-          scope,
-          {
-            fnId: requestFnId,
-            question: serverQuestion,
-            history,
-            include,
-            ...(requestContextRefs.length ? { contextRefs: requestContextRefs } : {}),
-            ...(focus ? { focus } : {}),
-            ...(note ? { activeContext: note } : {}),
-            agentLoop: true,
-            mode,
-            access,
-            ...(image ? { image } : {}),
-            ...(terminalDigest ? { terminalDigest } : {}),
-            ...(reply ? { replyToSeq: reply.seq } : {}),
-            ...(reply ? { replySnippet: replySnippet(reply.content, 400) } : {}),
-            ...(screenSnapshot ? { screenSnapshot } : {}),
-          },
-          controller.signal
-        );
+        const response = await askAssistant(scope, requestPayload, controller.signal);
         if (controller.signal.aborted) return;
         const responseTurn = responseTurnId(response);
         if (responseTurn) activeTurnId.current = responseTurn;
@@ -1636,6 +1680,7 @@ export function AssistantProvider({
     },
     [
       busy,
+      hasStreamingTurn,
       configured,
       fn,
       include,
@@ -1663,8 +1708,44 @@ export function AssistantProvider({
 
   /** Stop is a user gesture, not an error: cancel the server turn and free the composer. */
   const stop = useCallback(() => {
-    cancelActiveTurn();
-  }, [cancelActiveTurn]);
+    cancelActiveTurn(scope);
+  }, [cancelActiveTurn, scope]);
+
+  /** Promote one queued prompt to steer delivery at the next safe boundary. */
+  const steerPending = useCallback(
+    async (id: string) => {
+      if (!scope || scope.compatibility) return;
+      setError(null);
+      try {
+        const updated = await steerAssistantPending(scope, id);
+        setPending((previous) =>
+          previous
+            .map((item) => (item.id === updated.id ? updated : item))
+            .sort((left, right) => left.seq - right.seq)
+        );
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+    },
+    [scope]
+  );
+
+  /** Remove one pending prompt without starting a model turn. */
+  const removePending = useCallback(
+    async (id: string) => {
+      if (!scope || scope.compatibility) return;
+      setError(null);
+      try {
+        const cancelled = await cancelAssistantPending(scope, id);
+        if (cancelled) {
+          setPending((previous) => previous.filter((item) => item.id !== id));
+        }
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+    },
+    [scope]
+  );
 
   const replyPermission = useCallback(
     async (
@@ -1749,6 +1830,7 @@ export function AssistantProvider({
     try {
       const session = await resetAssistantSession(scope);
       setSessionId(session.session.id);
+      setPending(session.pending ?? []);
       const hydrated = hydrateConversation(session);
       setTurns(hydrated.turns);
       turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
@@ -1771,6 +1853,9 @@ export function AssistantProvider({
       activateProfile,
       sessionId,
       turns,
+      pending,
+      steerPending,
+      removePending,
       question,
       setQuestion,
       mode,
@@ -1783,7 +1868,7 @@ export function AssistantProvider({
       removeMention,
       include,
       toggleNeighbour,
-      busy,
+      busy: busy || hasStreamingTurn,
       error,
       vision,
       attachViewport,
@@ -1834,6 +1919,9 @@ export function AssistantProvider({
       activateProfile,
       sessionId,
       turns,
+      pending,
+      steerPending,
+      removePending,
       question,
       mode,
       access,
@@ -1845,6 +1933,7 @@ export function AssistantProvider({
       include,
       toggleNeighbour,
       busy,
+      hasStreamingTurn,
       error,
       vision,
       attachViewport,
