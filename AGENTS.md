@@ -6,7 +6,9 @@ The original product spec lives in `fnscope_architecture_agent_build_spec.md`; t
 ## Ethos inherited from the reference codebases
 
 - **Modular or it does not merge.** CLI, AST extraction, core graph, enrichment, server, UI and
-  fixtures each live in their own crate/directory. A module knows only its own job.
+  fixtures each live in their own crate/directory. A module knows only its own job. Follow
+  `docs/concepts/modularity.md` (black-box facades, one responsibility, shrinking debt ratchet)
+  and run `scripts/check-modularity.sh`; new domain code never lands in `ui/src/lib/` or `lib.rs`.
 - **Commenting is not optional.** Public items get a one-line `///` explaining *why*, not *what*.
 - **Every piece of code has an origin.** Work arrives as a delegated job in `.reports/goal-build-fnscope.md`
   with a named owner and a review. No orphan edits.

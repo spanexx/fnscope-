@@ -310,7 +310,11 @@ const {
   watcherToolGroups,
   watcherVerdictLabel,
   watcherVerdictTone,
-} = await bundle('src/assistant/watcher.ts', 'assistant-watcher');
+} = await bundle('src/watchers/rules.ts', 'watcher-rules');
+const { initialWatcherSelection, watcherErrorMessage } = await bundle(
+  'src/watchers/workspace.ts',
+  'watcher-workspace'
+);
 const { stickerPlacementLayout } = await bundle(
   'src/assistant/stickerPlacement.ts',
   'sticker-placement'
@@ -463,7 +467,7 @@ const {
   watcherDraftPayload,
   watcherEngineChoices,
   wholeNumber,
-} = await bundle('src/ai/watcherDraft.ts', 'ai-watcher-draft');
+} = await bundle('src/watchers/draft.ts', 'watcher-draft');
 const { breadcrumbBadge, hasBreadcrumbDetail } = await bundle(
   'src/views/breadcrumbBadge.ts',
   'breadcrumb-badge'
@@ -7742,6 +7746,27 @@ test('composer model popover markup is single-column, opaque and shared by both 
   assert.match(dialog, /\}, \[open, initialTab\]\);/);
 });
 
+test('watcher workspace selection prefers opener, sticker target and first profile', () => {
+  const profile = (id) => ({ id, name: id });
+  const row = (id, patch = {}) => ({
+    profile: profile(id),
+    enabled: false,
+    consecutiveTurns: 0,
+    ...patch,
+  });
+  const profiles = [profile('first'), profile('target'), profile('opened')];
+  assert.equal(initialWatcherSelection(profiles, [], ' opened '), 'opened');
+  assert.equal(
+    initialWatcherSelection(profiles, [row('target', { enabled: true })], 'missing'),
+    'target'
+  );
+  assert.equal(initialWatcherSelection(profiles, [row('target')], null), 'target');
+  assert.equal(initialWatcherSelection(profiles, [], null), 'first');
+  assert.equal(initialWatcherSelection([], [], null), null);
+  assert.equal(watcherErrorMessage(new Error('boom')), 'boom');
+  assert.equal(watcherErrorMessage('plain'), 'plain');
+});
+
 test('watcher sticker target and transcript badges prefer active work', () => {
   const row = (id, patch = {}) => ({
     profile: { id, name: id },
@@ -8028,16 +8053,43 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   const read = (relative) => readFileSync(join(root, relative), 'utf8');
   const app = read('src/App.tsx');
   const panel = read('src/assistant/AssistantPanel.tsx');
-  const dialog = read('src/ai/WatchersDialog.tsx');
-  const editor = read('src/ai/WatcherProfileEditor.tsx');
+  const watcherSource = (names) =>
+    names.map((name) => read(`src/watchers/${name}`)).join('\n');
+  const watcherDialogFile = read('src/watchers/WatchersDialog.tsx');
+  const dialog = watcherSource([
+    'WatchersDialog.tsx',
+    'WatcherSidebar.tsx',
+    'WatcherSessionTab.tsx',
+    'WatcherMessage.tsx',
+    'WatcherFindings.tsx',
+    'useWatcherWorkspace.ts',
+    'useWatcherSession.ts',
+    'workspace.ts',
+  ]);
+  const editor = watcherSource([
+    'WatcherProfileEditor.tsx',
+    'WatcherToolsField.tsx',
+    'useWatcherProfileEditor.ts',
+  ]);
   const settings = read('src/ai/AiSettingsDialog.tsx');
   const aiIndex = read('src/ai/index.ts');
-  const sticker = read('src/assistant/WatcherSticker.tsx');
-  const watcherDock = read('src/assistant/WatcherStickerDock.tsx');
+  const watchersIndex = read('src/watchers/index.ts');
+  const sticker = read('src/watchers/WatcherSticker.tsx');
+  const watcherDock = read('src/watchers/WatcherStickerDock.tsx');
   const tasks = read('src/assistant/TasksSticker.tsx');
   const tasksDock = read('src/assistant/TasksStickerDock.tsx');
 
   // The workspace dialog owns transcript/chat/findings/control routes and keeps panes mounted.
+  assert.match(
+    watcherDialogFile,
+    /import \{ watcherDisplayFindings, watcherModeLabel \} from '\.\/rules'/
+  );
+  assert.match(watcherDialogFile, /import Badge from '\.\.\/components\/Badge'/);
+  assert.match(
+    watcherDialogFile,
+    /import \{ Eye, Loader2, Play, Plus, RotateCcw, X \} from 'lucide-react'/
+  );
+  assert.match(watcherDialogFile, /^\s*openSessionId,$/m);
   assert.match(dialog, /fetchWatcherSession\(scope, selectedId/);
   assert.match(dialog, /sendWatcherChat\(scope, selectedId/);
   assert.match(dialog, /fetchScopeWatchers\(scope/);
@@ -8054,7 +8106,7 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(dialog, /hidden=\{!creating && tab !== 'profile'\}/);
   assert.match(dialog, /const sessionTabActive = !creating && tab === 'session'/);
   assert.match(dialog, /const profileTabActive = creating \|\| tab === 'profile'/);
-  assert.match(dialog, /sessionTabActive \? 'flex' : 'hidden'/);
+  assert.match(dialog, /active \? 'flex' : 'hidden'/);
   assert.match(dialog, /profileTabActive \? 'flex' : 'hidden'/);
   assert.match(dialog, /<WatcherProfileEditor/);
   assert.match(dialog, /assistantModel=\{aiSettings\?\.model \?\? ''\}/);
@@ -8084,9 +8136,15 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(settings, /onOpenWatchers\(\)/);
   assert.match(settings, /Open Watchers/);
   assert.equal(settings.includes('WatcherSettings'), false);
-  assert.match(aiIndex, /export \{ default as WatchersDialog \} from '\.\/WatchersDialog'/);
+  assert.equal(aiIndex.includes('WatchersDialog'), false);
+  assert.match(watchersIndex, /export \{ default as WatchersDialog \} from '\.\/WatchersDialog'/);
+  assert.match(
+    watchersIndex,
+    /export \{ default as WatcherStickerDock \} from '\.\/WatcherStickerDock'/
+  );
 
   // App owns dialog state and renders floating/pop-out stickers inside the assistant surface.
+  assert.match(app, /import \{ WatchersDialog, WatcherStickerDock \} from '\.\/watchers'/);
   assert.match(app, /const \[watchersOpen, setWatchersOpen\] = useState\(false\)/);
   assert.match(app, /<WatchersDialog/);
   assert.match(app, /onOpenWatchers=\{openWatchersDialog\}/);

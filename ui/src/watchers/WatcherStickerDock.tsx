@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchScopeWatchers } from '../api';
-import type { WatcherScopeView } from '../lib/types';
-import { useAssistant } from './AssistantProvider';
+import type { WatcherScopeView } from './types';
+import { useAssistant } from '../assistant/AssistantProvider';
 import WatcherSticker from './WatcherSticker';
-import { watcherStickerTargetId } from './watcher';
+import { watcherStickerTargetId } from './presentation';
 
 /**
  * Mounts the watcher sticker outside the assistant panel dock; floating and

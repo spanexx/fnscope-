@@ -1,7 +1,7 @@
 import { Eye } from 'lucide-react';
-import type { WatcherScopeView } from '../lib/types';
-import { stickerPlacementLayout } from './stickerPlacement';
-import { watcherStickerSummary, watcherStickerTargetId } from './watcher';
+import type { WatcherScopeView } from './types';
+import { stickerPlacementLayout } from '../assistant/stickerPlacement';
+import { watcherStickerSummary, watcherStickerTargetId } from './presentation';
 
 /**
  * Persistent watcher sticker: a compact tab on the assistant panel's inner or

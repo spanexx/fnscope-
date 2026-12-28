@@ -70,6 +70,13 @@ jobs:
           bash scripts/check-culture.sh --self-test
           bash scripts/check-culture.sh
 
+      - name: Modularity gate
+        env:
+          MODULARITY_BASE_REF: ${{ github.event_name == 'push' && github.event.before || 'main' }}
+        run: |
+          bash scripts/check-modularity.sh --self-test
+          bash scripts/check-modularity.sh
+
       - name: Release notes format
         run: bash scripts/check-release-notes.sh --all
 

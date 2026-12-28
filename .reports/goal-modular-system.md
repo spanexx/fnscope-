@@ -1,0 +1,70 @@
+# Goal: modular fnscope with black-box boundaries and recursive improvement
+
+Contract:
+- Outcome: fnscope is modularized into single-responsibility, black-box modules without behavior changes; the watcher domain leads, followed by the rest of the system including `ui/src/lib`; repo-local skills, concept docs, and a CI modularity gate enforce the culture.
+- Acceptance evidence:
+  1. `.agents/skills/blackbox-module-planning/SKILL.md` and `.agents/skills/modular-blackbox-coding/SKILL.md` are optimized for fnscope and copied locally; `.agents/skills/fnscope-browser-test/` and the recursive-improvement flow include browser-lane verification.
+  2. `docs/concepts/modularity.md` documents the culture; `AGENTS.md` points to it; `.github/workflows/ci.yml` Verify runs `bash scripts/check-modularity.sh --self-test` and `bash scripts/check-modularity.sh`.
+  3. `bash scripts/check-modularity.sh --self-test` and `bash scripts/check-modularity.sh` pass; the debt manifest reaches zero files at goal close.
+  4. `cargo fmt --all -- --check`, `cargo test --workspace -- --test-threads=1`, `bash ui/build.sh`, `node ui/scripts/check-ui.mjs`, `node --test ui/scripts/test-lib.mjs`, and `bash scripts/check-culture.sh` pass.
+  5. Browser lane per `fnscope-browser-test` proves watcher/assistant/common flows still behave the same with clean console/network.
+  6. Each wave has independent critic evidence recorded here (explicit current session model inherited by all subagents as requested by the user), with no unresolved P0/fixable P1.
+- Scope:
+  - May change: `crates/`, `ui/src`, `ui/scripts`, `ui/dist`, `docs/`, `.agents/skills/`, `scripts/`, `.github/workflows/`, `.reports/`, `AGENTS.md`.
+  - Must not change: public behavior, locked contract names/JSON schema, release tags, unrelated user untracked files in the main checkout.
+  - Work only in the isolated `modular-system` worktree on branch `feature/modular-system` (main stays clean).
+- Authority: delegated by user on 2026-12-28 for modularization decisions inside scope; human review/merge/install remain gates.
+- Budget: recursive waves; stop if a wave would require a contract/behavior change or a human gate.
+- Stop conditions: all acceptance evidence green with zero modularity debt, or a genuine scope/contract conflict.
+
+Process: goal + recursive-improvement (wave loop, 2-3 read-only critics, fnscope-browser-test runtime lane) + repo feature/surgical docs. Subagents must inherit the current session model.
+Worktree: isolated git worktree `modular-system`, branch `feature/modular-system`.
+
+## Decisions
+
+- D1 [agent decision] Skills are optimized for fnscope before code modularization: black-box boundaries, single responsibility, explicit contracts, disjoint file ownership, behavior-preserving tests, and browser-lane check in recursive flow. WHY: user requested optimizing the two skills and copying them to `.agents/skills` first.
+- D2 [agent decision] Modularity CI gate is a ratchet: oversized or misplaced files are expressed in a debt manifest, new violations fail immediately, reductions must tighten the manifest, and the goal ends with an empty manifest. WHY: existing tree has many legacy large files; this enforces improvement every wave without weakening behavior gates.
+- D3 [agent decision] `ui/src/watchers/` is a domain module with pure rules, types, draft, workspace hook, components, and an `index.ts` facade; `ui/src/lib/types.ts` keeps a compatibility re-export while watcher itself moves out. WHY: starts shrinking the flat `ui/src/lib` without breaking existing imports.
+- D4 [agent decision] Server `watchers.rs` becomes `crates/fnscope-server/src/watchers/` with responsibility submodules and the same `watchers::*` API. WHY: same seam pattern as `session/`.
+
+## Iterations
+
+### 1 — 2026-12-28T06:05
+Action: Isolated worktree created; partial watcher refactor moved there; contract and decisions recorded; external skills inspected.
+Verification: pending
+Verdict: pass (setup)
+Next: Optimize and copy skills, write concept/check/CI, finish watcher wave, run baseline gates, critics, browser lane.
+
+### 2 — 2026-12-28T06:50
+Action: Optimized/copied `.agents/skills` (blackbox planning, modular coding, fnscope-browser-test, recursive-improvement), added `docs/concepts/modularity.md`, `scripts/check-modularity.sh` + debt ratchet + CI Verify step, moved server watcher into `crates/fnscope-server/src/watchers/`, moved/split UI watcher into `ui/src/watchers/` with compatibility type re-exports, updated tests/docs.
+Failure: Browser lane opening Watchers dialog threw `ReferenceError: watcherDisplayFindings is not defined` because the new `WatchersDialog` facade imported only `watcherModeLabel`; source tests passed because the missing binding is a runtime global.
+Fix: imported `watcherDisplayFindings` alongside `watcherModeLabel`, added a source regression assertion, rebuilt UI + binary, restarting browser lane.
+Verification: UI tests 234 passed; `UI_CHECK_OK (218 source files)`; `MODULARITY_SELF_TEST_OK`; `MODULARITY_OK` (135 legacy debt entries); `CULTURE_OK`; `CULTURE_SELFTEST_OK`; `cargo fmt --all -- --check` pass.
+Next: rerun browser lane HKC scenarios, full Rust/UI gates, spawn critics, stack wave 1 PR.
+
+### 3 — 2026-12-28T07:05
+Failure: Clicking New watcher crashed with `ReferenceError: Badge is not defined`; `WatchersDialog` used Badge in the detail header but the split shell omitted the import. Source tests did not execute the component path.
+Fix: imported Badge in `WatchersDialog` and added a direct WatchersDialog import assertion to `test-lib.mjs`; rebuilt UI + binary and restarted the browser server.
+Verification: pending rerun.
+
+### 4 — 2026-12-28T07:15
+Failure: Creating a watcher profile then rendering the detail header crashed with `ReferenceError: Play is not defined` (also missing Loader2/RotateCcw) because the split dialog shell dropped icon imports used in the Run/Reset buttons.
+Fix: restored `{ Eye, Loader2, Play, Plus, RotateCcw, X }` import, added direct import assertion, rebuilt UI + binary, restarted fresh server. Source-level import assertions now cover the runtime globals found by the browser lane.
+
+### 5 — 2026-12-28T07:25
+Failure: Saved profile detail header crashed with `ReferenceError: openSessionId is not defined`; the hook returned it but `WatchersDialog` destructuring missed it.
+Fix: added `openSessionId` to the dialog destructuring plus regression assertion; rebuild/restart cycle repeated.
+
+### 6 — 2026-12-28T07:40
+Action: Browser lane PASS after fixes: created `Refactor Auditor` via New watcher, verified 23 locked read-only tool rows, saved profile row, ran manual check (`[data-watcher-last-run]` Complete + mock rationale), direct chat archived human/assistant rows with `Mock watcher chat reply.`, all watcher requests 200, console errors `[]`; closed dialog and reopened via sticker targeting the saved profile id.
+Critics (current session model inherited per user):
+- Critic 1 (Behavior & Experience): PASS. Live HTTP + headless browser walkthrough; no P0/P1; P2 facade import leak (AssistantPanel) fixed.
+- Critic 3 (Reliability & Edge Cases): FAIL. 29 live probes + gate adversarial fixtures; P1 gate ratchet bypass (new 900-line debt file/raised ceiling) fixed with base-ref guard + self-test; P2 boundary size kind, CRLF manifest, jsx/desktop scan scope fixed; P2 pre-existing partial `PUT` mode reset and unknown-watcher statuses recorded for follow-up surgical wave; P2 facade leak fixed.
+- Critic 2 (Metrics & Efficiency): pending verdict.
+Verification: modularity self-test including git ratchet cases `MODULARITY_SELF_TEST_OK`; repo `MODULARITY_OK` 383 files/136 legacy entries; UI tests/build/check rerun pending after facade import change.
+Next: finish UI rebuild/check, Rust watcher tests/full gate, retest Critic 3 finding, record Critic 2, commit/push wave-1 PR stacked on main; next waves: partial-PUT surgical fix, ui/src/lib domain migration, shrink debt manifest to zero.
+
+### 7 — 2026-12-28T07:55
+Action: Critic 3 recheck PASS after ratchet fix: verified missing base ref fails closed, bootstrap/base-manifest new debt and raised ceilings rejected, boundary >450 kind rule, allowlisted-lib debt, CRLF, .jsx and desktop oversize scans. Added optional CI push baseline (`github.event.before`) and `.js` scanning + docs note. Facade leak fixed (`AssistantPanel` imports from `../watchers`). Cleaned generated fixture `.agents` from browser server run.
+Verification: `MODULARITY_SELF_TEST_OK`; `MODULARITY_OK: scanned 384 files, 136 debt entries`; `CULTURE_OK`; `cargo fmt --all -- --check`; `cargo test -p fnscope-server --lib watchers::tests -- --test-threads=1` -> 17 passed; UI check `UI_CHECK_OK (218 source files)`; UI tests 234 passed.
+Next: Critic 2 verdict, commit/push wave 1 PR (human merge gate), then next recursive waves.

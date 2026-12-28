@@ -26,6 +26,10 @@ node "$REPO_ROOT/ui/scripts/check-ui.mjs"
 node "$REPO_ROOT/ui/scripts/check-ui.mjs" --self-test
 (cd "$REPO_ROOT/ui" && npm test)
 
+echo "[test-all] modularity gate"
+bash "$REPO_ROOT/scripts/check-modularity.sh" --self-test
+bash "$REPO_ROOT/scripts/check-modularity.sh"
+
 echo "[test-all] cargo build --release -p fnscope"
 cargo build --release -p fnscope
 

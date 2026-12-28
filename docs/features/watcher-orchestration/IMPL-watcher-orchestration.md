@@ -5,7 +5,25 @@ Route: feature-pipeline
 Worktree: `feature/watcher-orchestration` (stacked on `feature/session-tree-watchers`)
 Contract: `docs/contract/rust-api.md` §53
 
-## Phase 1a — Store (schema 27) [delegated: store slice]
+## Modularization delivery note (2026-12-28)
+
+- Server watcher code moved from the 2,315-line `crates/fnscope-server/src/watchers.rs`
+  into `crates/fnscope-server/src/watchers/{mod,types,checks,verdict,instructions,
+  persistence,context,engine,wake,presence,views,util,tests}.rs`; the public
+  `watchers::*` API and all behavior stayed unchanged.
+- UI watcher code moved from `ui/src/ai/Watcher*` and `ui/src/assistant/Watcher*`
+  into `ui/src/watchers/{index,rules,tools,verdict,presentation,types,draft,
+  workspace,useWatcherWorkspace,useWatcherSession,useWatcherProfileEditor}.ts`
+  and `ui/src/watchers/{WatchersDialog,WatcherSidebar,WatcherSessionTab,
+  WatcherMessage,WatcherFindings,WatcherProfileEditor,WatcherToolsField,
+  WatcherSticker,WatcherStickerDock}.tsx`. `ui/src/lib/types.ts` re-exports
+  watcher shapes during migration.
+- Modularity culture and CI gate: `docs/concepts/modularity.md`,
+  `.agents/skills/{blackbox-module-planning,modular-blackbox-coding,
+  fnscope-browser-test,recursive-improvement}/SKILL.md`, and
+  `scripts/check-modularity.sh` (Verify job + debt ratchet).
+
+## Phase 1a — Store (schema 27) [delegated slice]
 - [x] `STORE_SCHEMA_VERSION = 27`; `watcher_profiles`, `watcher_scope_state`, `open_findings`
       with the documented keys, indexes and project cleanup.
 - [x] `WatcherProfile`, `WatcherScopeState`, `OpenFinding` types.

@@ -5,9 +5,13 @@ description: Fast fnscope verification loop using the browser lane, a local mock
 
 # fnscope Browser Test Loop
 
-Use this skill after changes under `ui/`, `crates/`, watcher/assistant routes, or
-the turn controller. The browser lane builds and starts in seconds; desktop and
-CLI reinstall comes later, after the behavior is proven in a real browser.
+Use this skill after changes under `ui/`, `crates/`, watcher/assistant routes,
+or the turn controller. It is also the mandatory runtime lane in every
+`recursive-improvement` wave (`/.agents/skills/recursive-improvement/SKILL.md`):
+the browser evidence feeds the independent critics and must be rerun after
+fixes before the next stacked slice. The browser lane builds and starts in
+seconds; desktop and CLI reinstall comes later, after the behavior is proven in
+a real browser.
 
 ## Inputs to lock first
 

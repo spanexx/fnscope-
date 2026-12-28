@@ -63,7 +63,7 @@ import {
   sessionWatcherId,
 } from './sessionViewer';
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
-import { watcherOriginLabel } from './watcher';
+import { watcherOriginLabel } from '../watchers';
 import {
   assistantHeaderLabel,
   blueprintScopeCounts,

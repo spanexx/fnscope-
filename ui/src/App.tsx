@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
-import { AiSettingsDialog, WatchersDialog } from './ai';
+import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
 import TasksStickerDock from './assistant/TasksStickerDock';
-import WatcherStickerDock from './assistant/WatcherStickerDock';
+import { WatchersDialog, WatcherStickerDock } from './watchers';
 import { AnnotationsProvider } from './annotations/AnnotationsContext';
 import { buildScreenSnapshot } from './assistant/screenSnapshot';
 import type { AssistantMention } from './assistant';

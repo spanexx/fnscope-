@@ -102,7 +102,11 @@ the project.
   the composer with `nextPrompt`. Manual run notices append the first error finding
   detail. Tasks use only their side sticker; there is no duplicate tasks panel above the
   composer.
-- Pure helpers in `ui/src/assistant/watcher.ts` for verdict labels and staging.
+- Pure helpers in `ui/src/watchers/` (`rules.ts` facade over `tools.ts`,
+  `verdict.ts`, `presentation.ts`) for verdict labels, tool allowlists and
+  staging. The workspace dialog, profile editor, draft and stickers also live
+  under `ui/src/watchers/`; `ui/src/lib/types.ts` re-exports watcher shapes
+  while the rest of `ui/src/lib/` is modularized.
 
 ## Non-goals (delivered later, 2026-12-26)
 
