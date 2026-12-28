@@ -1,4 +1,4 @@
-import type { CallerRef, FnRecord, Parameter, Step, StepKind } from '../lib/types';
+import type { CallerRef, FnRecord, Parameter, Step, StepKind } from '../types/index';
 
 /** Badge tones mirror the shared Badge primitive without importing JSX into a helper. */
 export type Tone = 'neutral' | 'accent' | 'info' | 'ok' | 'warn' | 'err';

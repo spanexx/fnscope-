@@ -51,8 +51,8 @@ import {
   type GoalRecord,
   type GoalState,
   type PlanRecord,
-} from '../lib/goals';
-import type { ScopeDescriptor } from '../lib/types';
+} from './goals';
+import type { ScopeDescriptor } from '../types/index';
 import TypesPanel from '../types/TypesPanel';
 import AnnotationsPanel from '../annotations/AnnotationsPanel';
 import { useFocusTrap } from '../state/useFocusTrap';

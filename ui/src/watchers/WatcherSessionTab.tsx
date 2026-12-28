@@ -3,7 +3,7 @@ import { AlertCircle, Clock3, Loader2, Pause, Play, RefreshCw, Send, X } from 'l
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import { AI_TEXTAREA } from '../ai/settingsUi';
-import type { AssistantArchiveMessage } from '../lib/types';
+import type { AssistantArchiveMessage } from '../types/index';
 import type {
   WatcherCountdown,
   WatcherCountdownAction,

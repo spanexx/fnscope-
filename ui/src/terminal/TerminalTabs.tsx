@@ -1,6 +1,6 @@
 import React from 'react';
 import { Plus, X } from 'lucide-react';
-import type { TerminalSessionView, TerminalStatus } from '../lib/types';
+import type { TerminalSessionView, TerminalStatus } from '../types/index';
 import type { TerminalTab } from '../state/uiState';
 import { CARDS_TAB_KEY, nextTabIndex, panelDomId, tabDomId } from './tabs';
 

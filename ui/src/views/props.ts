@@ -1,10 +1,10 @@
 import type { Crumb } from '../components/BreadcrumbBar';
-import type { BlueprintFinding, BlueprintSeverity } from '../lib/blueprintCheck';
-import type { ChangeMark } from '../lib/changeFeed';
-import type { InvocationVisual } from '../lib/invocation';
-import type { NodeDirection } from '../lib/nodeView';
-import type { ScopeBoundaryView, ScopeLevel } from '../lib/scopeBoundary';
-import type { CanvasSelection } from '../lib/selection';
+import type { BlueprintFinding, BlueprintSeverity } from '../blueprints/blueprintCheck';
+import type { ChangeMark } from '../blueprints/changeFeed';
+import type { InvocationVisual } from '../invoke/invocation';
+import type { NodeDirection } from './nodeViewModel';
+import type { ScopeBoundaryView, ScopeLevel } from '../scope/scopeBoundary';
+import type { CanvasSelection } from '../state/selection';
 import type {
   DraftFnRecord,
   FnGraph,
@@ -15,7 +15,7 @@ import type {
   SchemaRelation,
   ScopeDescriptor,
   ViewId,
-} from '../lib/types';
+} from '../types/index';
 
 /**
  * Canvas contract shared by all five views. Selection, call path and drawer

@@ -1,4 +1,4 @@
-import type { AssistantContextSummary, FnGraph, FnRecord } from '../lib/types';
+import type { AssistantContextSummary, FnGraph, FnRecord } from '../types/index';
 
 /** A direct caller or callee allowed to join one assistant turn. */
 export interface AssistantNeighbour {

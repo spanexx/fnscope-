@@ -11,8 +11,8 @@ import {
   typeFieldsText,
   typeSummary,
   type TypeDefinition,
-} from '../lib/typeDefs';
-import type { SchemaRecord, ScopeDescriptor } from '../lib/types';
+} from './typeDefs';
+import type { SchemaRecord, ScopeDescriptor } from './index';
 
 interface TypesPanelProps {
   scope: ScopeDescriptor | null;

@@ -3,7 +3,7 @@ import {
   clampDraftSize,
   type DraftBlockPosition,
   type DraftLayout,
-} from '../../lib/drafts';
+} from '../../drafts/index';
 
 interface UseDraftBlocksOptions {
   layout: DraftLayout;

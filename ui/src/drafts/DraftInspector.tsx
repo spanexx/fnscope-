@@ -11,9 +11,9 @@ import {
   emptyDraft,
   newDraftInput,
   newDraftStep,
-} from '../lib/drafts';
+} from './index';
 import { DraftEdges, DraftInputs, DraftSteps } from './DraftFields';
-import type { DraftFnRecord, SchemaRecord, ScopeDescriptor } from '../lib/types';
+import type { DraftFnRecord, SchemaRecord, ScopeDescriptor } from '../types/index';
 
 interface DraftInspectorProps {
   scope: ScopeDescriptor;

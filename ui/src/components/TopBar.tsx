@@ -23,8 +23,8 @@ import ScopeSwitcher from './ScopeSwitcher';
 import ViewSwitcher from './ViewSwitcher';
 import WindowControls from './WindowControls';
 import { useTheme } from './ThemeProvider';
-import { isMacDesktop } from '../lib/desktop';
-import type { FnRecord, ScopeDescriptor, ViewId } from '../lib/types';
+import { isMacDesktop } from '../platform/desktop';
+import type { FnRecord, ScopeDescriptor, ViewId } from '../types/index';
 
 interface TopBarProps {
   scopes: ScopeDescriptor[];

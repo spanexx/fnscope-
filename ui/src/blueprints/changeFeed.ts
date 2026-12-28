@@ -2,7 +2,7 @@
  * Pure change-feed helpers: turn the live `GraphChanged` event and the durable
  * ledger rows into one per-function mark map the canvas can render.
  */
-import type { GraphChanged, GraphFunctionChangeView } from './types';
+import type { GraphChanged, GraphFunctionChangeView } from '../types/index';
 
 /** The five ledger kinds the server classifies a function change into. */
 export type ChangeKind = 'added' | 'modified' | 'removed' | 'moved' | 'formatted';

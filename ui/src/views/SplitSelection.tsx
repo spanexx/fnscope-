@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Boxes, FileCode, GitBranch, ListTree, Route } from 'lucide-react';
 import Badge from '../components/Badge';
-import { draftSchemaTargets, schemaNeighbourhood } from '../lib/selection';
-import type { CanvasSelection } from '../lib/selection';
-import { linksForSchema } from '../lib/schemaLinks';
-import type { DraftFnRecord, FnRecord, SchemaRecord } from '../lib/types';
+import { draftSchemaTargets, schemaNeighbourhood } from '../state/selection';
+import type { CanvasSelection } from '../state/selection';
+import { linksForSchema } from '../schemas/schemaLinks';
+import type { DraftFnRecord, FnRecord, SchemaRecord } from '../types/index';
 import { signature } from './helpers';
 import InspectSwitcher from './InspectSwitcher';
 import { InlineEmpty } from './Panels';

@@ -3,14 +3,14 @@
  * checks). Kept DOM-free so the strip, the modal, the provider and the API
  * normalizer agree on counts, filters and labels without rendering React.
  */
-import { normalizeAnnotationAnchor, normalizeAnnotation, type Annotation } from './annotations';
+import { normalizeAnnotationAnchor, normalizeAnnotation, type Annotation } from '../annotations/annotations';
 import { normalizeBlueprintPatch, type BlueprintPatch } from './blueprintCheck';
 import type {
   BlueprintInspection,
   BlueprintIssue,
   BlueprintInspectAnnotateResult,
   BlueprintInspectFixResult,
-} from './types';
+} from '../types/index';
 
 export type InspectionFilter = 'all' | 'error' | 'warning' | 'info';
 

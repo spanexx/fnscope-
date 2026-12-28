@@ -1,4 +1,4 @@
-import type { SchemaField, SchemaRecord, SchemaRelation } from './types';
+import type { SchemaField, SchemaRecord, SchemaRelation } from '../types/index';
 
 /** Fixed card size the Node canvas uses for schema blocks. */
 export const SCHEMA_CARD_WIDTH = 224;

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import JsonBlock from '../invoke/JsonBlock';
 import { AnnotateTargetButton, type AnnotationTargetKind } from '../annotations/AnnotationsContext';
-import { resolveSelection, selectionKey, selectionLabel } from '../lib/selection';
+import { resolveSelection, selectionKey, selectionLabel } from '../state/selection';
 import InspectSwitcher from './InspectSwitcher';
 import RunStatus from './RunStatus';
 import type { CanvasViewProps } from './props';

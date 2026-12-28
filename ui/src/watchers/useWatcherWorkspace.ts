@@ -16,8 +16,8 @@ import {
   setScopeWatcherEnabled,
 } from '../api';
 import { useAssistant } from '../assistant/AssistantProvider';
-import { broadcastWorkspaceMessage } from '../lib/panelSync';
-import type { ScopeDescriptor } from '../lib/types';
+import { broadcastWorkspaceMessage } from '../state/panelSync';
+import type { ScopeDescriptor } from '../types/index';
 import type {
   ScopeFinding,
   WatcherCountdownAction,

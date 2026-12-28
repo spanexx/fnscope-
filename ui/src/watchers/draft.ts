@@ -3,7 +3,7 @@
  * and numeric coercion. Kept DOM-free so the settings footer can be unit-tested.
  */
 import { READ_ONLY_WATCHER_TOOLS, sanitizeWatcherTools } from './tools';
-import type { AgentEnginesResponse } from '../lib/types';
+import type { AgentEnginesResponse } from '../types/index';
 import type {
   WatcherMode,
   WatcherProfileUpdate,

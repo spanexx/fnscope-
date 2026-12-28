@@ -13,18 +13,18 @@ import {
 } from 'lucide-react';
 import Badge from '../../components/Badge';
 import Button from '../../components/Button';
-import { sortFindings, type BlueprintSeverity } from '../../lib/blueprintCheck';
+import { sortFindings, type BlueprintSeverity } from '../../blueprints/blueprintCheck';
 import {
   draftFindings,
   incomingDrafts,
   inputsWithDefaults,
   resolveDraftEdgeTargets,
-} from '../../lib/draftStory';
+} from '../../drafts/draftStory';
 import type { CanvasViewProps } from '../props';
 import InspectSwitcher from '../InspectSwitcher';
 import { InlineEmpty } from '../Panels';
-import type { DraftFnRecord } from '../../lib/types';
-import { resolveTypeLink, type TypeLinkTarget } from '../../lib/typeLinks';
+import type { DraftFnRecord } from '../../types/index';
+import { resolveTypeLink, type TypeLinkTarget } from '../../types/typeLinks';
 
 /** Tone per severity, shared with the finding callouts. */
 const FINDING_TONE: Record<BlueprintSeverity, 'err' | 'warn' | 'accent'> = {

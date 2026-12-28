@@ -4,11 +4,11 @@ import {
   edgeTargetId,
   edgeTargetKind,
   type DraftLayout,
-} from '../../lib/drafts';
-import type { BlueprintSeverity } from '../../lib/blueprintCheck';
-import { placePopover, type Rect } from '../../lib/nodeView';
-import type { SchemaLayout } from '../../lib/schema';
-import type { DraftFnRecord, EdgeTargetKind, FnSchemaEdge, SchemaRecord } from '../../lib/types';
+} from '../../drafts/index';
+import type { BlueprintSeverity } from '../../blueprints/blueprintCheck';
+import { placePopover, type Rect } from '../nodeViewModel';
+import type { SchemaLayout } from '../../schemas/schema';
+import type { DraftFnRecord, EdgeTargetKind, FnSchemaEdge, SchemaRecord } from '../../types/index';
 import DraftCard from './DraftCard';
 import DraftEdgeDialog, { type DraftEdgeDialogState } from './DraftEdgeDialog';
 import DraftHover from './DraftHover';

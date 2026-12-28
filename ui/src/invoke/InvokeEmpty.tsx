@@ -5,9 +5,9 @@ import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import IconButton from '../components/IconButton';
 import { LoadingState } from '../components/StatusState';
-import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
-import { runShortcutHint } from '../lib/shortcuts';
-import type { ScopeDescriptor, ShellStatus } from '../lib/types';
+import { isLiveMode, liveRunnerLabel } from './invokeMode';
+import { runShortcutHint } from '../state/shortcuts';
+import type { ScopeDescriptor, ShellStatus } from '../types/index';
 
 interface InvokeEmptyProps {
   scope: ScopeDescriptor | null;

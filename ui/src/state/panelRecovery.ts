@@ -5,7 +5,7 @@
  * has no native window to render into. Reconciling saved modes against the live
  * native window labels restores orphaned panels back to the dock.
  */
-import type { PanelId, PanelStates } from '../state/uiState';
+import type { PanelId, PanelStates } from './uiState';
 
 /** Stable native window label prefix shared with the Tauri desktop shell. */
 export const PANEL_WINDOW_PREFIX = 'fnscope-panel-';

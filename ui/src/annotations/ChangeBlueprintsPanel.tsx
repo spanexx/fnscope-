@@ -15,9 +15,9 @@ import {
   isCompactPreview,
   patchPreviewLine,
   type ChangeBlueprint,
-} from '../lib/changeBlueprints';
-import type { Annotation } from '../lib/annotations';
-import type { ScopeDescriptor } from '../lib/types';
+} from '../blueprints/changeBlueprints';
+import type { Annotation } from './annotations';
+import type { ScopeDescriptor } from '../types/index';
 
 interface ChangeBlueprintsPanelProps {
   scope: ScopeDescriptor | null;

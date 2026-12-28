@@ -3,9 +3,9 @@ import { Loader2, Terminal } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import { ErrorState } from '../components/StatusState';
-import { responseLabel } from '../lib/invokeMode';
-import { prettyJson } from '../lib/jsonPreview';
-import type { FnRecord, InvokeResponse, ScopeDescriptor, Step, TraceEntry } from '../lib/types';
+import { responseLabel } from './invokeMode';
+import { prettyJson } from '../json/jsonPreview';
+import type { FnRecord, InvokeResponse, ScopeDescriptor, Step, TraceEntry } from '../types/index';
 import type { InvokeOutcome } from './useInvoke';
 import JsonBlock from './JsonBlock';
 

@@ -39,7 +39,7 @@ import {
   steerAssistantPending,
 } from '../api';
 import { captureViewport, shouldAttachViewport } from '../vision';
-import type { ActiveContextHeader } from '../lib/contextHeader';
+import type { ActiveContextHeader } from './contextHeader';
 import {
   contextNote,
   hydrateActionChips,
@@ -60,7 +60,7 @@ import {
   type BlueprintCheckResult,
   type BlueprintFinding,
   type BlueprintSeverity,
-} from '../lib/blueprintCheck';
+} from '../blueprints/blueprintCheck';
 import type {
   AgentCatalogResponse,
   AgentEventView,
@@ -85,22 +85,22 @@ import type {
   SessionPendingInput,
   ToolMode,
   ViewId,
-} from '../lib/types';
-import type { GoalRecord, SkillRecord } from '../lib/goals';
-import type { TypeDefinition } from '../lib/typeDefs';
+} from '../types/index';
+import type { GoalRecord, SkillRecord } from '../goals/goals';
+import type { TypeDefinition } from '../types/typeDefs';
 import {
   isActiveAnnotation,
   type Annotation,
   type AnnotationCounts,
-} from '../lib/annotations';
-import { typeKey } from '../lib/typeLinks';
-import type { CanvasSelection } from '../lib/selection';
+} from '../annotations/annotations';
+import { typeKey } from '../types/typeLinks';
+import type { CanvasSelection } from '../state/selection';
 import {
   contextRefKey,
   mergeContextRefs,
   removeContextRef,
   viewContextLabel,
-} from '../lib/contextRefs';
+} from './contextRefs';
 import { assistantNeighbours } from './context';
 import { mergeEventLists, scopeFocus } from './agentEvents';
 import { replySnippet } from './composer';

@@ -1,4 +1,4 @@
-import type { FnRecord } from '../lib/types';
+import type { FnRecord } from '../types/index';
 
 /** One step in the call path; labels are display text, ids stay canonical. */
 export interface TrailCrumb {

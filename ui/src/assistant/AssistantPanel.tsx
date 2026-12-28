@@ -52,7 +52,7 @@ import {
   mergeArchiveForExport,
   shortenSessionId,
 } from './session';
-import { normalizeToolMode, TOOL_MODE_LABEL, toolModeBadge } from '../lib/toolMode';
+import { normalizeToolMode, TOOL_MODE_LABEL, toolModeBadge } from './toolMode';
 import {
   sessionBreadcrumb,
   sessionIsReadOnly,
@@ -76,7 +76,7 @@ import type {
   AssistantEngineInfo,
   DraftFnRecord,
   ToolMode,
-} from '../lib/types';
+} from '../types/index';
 import type { AssistantMention } from './askContext';
 import { assistantContextBadge, assistantContextLine } from './context';
 import { composerContextLabel, latestArchivedSeq, replySnippet } from './composer';

@@ -2,7 +2,7 @@
  * Pure presentation and merge helpers for saved AI provider profiles.
  * Kept DOM-free so presets, host labels and model-list merging stay unit-tested.
  */
-import type { ProviderProfile } from '../lib/types';
+import type { ProviderProfile } from '../types/index';
 
 /** Quick-fill endpoint presets for common OpenAI-compatible providers. */
 export interface ProviderPreset {

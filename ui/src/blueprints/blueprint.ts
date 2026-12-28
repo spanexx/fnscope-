@@ -1,4 +1,4 @@
-import type { CreateProjectPayload } from './types';
+import type { CreateProjectPayload } from '../types/index';
 
 /**
  * Pure helpers for the New project flow. Stack values are freeform: a preset only

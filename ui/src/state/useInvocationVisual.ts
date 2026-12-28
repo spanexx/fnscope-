@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FnRecord, InvokeResponse } from '../lib/types';
-import type { InvocationVisual } from '../lib/invocation';
+import type { FnRecord, InvokeResponse } from '../types/index';
+import type { InvocationVisual } from '../invoke/invocation';
 
 /** Hold the running phase long enough to be seen even on a fast local call. */
 const MIN_RUNNING_MS = 380;

@@ -1,4 +1,4 @@
-import type { DraftFnRecord, SchemaRecord } from './types';
+import type { DraftFnRecord, SchemaRecord } from '../types/index';
 
 /** One severity shared by the checker, the HTTP body and the card badges. */
 export type BlueprintSeverity = 'error' | 'warning' | 'info';

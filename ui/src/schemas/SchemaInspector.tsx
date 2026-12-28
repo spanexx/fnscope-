@@ -17,8 +17,8 @@ import {
   parsePresetValue,
   withConstraint,
   type ConstraintPreset,
-} from '../lib/schema';
-import type { SchemaField, SchemaRecord, SchemaRelation, ScopeDescriptor } from '../lib/types';
+} from './schema';
+import type { SchemaField, SchemaRecord, SchemaRelation, ScopeDescriptor } from '../types/index';
 
 interface SchemaInspectorProps {
   scope: ScopeDescriptor;

@@ -5,7 +5,7 @@
  * stay readable text. A future structured mode can add a JSON block without
  * changing the renderer.
  */
-import { tokenizeCommand } from '../../lib/terminal';
+import { tokenizeCommand } from '../terminalInput';
 import type {
   FormatterContext,
   MetricItem,

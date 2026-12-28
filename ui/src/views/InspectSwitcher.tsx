@@ -1,8 +1,8 @@
 import React from 'react';
 import { AnnotateTargetButton, type AnnotationTargetKind } from '../annotations/AnnotationsContext';
-import { parseSelectionKey, selectionKey } from '../lib/selection';
-import type { CanvasSelection } from '../lib/selection';
-import type { DraftFnRecord, FnGraph, SchemaRecord } from '../lib/types';
+import { parseSelectionKey, selectionKey } from '../state/selection';
+import type { CanvasSelection } from '../state/selection';
+import type { DraftFnRecord, FnGraph, SchemaRecord } from '../types/index';
 
 interface InspectSwitcherProps {
   selection: CanvasSelection;

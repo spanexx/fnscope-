@@ -1,4 +1,4 @@
-import type { ViewId } from './types';
+import type { ViewId } from '../types/index';
 
 /** Canonical canvas view ids the UI renders. */
 const VIEW_IDS: ViewId[] = ['story', 'map', 'split', 'raw', 'node'];

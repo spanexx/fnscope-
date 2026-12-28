@@ -10,7 +10,7 @@ import type {
   InvokeResponse,
   InvokeStage,
   ScopeDescriptor,
-} from '../lib/types';
+} from '../types/index';
 
 export type InvokeOutcome =
   | { status: 'idle' }

@@ -3,7 +3,7 @@
  * rows. Kept DOM-free so the trace, the task bar and the header summary are all
  * testable without React.
  */
-import type { AgentEventView, AgentFocus, AgentFocusKind } from '../lib/types';
+import type { AgentEventView, AgentFocus, AgentFocusKind } from '../types/index';
 
 /** Visual state of one timeline row. */
 export type ScopeEventStepState = 'queued' | 'working' | 'done' | 'failed' | 'approval' | 'info';

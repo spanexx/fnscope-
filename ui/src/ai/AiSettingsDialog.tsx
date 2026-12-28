@@ -53,7 +53,7 @@ import type {
   ProviderProfile,
   ScopeDescriptor,
   ToolMode,
-} from '../lib/types';
+} from '../types/index';
 import {
   TOOL_MODE_HELP,
   TOOL_MODE_LABEL,
@@ -61,7 +61,7 @@ import {
   toolModeBinaryStatus,
   toolModeEnvOverrideNote,
   toolModeSwitchWarning,
-} from '../lib/toolMode';
+} from '../assistant/toolMode';
 import { useFocusTrap } from '../state/useFocusTrap';
 import ModelCombobox from './ModelCombobox';
 import ProviderProfilesPanel from './ProviderProfilesPanel';

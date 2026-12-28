@@ -12,8 +12,8 @@ import {
 } from 'lucide-react';
 import Badge from '../components/Badge';
 import { useAssistantActions } from '../assistant';
-import type { DraftFnRecord, CallerRef, FnRecord, SchemaRecord } from '../lib/types';
-import { resolveTypeLink, type TypeLinkTarget } from '../lib/typeLinks';
+import type { DraftFnRecord, CallerRef, FnRecord, SchemaRecord } from '../types/index';
+import { resolveTypeLink, type TypeLinkTarget } from '../types/typeLinks';
 import { callerTarget, paramLabel } from './helpers';
 
 /** Optional blueprint navigation for input and return type labels. */

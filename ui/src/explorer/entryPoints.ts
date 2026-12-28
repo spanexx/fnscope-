@@ -1,5 +1,5 @@
-import { entryPointCandidates, hiddenEntryPointCount, visibleEntryPoints } from '../lib/graph';
-import type { FnGraph, FnRecord } from '../lib/types';
+import { entryPointCandidates, hiddenEntryPointCount, visibleEntryPoints } from '../graph/graph';
+import type { FnGraph, FnRecord } from '../types/index';
 
 /** First page of entry candidates shown before "show all". */
 export const ENTRY_POINT_LIMIT = 24;

@@ -1,7 +1,7 @@
 /** Loads and polls the selected watcher's read-only transcript while the dialog is open. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchWatcherSession } from '../api';
-import type { ScopeDescriptor } from '../lib/types';
+import type { ScopeDescriptor } from '../types/index';
 import type { WatcherSessionResponse } from './types';
 import { watcherErrorMessage } from './workspace';
 

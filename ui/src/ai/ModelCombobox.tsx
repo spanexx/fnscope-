@@ -5,7 +5,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
-import type { AgentModelOption } from '../lib/types';
+import type { AgentModelOption } from '../types/index';
 import { engineDisplayName } from '../assistant/session';
 import {
   dedupeModelOptions,

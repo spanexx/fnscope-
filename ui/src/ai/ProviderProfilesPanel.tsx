@@ -25,7 +25,7 @@ import {
   testAi,
   updateProviderProfile,
 } from '../api';
-import type { AiSettings, ProviderProfile } from '../lib/types';
+import type { AiSettings, ProviderProfile } from '../types/index';
 import {
   AI_HELPER,
   AI_INPUT,

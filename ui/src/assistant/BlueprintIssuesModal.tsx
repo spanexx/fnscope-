@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
 import { useToast } from '../components/Toast';
-import type { Annotation } from '../lib/annotations';
+import type { Annotation } from '../annotations/annotations';
 import {
   filterInspectionIssues,
   inspectionCounts,
@@ -18,8 +18,8 @@ import {
   issueTargetLabel,
   partitionInspectionIssues,
   type InspectionFilter,
-} from '../lib/blueprintInspect';
-import type { BlueprintInspection, BlueprintIssue } from '../lib/types';
+} from '../blueprints/blueprintInspect';
+import type { BlueprintInspection, BlueprintIssue } from '../types/index';
 import { useFocusTrap } from '../state/useFocusTrap';
 
 export interface BlueprintIssuesModalProps {

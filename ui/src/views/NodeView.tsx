@@ -21,24 +21,24 @@ import {
   type Rect,
   type CanvasTransform,
   type NodeDirection,
-} from '../lib/nodeView';
-import { layoutSchemaBlocks } from '../lib/schema';
-import { layoutDraftBlocks } from '../lib/drafts';
+} from './nodeViewModel';
+import { layoutSchemaBlocks } from '../schemas/schema';
+import { layoutDraftBlocks } from '../drafts/index';
 import {
   downstreamIds,
   edgeLabelRevealed,
   isolationIds,
   layoutBlueprintSwimlanes,
-} from '../lib/blueprintLayout';
+} from '../blueprints/blueprintLayout';
 import {
   kindLabel,
   linksForFn,
   linksForSchema,
   summarizeKinds,
-} from '../lib/schemaLinks';
-import type { FnRecord, SchemaRecord, SchemaRelation } from '../lib/types';
-import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../lib/changeFeed';
-import type { ChangeMark } from '../lib/changeFeed';
+} from '../schemas/schemaLinks';
+import type { FnRecord, SchemaRecord, SchemaRelation } from '../types/index';
+import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../blueprints/changeFeed';
+import type { ChangeMark } from '../blueprints/changeFeed';
 import RunStatus from './RunStatus';
 import BoundaryPins from './BoundaryPins';
 import SchemaLayer from './schema/SchemaLayer';

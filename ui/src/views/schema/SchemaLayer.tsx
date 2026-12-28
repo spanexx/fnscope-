@@ -12,16 +12,16 @@ import {
   SCHEMA_CARD_WIDTH,
   type ConnectionCheck,
   type SchemaLayout,
-} from '../../lib/schema';
-import { placePopover, type Rect } from '../../lib/nodeView';
+} from '../../schemas/schema';
+import { placePopover, type Rect } from '../nodeViewModel';
 import {
   blueprintEdgeClass,
   blueprintEdgeTone,
   edgeLabelRevealed,
-} from '../../lib/blueprintLayout';
-import type { BlueprintSeverity } from '../../lib/blueprintCheck';
-import { isTypingTarget } from '../../lib/shortcuts';
-import type { SchemaRecord, SchemaRelation } from '../../lib/types';
+} from '../../blueprints/blueprintLayout';
+import type { BlueprintSeverity } from '../../blueprints/blueprintCheck';
+import { isTypingTarget } from '../../state/shortcuts';
+import type { SchemaRecord, SchemaRelation } from '../../types/index';
 
 interface SchemaLayerProps {
   schemas: SchemaRecord[];

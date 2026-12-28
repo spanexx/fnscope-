@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
-import { getFocusable } from '../lib/focus';
+import { getFocusable } from './focus';
 
 interface FocusTrapOptions {
   /** Focus the first focusable element when the trap turns on. */

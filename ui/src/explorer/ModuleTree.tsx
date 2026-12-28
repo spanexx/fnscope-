@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode, Folder } from 'lucide-react';
 import EmptyState from '../components/EmptyState';
 import { formatCount } from '../lib/format';
-import type { FnGraph } from '../lib/types';
+import type { FnGraph } from '../types/index';
 import { FunctionRow } from './FunctionList';
 import { buildModuleTree } from './grouping';
 

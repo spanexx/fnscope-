@@ -1,4 +1,4 @@
-import type { TerminalOwner } from '../lib/types';
+import type { TerminalOwner } from '../types/index';
 
 /**
  * Tiny takeover channel. The assistant layer owns any pending send prompt; the

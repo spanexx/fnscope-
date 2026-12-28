@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
-import type { AgentModelOption, ProviderProfile } from '../lib/types';
+import type { AgentModelOption, ProviderProfile } from '../types/index';
 import ModelBrowser from './ModelBrowser';
 import {
   composerPopoverLayout,

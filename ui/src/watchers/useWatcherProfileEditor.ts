@@ -10,7 +10,7 @@ import {
   fetchAgentEngines,
   updateWatcherProfile,
 } from '../api';
-import type { AgentCatalogResponse, AgentEnginesResponse } from '../lib/types';
+import type { AgentCatalogResponse, AgentEnginesResponse } from '../types/index';
 import { thinkingOptions } from '../assistant/session';
 import { reasoningIsDefaultOnly } from '../ai/models';
 import {

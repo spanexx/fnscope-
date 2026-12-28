@@ -10,7 +10,7 @@ import {
   Link2,
   XCircle,
 } from 'lucide-react';
-import { highlightJson, prettyJson } from '../lib/jsonPreview';
+import { highlightJson, prettyJson } from '../json/jsonPreview';
 import type { TerminalBlock, TerminalDocument, TerminalTone } from './document';
 
 const TONE_TEXT: Record<TerminalTone, string> = {

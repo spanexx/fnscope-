@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Copy, Minus, Square, X } from 'lucide-react';
-import { isDesktopShell, windowCommand } from '../lib/desktop';
+import { isDesktopShell, windowCommand } from '../platform/desktop';
 
 /**
  * Native window buttons for the frameless desktop shell.

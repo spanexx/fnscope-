@@ -11,7 +11,7 @@ import {
   treeRowsFor,
   type TreePath,
   type TreeRow,
-} from '../lib/jsonTree';
+} from '../json/jsonTree';
 
 export interface JsonExplorerProps {
   /** Parsed JSON value; the explorer never takes a serialized string. */

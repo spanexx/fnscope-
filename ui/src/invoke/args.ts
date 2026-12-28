@@ -2,7 +2,7 @@
  * Argument helpers for the invoke drawer. Templates come from the function's
  * real parameters and declared defaults, never from manifest step guesses.
  */
-import type { FnRecord, Parameter } from '../lib/types';
+import type { FnRecord, Parameter } from '../types/index';
 
 /** A JSON parse failure with an optional character offset for the caret. */
 export interface ArgsError {

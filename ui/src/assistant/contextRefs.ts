@@ -2,7 +2,7 @@
  * Pure composer context-target rules: mention scanning, candidate filtering,
  * de-duplication, and visible labels. Kept DOM-free for unit tests.
  */
-import type { ContextCandidate, ContextRef, ContextTargetKind } from '../lib/types';
+import type { ContextCandidate, ContextRef, ContextTargetKind } from '../types/index';
 
 /** Maximum explicit context targets sent with one prompt. */
 export const CONTEXT_REF_LIMIT = 4;

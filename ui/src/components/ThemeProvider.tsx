@@ -6,7 +6,7 @@ import React, {
   useMemo,
   useSyncExternalStore,
 } from 'react';
-import type { ThemeName } from '../lib/types';
+import type { ThemeName } from '../types/index';
 import {
   getUiState,
   hydrateUiState,

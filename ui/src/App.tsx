@@ -8,8 +8,8 @@ import { AnnotationsProvider } from './annotations/AnnotationsContext';
 import { buildScreenSnapshot } from './assistant/screenSnapshot';
 import type { AssistantMention } from './assistant';
 import { terminalShowState } from './assistant/actions';
-import { buildContextHeader } from './lib/contextHeader';
-import { UiBridgeClient } from './lib/uiBridge';
+import { buildContextHeader } from './assistant/contextHeader';
+import { UiBridgeClient } from './platform/uiBridge';
 import { captureViewport } from './vision';
 import AppShell from './components/AppShell';
 import DetachablePanel from './components/DetachablePanel';
@@ -41,12 +41,12 @@ import {
   zoomOutBoundary,
   type ScopeBoundaryView,
   type ScopeLevel,
-} from './lib/scopeBoundary';
+} from './scope/scopeBoundary';
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
 import { GoalDialog } from './goals';
-import type { BlueprintDraft } from './lib/blueprint';
+import type { BlueprintDraft } from './blueprints/blueprint';
 import {
   applyBlueprintPatch,
   createDraft,
@@ -78,14 +78,14 @@ import {
   draftsEqual,
   newDraftEdge,
   normalizeDraftRecord,
-} from './lib/drafts';
-import { generatedFnIds as planFnIds, type GeneratePlan } from './lib/codegen';
+} from './drafts/index';
+import { generatedFnIds as planFnIds, type GeneratePlan } from './blueprints/codegen';
 import {
   mergeSeverities,
   type BlueprintFinding,
   type BlueprintPatch,
   type BlueprintSeverity,
-} from './lib/blueprintCheck';
+} from './blueprints/blueprintCheck';
 import {
   createPanelWindow,
   desktopInvoke,
@@ -93,13 +93,13 @@ import {
   isDesktopShell,
   listenPanelClosed,
   listPanelWindows,
-} from './lib/desktop';
+} from './platform/desktop';
 import {
   panelIdFromWindowLabel,
   panelWindowLabel,
   reconcilePanelModes,
-} from './lib/panelRecovery';
-import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
+} from './state/panelRecovery';
+import { indexFunctions, resolveDefaultFunctionId } from './graph/graph';
 import {
   changeMarkFromRow,
   changeMarksFromEvent,
@@ -107,14 +107,14 @@ import {
   clearJustUpdated,
   mergeChangeMarks,
   type ChangeMark,
-} from './lib/changeFeed';
-import type { NodeDirection } from './lib/nodeView';
-import { buildSchemaPayload, normalizeSchemaRecord, schemaListsEqual } from './lib/schema';
-import type { FunctionSchemaLink } from './lib/schemaLinks';
+} from './blueprints/changeFeed';
+import type { NodeDirection } from './views/nodeViewModel';
+import { buildSchemaPayload, normalizeSchemaRecord, schemaListsEqual } from './schemas/schema';
+import type { FunctionSchemaLink } from './schemas/schemaLinks';
 import { flushSync } from 'react-dom';
-import type { CanvasSelection } from './lib/selection';
+import type { CanvasSelection } from './state/selection';
 import { normalizeViewId } from './lib/viewId';
-import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
+import { isTypingTarget, viewForShortcut } from './state/shortcuts';
 import type {
   ContextRef,
   DraftFnRecord,
@@ -130,7 +130,7 @@ import type {
   ScopeListResult,
   ShellStatus,
   ViewId,
-} from './lib/types';
+} from './types/index';
 import DraftInspector from './drafts/DraftInspector';
 import GenerateDialog from './views/codegen/GenerateDialog';
 import SchemaInspector from './schemas/SchemaInspector';
@@ -146,7 +146,7 @@ import {
   type PanelId,
   type PanelMode,
 } from './state/uiState';
-import { openWorkspaceSync, type WorkspaceSnapshot } from './lib/panelSync';
+import { openWorkspaceSync, type WorkspaceSnapshot } from './state/panelSync';
 import { pickInitialScopeId, rememberScopeId } from './state/scope';
 import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';

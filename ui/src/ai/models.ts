@@ -3,7 +3,7 @@
  * Kept DOM-free so search, grouping, source filtering and recent history stay unit-tested.
  */
 import { normalizeThinking, thinkingOptions } from '../assistant/session';
-import type { AgentModelOption, ProviderProfile } from '../lib/types';
+import type { AgentModelOption, ProviderProfile } from '../types/index';
 
 /** Where a model is served: fnscope's configured endpoint or OpenCode itself. */
 export type ModelSource = 'provider' | 'opencode';

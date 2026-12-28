@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Check, Copy, Eye, Pencil } from 'lucide-react';
 import JsonExplorer from '../components/JsonExplorer';
-import { jsonSummary, parseJsonText } from '../lib/jsonPreview';
+import { jsonSummary, parseJsonText } from '../json/jsonPreview';
 
 export interface JsonFieldError {
   message: string;

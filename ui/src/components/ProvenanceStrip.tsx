@@ -2,9 +2,9 @@ import React from 'react';
 import { Loader2, Shield } from 'lucide-react';
 import Badge from './Badge';
 import { formatCount } from '../lib/format';
-import { formatGeneratedAt, graphSummary } from '../lib/graph';
-import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
-import type { FnGraph, ScopeDescriptor, ShellStatus } from '../lib/types';
+import { formatGeneratedAt, graphSummary } from '../graph/graph';
+import { isLiveMode, liveRunnerLabel } from '../invoke/invokeMode';
+import type { FnGraph, ScopeDescriptor, ShellStatus } from '../types/index';
 
 /** One live operation shown in the status bar. */
 export interface ActivityState {
