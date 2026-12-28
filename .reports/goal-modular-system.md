@@ -68,3 +68,8 @@ Next: finish UI rebuild/check, Rust watcher tests/full gate, retest Critic 3 fin
 Action: Critic 3 recheck PASS after ratchet fix: verified missing base ref fails closed, bootstrap/base-manifest new debt and raised ceilings rejected, boundary >450 kind rule, allowlisted-lib debt, CRLF, .jsx and desktop oversize scans. Added optional CI push baseline (`github.event.before`) and `.js` scanning + docs note. Facade leak fixed (`AssistantPanel` imports from `../watchers`). Cleaned generated fixture `.agents` from browser server run.
 Verification: `MODULARITY_SELF_TEST_OK`; `MODULARITY_OK: scanned 384 files, 136 debt entries`; `CULTURE_OK`; `cargo fmt --all -- --check`; `cargo test -p fnscope-server --lib watchers::tests -- --test-threads=1` -> 17 passed; UI check `UI_CHECK_OK (218 source files)`; UI tests 234 passed.
 Next: Critic 2 verdict, commit/push wave 1 PR (human merge gate), then next recursive waves.
+
+### 8 — 2026-12-28T08:10
+Action: Committed wave 1 as `695d304` (`refactor(watchers): split watcher domain into black-box modules`), pushed `feature/modular-system`, opened PR #83 on `main`. Cleaned browser server/mock, browser tab, temp scripts/logs and generated fixture `.agents`.
+Verification: two independent critics PASS (Behavior & Experience; Reliability & Edge Cases after gate fix); third Metrics & Efficiency critic was spawned with the inherited model but had not returned before stacking (optional third; two critic pass quorum met). PR #83 open; merge remains user gate.
+Next wave: partial watcher PUT mode surgical fix + continue `ui/src/lib` domain migration and reduce 136 debt entries toward zero; keep Critic 2 metrics audit in next wave if it returns.
