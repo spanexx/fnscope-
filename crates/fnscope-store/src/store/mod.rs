@@ -1,14 +1,19 @@
 //! Domain modules for the local SQLite store.
 
+mod agent_events;
 mod agent_session_helpers;
 mod agent_sessions;
 mod assistant_helpers;
 mod assistant_session_meta;
 mod assistant_sessions;
+mod breadcrumb_helpers;
+mod breadcrumbs;
 mod draft_helpers;
 mod draft_write;
+mod enrich_cache;
 mod findings;
 mod findings_helpers;
+mod forget;
 mod graph_changes;
 mod graph_diff;
 mod graph_read;
@@ -25,6 +30,7 @@ mod watcher_store;
 
 pub(crate) use agent_session_helpers::*;
 pub(crate) use assistant_helpers::*;
+pub(crate) use breadcrumb_helpers::*;
 pub(crate) use draft_helpers::*;
 pub(crate) use findings_helpers::*;
 pub(crate) use graph_diff::*;
