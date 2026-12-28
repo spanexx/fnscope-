@@ -1,0 +1,12 @@
+mod watcher_actions_routes;
+mod watcher_countdown_routes;
+mod watcher_delivery_routes;
+mod watcher_dispatch_routes;
+mod watcher_profiles_routes;
+mod watcher_wake_routes;
+pub(crate) use self::watcher_actions_routes::*;
+pub(crate) use self::watcher_countdown_routes::*;
+pub(crate) use self::watcher_delivery_routes::*;
+pub(crate) use self::watcher_dispatch_routes::*;
+pub(crate) use self::watcher_profiles_routes::*;
+pub(crate) use self::watcher_wake_routes::*;
