@@ -10,10 +10,13 @@ import { latestTasks } from './scopes';
 export default function TasksStickerDock({
   panelOpen,
   panelWidth,
+  rightClearance = 0,
   inline = false,
 }: {
   panelOpen: boolean;
   panelWidth: number;
+  /** Right-side space reserved for an open inspector/file-editor drawer. */
+  rightClearance?: number;
   /** Render inside a floating or pop-out assistant panel. */
   inline?: boolean;
 }) {
@@ -24,6 +27,7 @@ export default function TasksStickerDock({
       tasks={tasks}
       panelOpen={panelOpen}
       panelWidth={panelWidth}
+      rightClearance={rightClearance}
       inline={inline}
     />
   );

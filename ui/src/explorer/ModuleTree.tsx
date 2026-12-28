@@ -14,6 +14,7 @@ interface ModuleTreeProps {
   selectedId: string | null;
   openFile?: string | null;
   onSelect: (id: string) => void;
+  onOpenFunction?: (id: string) => void;
   onOpenFile?: (path: string) => void;
 }
 
@@ -29,6 +30,7 @@ export default function ModuleTree({
   selectedId,
   openFile = null,
   onSelect,
+  onOpenFunction,
   onOpenFile,
 }: ModuleTreeProps) {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
@@ -173,6 +175,7 @@ export default function ModuleTree({
                               fn={fn}
                               selected={fn.id === selectedId}
                               onSelect={onSelect}
+                              onOpen={onOpenFunction}
                               indent
                             />
                           ))

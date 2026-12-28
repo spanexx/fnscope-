@@ -46,7 +46,11 @@ import {
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
 import { useFileWorkspace } from './files/useFileWorkspace';
+import { revealForFunction } from './files/editorReveal';
 import FileEditorSurface from './files/FileEditorSurface';
+import { useDrawerClearance } from './assistant/useDrawerClearance';
+import { useTerminalHeightClamp } from './state/useTerminalHeightClamp';
+import { terminalAgentApi } from './terminal/agentApi';
 import { NewProjectDialog } from './projects';
 import { GoalDialog } from './goals';
 import type { BlueprintDraft } from './blueprints/blueprint';
@@ -54,7 +58,6 @@ import {
   applyBlueprintPatch,
   createDraft,
   createSchema,
-  createTerminalSession,
   deleteDraft as deleteDraftRequest,
   deleteSchema as deleteSchemaRequest,
   fetchBlueprintCheck,
@@ -64,7 +67,6 @@ import {
   fetchScopeList,
   fetchSchemaLinks,
   fetchSchemas,
-  fetchTerminalOutput,
   generateCode,
   invokeFunction,
   openWorkspace,
@@ -74,7 +76,6 @@ import {
   scopeEventsUrl,
   updateDraft,
   updateSchema,
-  writeTerminalInput,
 } from './api';
 import {
   buildDraftPayload,
@@ -151,7 +152,7 @@ import {
   type PanelId,
   type PanelMode,
 } from './state/uiState';
-import { openWorkspaceSync, type WorkspaceSnapshot } from './state/panelSync';
+import { useWorkspacePanelBridge } from './state/useWorkspacePanelBridge';
 import { pickInitialScopeId, rememberScopeId } from './state/scope';
 import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';
@@ -160,7 +161,6 @@ import {
   readTerminalTail,
   runTerminalCommand,
   sendTerminalBytes,
-  type TerminalAgentApi,
 } from './terminal/agent';
 import CanvasViews from './views';
 
@@ -202,13 +202,6 @@ function scopeIdKey(scopes: { id: string }[]): string {
 
 /** How long a changed node keeps its pulse before settling into a calm badge. */
 const CHANGE_PULSE_MS = 3000;
-
-/** Binds the agent verb helpers to the same HTTP API the terminal panel uses. */
-const terminalAgentApi: TerminalAgentApi = {
-  createSession: ({ owner, command }) => createTerminalSession({ owner, command }),
-  readOutput: (sessionId, lines) => fetchTerminalOutput(sessionId, lines),
-  writeInput: (sessionId, input) => writeTerminalInput(sessionId, input),
-};
 
 function WorkspaceApp() {
   const { push } = useToast();
@@ -328,7 +321,7 @@ function WorkspaceApp() {
   const graphIndexRef = useRef<Map<string, FnRecord> | null>(null);
   const selectFunctionRef = useRef<(id: string) => void>(() => {});
   const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { files: workspaceFiles, filesTruncated, openFile, changeSignal: fileChangeSignal, openFileAt, closeFile, confirmDiscard: confirmFileDiscard, setFileDirty, notifyWorkspacePaths } = useFileWorkspace({
+  const { files: workspaceFiles, filesTruncated, openFile, editorReveal, changeSignal: fileChangeSignal, openFileAt, syncFileTarget, closeFile, confirmDiscard: confirmFileDiscard, setFileDirty, notifyWorkspacePaths } = useFileWorkspace({
     scopeId,
     onOpenFile: () => {
       setAssistantOpen(false);
@@ -341,6 +334,7 @@ function WorkspaceApp() {
   });
 
   const panels = ui.panels;
+  const stickerClearance = useDrawerClearance(Boolean(openFile && drawerOpen));
   const canPopOut = isDesktopShell();
   const updatePanel = useCallback((panelId: PanelId, patch: Partial<{ mode: PanelMode; bounds: PanelBounds }>) => {
     const currentPanels = getUiState().panels;
@@ -508,87 +502,54 @@ function WorkspaceApp() {
     }
   }, [schemas, drafts]);
 
-  // Re-clamp the terminal height to the live viewport after a window resize.
-  useEffect(() => {
-    const onResize = () => {
-      const available = window.innerHeight - 46 - 26 - 32;
-      const next = clampTerminalHeight(Math.min(getUiState().terminalHeight, available));
-      if (next !== getUiState().terminalHeight) setUiState({ terminalHeight: next });
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+  useTerminalHeightClamp();
 
-  const syncRef = useRef<ReturnType<typeof openWorkspaceSync> | null>(null);
-  const workspaceState = useMemo<WorkspaceSnapshot>(
-    () => ({
-      scopeId,
-      selectedId,
-      draftSelectedIds,
-      schemaSelectedIds,
-      view,
-      theme: ui.theme,
-    }),
-    [scopeId, selectedId, draftSelectedIds, schemaSelectedIds, view, ui.theme]
-  );
-  const workspaceStateRef = useRef(workspaceState);
-  workspaceStateRef.current = workspaceState;
-
-  useEffect(() => {
-    const sync = openWorkspaceSync((message) => {
-      if (message.type === 'hello') {
-        sync.post({ type: 'state', state: workspaceStateRef.current });
+  useWorkspacePanelBridge({
+    panelWindow: PANEL_WINDOW,
+    scopeId,
+    selectedId,
+    draftSelectedIds,
+    schemaSelectedIds,
+    view,
+    theme: ui.theme,
+    openFile,
+    reveal: editorReveal,
+    scopeIdRef,
+    selectedIdRef,
+    graphIndexRef,
+    onScopeId: (id) => {
+      setScopeId(id);
+      rememberScopeId(id);
+    },
+    onView: (next) => setView(next),
+    onTheme: (theme) => setUiState({ theme }),
+    onSelected: (id, fn) => {
+      if (!id) {
+        setSelectedId(null);
+        setTrail([]);
+        setScopeLevel('project');
+        setScopeTarget('');
         return;
       }
-      if (message.type === 'panel-closed') {
-        if (!PANEL_WINDOW && (message.panel === 'assistant' || message.panel === 'terminal' || message.panel === 'inspector')) {
-          updatePanel(message.panel, { mode: 'docked' });
-        }
-        return;
+      setSelectedId(id);
+      if (!fn) return;
+      setTrail(startTrail(crumbFor(fn)));
+      setScopeLevel('function');
+      setScopeTarget(id);
+    },
+    setDraftSelectedIds,
+    setSchemaSelectedIds,
+    setSchemaSelectedId,
+    onOpenRemoteFile: (path, reveal) => {
+      syncFileTarget(path, reveal);
+      setDrawerOpen(true);
+    },
+    onPanelClosed: (panel) => {
+      if (!PANEL_WINDOW && (panel === 'assistant' || panel === 'terminal' || panel === 'inspector')) {
+        updatePanel(panel, { mode: 'docked' });
       }
-      if (message.type === 'open-session') {
-        // Cross-window watcher hand-off: a popped-out assistant selects the session.
-        if (PANEL_WINDOW === 'assistant') {
-          window.dispatchEvent(
-            new CustomEvent('fnscope:open-session', { detail: { sessionId: message.sessionId } })
-          );
-        }
-        return;
-      }
-      if (!PANEL_WINDOW) return;
-      const state = message.state;
-      if (state.scopeId && state.scopeId !== scopeIdRef.current) {
-        setScopeId(state.scopeId);
-        rememberScopeId(state.scopeId);
-      }
-      if (state.view) setView(state.view as ViewId);
-      if (state.theme === 'paper' || state.theme === 'graphite') {
-        setUiState({ theme: state.theme });
-      }
-      if (state.selectedId) setSelectedId(state.selectedId);
-      setDraftSelectedIds(state.draftSelectedIds);
-      setSchemaSelectedIds(state.schemaSelectedIds);
-      setSchemaSelectedId(state.schemaSelectedIds[0] ?? null);
-    });
-    syncRef.current = sync;
-    sync.post({ type: 'hello' });
-    return () => {
-      sync.close();
-      syncRef.current = null;
-    };
-  }, [updatePanel]);
-
-  useEffect(() => {
-    syncRef.current?.post({ type: 'state', state: workspaceState });
-  }, [workspaceState]);
-
-  useEffect(() => {
-    if (!PANEL_WINDOW) return;
-    const sendClose = () => syncRef.current?.post({ type: 'panel-closed', panel: PANEL_WINDOW });
-    window.addEventListener('beforeunload', sendClose);
-    return () => window.removeEventListener('beforeunload', sendClose);
-  }, []);
-
+    },
+  });
   const narrowSidebar = useMediaQuery('(max-width: 979px)');
   const narrowDrawer = useMediaQuery('(max-width: 1179px)');
 
@@ -970,6 +931,15 @@ function WorkspaceApp() {
     });
   }, [schemaEditor, draftEditor, ensurePanelReachable, closeFile]);
   const openAssistant = useCallback(() => openAssistantAt(null), [openAssistantAt]);
+  /** Reveal the assistant for a quoted file range without closing the editor. */
+  const revealAssistant = useCallback(() => {
+    setGoalOpen(false);
+    setWatchersOpen(false);
+    setWatchersInitialId(null);
+    void ensurePanelReachable('assistant').then((outcome) => {
+      if (outcome === 'docked') setAssistantOpen(true);
+    });
+  }, [ensurePanelReachable]);
   /** Watchers workspace hand-off: close the dialog, then reveal the assistant. */
   const openAssistantFromWatchers = useCallback(() => {
     setWatchersOpen(false);
@@ -1482,10 +1452,16 @@ function WorkspaceApp() {
       setScopeTarget('');
       return;
     }
+    const current = selectedIdRef.current;
+    const currentFn =
+      current && graph.functions.some((entry) => entry.id === current) ? current : null;
     const preferred = getUiState().selectedFnId;
     const preferredFn =
       preferred && graph.functions.some((entry) => entry.id === preferred) ? preferred : null;
-    const id = preferredFn ?? resolveDefaultFunctionId(graph, scope?.defaultFunctionId ?? null);
+    const id =
+      currentFn ??
+      preferredFn ??
+      resolveDefaultFunctionId(graph, scope?.defaultFunctionId ?? null);
     const fn = id ? (graph.functions.find((entry) => entry.id === id) ?? null) : null;
     setSelectedId(id);
     setTrail(fn ? startTrail(crumbFor(fn)) : []);
@@ -1604,6 +1580,17 @@ function WorkspaceApp() {
     [graphIndex, clearBlockSelection]
   );
   selectFunctionRef.current = selectFunction;
+
+  /** Double-click opens the function's file at its exact highlighted line span. */
+  const openFunctionInEditor = useCallback(
+    (id: string) => {
+      const fn = graphIndex?.get(id);
+      if (!fn) return;
+      selectFunction(id);
+      openFileAt(fn.filePath, revealForFunction(fn));
+    },
+    [graphIndex, selectFunction, openFileAt]
+  );
 
   /**
    * Move to an explicit five-level boundary. The resolver canonicalizes names,
@@ -2894,9 +2881,9 @@ function WorkspaceApp() {
     openFile && scope ? (
       <FileEditorSurface
         scope={scope} openFile={openFile} graph={graph} files={workspaceFiles} filesTruncated={filesTruncated}
-        selectedId={selectedId} changeSignal={fileChangeSignal} detached={detachedFile} canDetach={!PANEL_WINDOW}
+        selectedId={selectedId} reveal={editorReveal} changeSignal={fileChangeSignal} detached={detachedFile} canDetach={!PANEL_WINDOW}
         onToggleDetach={toggleFileDetach} onClose={closeDrawer} onFocusNode={applyScopeFocus}
-        onSelect={selectFunction} onOpenFile={openFileAt} onDirtyChange={setFileDirty}
+        onSelect={selectFunction} onOpenFunction={openFunctionInEditor} onOpenFile={openFileAt} onDirtyChange={setFileDirty}
       />
     ) : draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
       <DraftInspector
@@ -2975,6 +2962,7 @@ function WorkspaceApp() {
         onFindingsChange={setBlueprintFindings}
         onShowTerminal={showTerminalSession}
         onOpenAssistant={openAssistant}
+        onRevealAssistant={revealAssistant}
         screenSnapshot={screenSnapshot}
         contextHeader={contextHeader}
         view={view}
@@ -3044,6 +3032,7 @@ function WorkspaceApp() {
           selectedId={selectedId}
           openFile={openFile}
           onSelect={selectFunction}
+          onOpenFunction={openFunctionInEditor}
           onOpenFile={openFileAt}
           search={search}
           onSearchChange={setSearch}
@@ -3384,10 +3373,15 @@ function WorkspaceApp() {
       </AnnotationsProvider>
       {!PANEL_WINDOW && scope && panels.assistant.mode === 'docked' ? (
         <>
-          <TasksStickerDock panelOpen={assistantOpen} panelWidth={ui.assistantWidth} />
+          <TasksStickerDock
+            panelOpen={assistantOpen}
+            panelWidth={ui.assistantWidth}
+            rightClearance={stickerClearance}
+          />
           <WatcherStickerDock
             panelOpen={assistantOpen}
             panelWidth={ui.assistantWidth}
+            rightClearance={stickerClearance}
             onOpenWatchers={openWatchersDialog}
           />
         </>

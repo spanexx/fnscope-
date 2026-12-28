@@ -16,6 +16,8 @@ export interface StickerPlacementInput {
   panelWidth: number;
   defaultTop?: number;
   position?: StickerPosition;
+  /** Right-side space reserved for an open inspector/file-editor drawer. */
+  rightClearance?: number;
 }
 
 export interface StickerPlacementLayout {
@@ -51,12 +53,21 @@ export function clampStickerOpenRight(right: number, viewportWidth: number): num
   return Math.min(Math.max(0, Math.round(right)), Math.max(0, Math.round(viewportWidth - 48)));
 }
 
+/** Clamps a drawer-clearance offset so the sticker stays reachable. */
+export function clampStickerClearance(clearance: number, viewportWidth: number): number {
+  return Math.min(
+    Math.max(0, Math.round(clearance)),
+    Math.max(0, Math.round(viewportWidth - 48))
+  );
+}
+
 export function stickerPlacementLayout({
   inline,
   panelOpen,
   panelWidth,
   defaultTop = 0,
   position,
+  rightClearance = 0,
 }: StickerPlacementInput): StickerPlacementLayout {
   if (inline) {
     // Inline stickers live in the panel's sticker bar; their popovers float
@@ -71,16 +82,22 @@ export function stickerPlacementLayout({
     };
   }
   const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const top = clampStickerTop(position?.top ?? defaultTop, viewportHeight);
+  const clearance = clampStickerClearance(rightClearance, viewportWidth);
   if (!panelOpen) {
-    // Closed assistant: horizontal position is always the viewport right edge;
-    // only the vertical position is user-draggable.
+    // Closed assistant: horizontal position stays pinned to the viewport right
+    // edge, or just left of an open file-editor drawer so code is never covered.
+    // Only the vertical position is user-draggable in this state.
     return {
       placement: 'edge',
-      rootClass: 'fixed z-30 flex items-start right-0',
+      rootClass:
+        clearance > 0
+          ? 'fixed z-30 flex items-start'
+          : 'fixed z-30 flex items-start right-0',
       panelClass: 'mr-1',
       buttonClass: 'rounded-l-md border-r-0',
-      style: { top },
+      style: clearance > 0 ? { top, right: clearance } : { top },
       draggable: true,
     };
   }

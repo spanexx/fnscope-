@@ -9,7 +9,6 @@ import {
   highlightActiveLineGutter,
   highlightSpecialChars,
   keymap,
-  lineNumbers,
   rectangularSelection,
 } from '@codemirror/view';
 import {
@@ -21,7 +20,6 @@ import {
 import {
   HighlightStyle,
   bracketMatching,
-  foldGutter,
   foldKeymap,
   indentOnInput,
   syntaxHighlighting,
@@ -37,6 +35,8 @@ import { css } from '@codemirror/lang-css';
 import { html } from '@codemirror/lang-html';
 import { sql } from '@codemirror/lang-sql';
 import { tags as t } from '@lezer/highlight';
+import { fileNumberFoldGutter } from './fileEditorGutter';
+import { functionHighlightExtension } from './fileEditorDecorations';
 
 /** CodeMirror theme bound to fnscope's Paper/Graphite CSS palette tokens. */
 export const fileEditorTheme = EditorView.theme({
@@ -111,8 +111,42 @@ export const fileEditorTheme = EditorView.theme({
     border: '1px solid rgb(var(--line))',
     borderRadius: '4px',
   },
-  '.cm-foldGutter .cm-gutterElement': {
-    color: 'rgb(var(--faint))',
+  '.cm-fn-line-gutter .cm-gutterElement': {
+    minWidth: '2.2em',
+    padding: '0 6px 0 4px',
+    textAlign: 'right',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  '.cm-fn-line-marker': {
+    display: 'inline-grid',
+    alignItems: 'center',
+    justifyItems: 'end',
+    width: '100%',
+  },
+  '.cm-fn-line-number, .cm-fn-fold-arrow': {
+    gridArea: '1 / 1',
+    transition: 'opacity 80ms ease',
+  },
+  '.cm-fn-fold-arrow': {
+    opacity: '0',
+    color: 'rgb(var(--warn))',
+    fontWeight: '700',
+  },
+  '.cm-fn-folded .cm-fn-fold-arrow': {
+    opacity: '1',
+  },
+  '.cm-fn-folded .cm-fn-line-number': {
+    opacity: '0',
+  },
+  '.cm-fn-line-gutter:hover .cm-fn-foldable .cm-fn-fold-arrow, .cm-fn-foldable:hover .cm-fn-fold-arrow': {
+    opacity: '1',
+  },
+  '.cm-fn-line-gutter:hover .cm-fn-foldable .cm-fn-line-number, .cm-fn-foldable:hover .cm-fn-line-number': {
+    opacity: '0',
+  },
+  '.cm-line.cm-fn-highlight-line': {
+    backgroundColor: 'rgb(var(--warn) / 0.10)',
+    boxShadow: 'inset 3px 0 0 rgb(var(--warn) / 0.68)',
   },
 });
 
@@ -173,10 +207,14 @@ export function languageExtensionForPath(path: string): Extension {
   }
 }
 
-/** Builds the shared editor extensions with a file-scoped Mod-s save binding. */
-export function fileEditorExtensions(path: string, onSave: () => void): Extension[] {
+/** Builds the shared editor extensions with save and quote-range bindings. */
+export function fileEditorExtensions(
+  path: string,
+  onSave: () => void,
+  onQuoteSelection?: () => void
+): Extension[] {
   return [
-    lineNumbers(),
+    fileNumberFoldGutter(),
     highlightActiveLineGutter(),
     highlightActiveLine(),
     highlightSpecialChars(),
@@ -185,7 +223,7 @@ export function fileEditorExtensions(path: string, onSave: () => void): Extensio
     rectangularSelection(),
     crosshairCursor(),
     history(),
-    foldGutter(),
+    functionHighlightExtension(),
     indentOnInput(),
     bracketMatching(),
     search({ top: true }),
@@ -195,6 +233,14 @@ export function fileEditorExtensions(path: string, onSave: () => void): Extensio
     EditorView.lineWrapping,
     keymap.of([
       { key: 'Mod-s', run: () => { onSave(); return true; } },
+      {
+        key: 'Mod-Shift-l',
+        run: () => {
+          if (!onQuoteSelection) return false;
+          onQuoteSelection();
+          return true;
+        },
+      },
       ...searchKeymap,
       ...historyKeymap,
       ...foldKeymap,

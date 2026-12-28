@@ -89,10 +89,25 @@ const {
   SWIMLANE_COLUMN_STEP,
   SWIMLANE_ROW_GAP,
 } = await bundle('src/blueprints/blueprintLayout.ts', 'blueprint-layout');
-const { normalizeWorkspaceMessage, normalizeWorkspaceSnapshot } = await bundle(
-  'src/state/panelSync.ts',
-  'panel-sync'
+const {
+  nextWorkspaceStamp,
+  normalizeWorkspaceMessage,
+  normalizeWorkspaceSnapshot,
+  shouldAcceptWorkspaceStamp,
+} = await bundle('src/state/panelSync.ts', 'panel-sync');
+const { functionLineRange, revealForFunction } = await bundle(
+  'src/files/editorReveal.ts',
+  'editor-reveal'
 );
+const {
+  QUOTED_RANGE_LIMIT,
+  mergeQuotedRange,
+  normalizeQuotedRange,
+  quoteRangeFromSelection,
+  quotedRangeLabel,
+  quotedRangesPrompt,
+  removeQuotedRange,
+} = await bundle('src/assistant/quotedRanges.ts', 'quoted-ranges');
 const { panelIdFromWindowLabel, panelWindowLabel, reconcilePanelModes } = await bundle(
   'src/state/panelRecovery.ts',
   'panel-recovery'
@@ -317,6 +332,7 @@ const { initialWatcherSelection, watcherErrorMessage } = await bundle(
   'watcher-workspace'
 );
 const {
+  clampStickerClearance,
   clampStickerOpenRight,
   clampStickerTop,
   normalizeStickerPosition,
@@ -6228,6 +6244,9 @@ test('workspace sync accepts a complete snapshot and drops a malformed one', () 
     schemaSelectedIds: ['sch_b'],
     view: 'node',
     theme: 'graphite',
+    openFile: 'src/app.ts',
+    reveal: { fnId: 'fn_a', startLine: 9, endLine: 20 },
+    stamp: 42,
   });
   assert.deepEqual(valid, {
     scopeId: 'default',
@@ -6236,6 +6255,9 @@ test('workspace sync accepts a complete snapshot and drops a malformed one', () 
     schemaSelectedIds: ['sch_b'],
     view: 'node',
     theme: 'graphite',
+    openFile: 'src/app.ts',
+    reveal: { fnId: 'fn_a', startLine: 9, endLine: 20 },
+    stamp: 42,
   });
   assert.equal(normalizeWorkspaceSnapshot({ ...valid, draftSelectedIds: ['fn_a', 3] }), null);
   assert.equal(normalizeWorkspaceSnapshot({ ...valid, view: '' }), null);
@@ -6252,6 +6274,26 @@ test('workspace sync accepts a complete snapshot and drops a malformed one', () 
   assert.equal(normalizeWorkspaceMessage({ type: 'open-session' }), null);
   assert.equal(normalizeWorkspaceMessage({ type: 'state', state: { view: 'node' } }), null);
   assert.equal(normalizeWorkspaceMessage({ type: 'unknown' }), null);
+  assert.deepEqual(
+    normalizeWorkspaceMessage({
+      type: 'quote-range',
+      range: { path: 'src/app.ts', startLine: 9, endLine: 20, text: 'const x = 1;' },
+    }),
+    {
+      type: 'quote-range',
+      range: {
+        id: 'src/app.ts:9-20',
+        path: 'src/app.ts',
+        startLine: 9,
+        endLine: 20,
+        text: 'const x = 1;',
+      },
+    }
+  );
+  assert.equal(
+    normalizeWorkspaceMessage({ type: 'quote-range', range: { path: '', text: 'x' } }),
+    null
+  );
 });
 
 test('ui state restores panels or falls back to the docked defaults', () => {
@@ -8069,6 +8111,18 @@ test('sticker placement keeps edge geometry outside and inline geometry inside p
   assert.equal(clampStickerTop(-20, 800), 8);
   assert.equal(clampStickerTop(900, 800), 764);
   assert.equal(clampStickerOpenRight(2000, 1000), 952);
+
+  const cleared = stickerPlacementLayout({
+    inline: false,
+    panelOpen: false,
+    panelWidth: 320,
+    defaultTop: 132,
+    rightClearance: 566,
+  });
+  assert.deepEqual(cleared.style, { top: 132, right: 566 });
+  assert.equal(cleared.rootClass.includes('right-0'), false);
+  assert.equal(clampStickerClearance(-5, 1000), 0);
+  assert.equal(clampStickerClearance(2000, 1000), 952);
 });
 
 test('markdown preview toggler renders inside markdown file editors', () => {
@@ -8086,6 +8140,174 @@ test('markdown preview toggler renders inside markdown file editors', () => {
   assert.match(editor, /<FileEditorHeader/);
   assert.match(preview, /ReactMarkdown remarkPlugins=\{\[remarkGfm\]\}/);
   assert.match(preview, /data-file-markdown-preview=\{path\}/);
+});
+
+test('function rows single-click scope and double-click open the highlighted file range', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const row = read('src/explorer/FunctionList.tsx');
+  assert.match(row, /onClick=\{\(\) => onSelect\(fn\.id\)\}/);
+  assert.match(row, /onDoubleClick=\{\(\) => onOpen\?\.\(fn\.id\)\}/);
+  assert.equal(row.includes('onDoubleClick={() => onSelect'), false);
+  const tree = read('src/explorer/ModuleTree.tsx');
+  assert.match(tree, /onClick=\{\(\) => onOpenFile\?\.\(file\.path\)\}/);
+  assert.match(tree, /onOpen={onOpenFunction}/);
+  const explorer = read('src/explorer/Explorer.tsx');
+  assert.match(explorer, /onOpen={onOpenFunction}/);
+  const app = read('src/App.tsx');
+  assert.match(app, /const openFunctionInEditor = useCallback/);
+  assert.match(app, /openFileAt\(fn\.filePath, revealForFunction\(fn\)\)/);
+  assert.match(app, /onOpenFunction=\{openFunctionInEditor\}/);
+  const surface = read('src/files/FileEditorSurface.tsx');
+  assert.match(surface, /reveal=\{reveal\}/);
+  const fn = {
+    id: 'fn_get',
+    line: 9,
+    sourceCode: 'function getAccessRequests() {\n  return [];\n}',
+    steps: [],
+  };
+  assert.deepEqual(functionLineRange(fn), { startLine: 9, endLine: 11 });
+  assert.deepEqual(revealForFunction(fn), {
+    fnId: 'fn_get',
+    startLine: 9,
+    endLine: 11,
+  });
+  assert.deepEqual(
+    functionLineRange({ line: 4, sourceCode: '', steps: [{ line: 5, endLine: 8 }] }),
+    { startLine: 4, endLine: 8 }
+  );
+
+  const editor = read('src/components/FileEditor.tsx');
+  const decorations = read('src/components/fileEditorDecorations.ts');
+  const support = read('src/components/fileEditorSupport.ts');
+  assert.match(editor, /revealEditorRange\(view, reveal\)/);
+  assert.match(decorations, /cm-fn-highlight-line/);
+  assert.match(decorations, /setFunctionHighlight/);
+  assert.match(decorations, /scrollIntoView/);
+  assert.match(support, /functionHighlightExtension\(\)/);
+  assert.match(support, /backgroundColor: 'rgb\(var\(--warn\) \/ 0\.10\)'/);
+  assert.match(app, /fn=\{selectedFn \?\? null\}/);
+});
+
+test('detached editor selection stays locked without stale rollback', () => {
+  assert.equal(shouldAcceptWorkspaceStamp(200, 100), false);
+  assert.equal(shouldAcceptWorkspaceStamp(100, 200), true);
+  assert.equal(shouldAcceptWorkspaceStamp(200, 200), true);
+  assert.equal(nextWorkspaceStamp(100, 50), 101);
+  assert.equal(nextWorkspaceStamp(100, 500), 500);
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const app = read('src/App.tsx');
+  const bridge = read('src/state/useWorkspacePanelBridge.ts');
+  const hook = read('src/state/useWorkspaceSync.ts');
+  const sync = read('src/state/panelSync.ts');
+  assert.match(app, /useWorkspacePanelBridge\(\{/);
+  assert.match(app, /reveal: editorReveal/);
+  assert.match(app, /const current = selectedIdRef\.current;/);
+  assert.match(bridge, /state\.selectedId !== selectedIdRef\.current/);
+  assert.match(bridge, /onOpenRemoteFile\(state\.openFile, state\.reveal\)/);
+  assert.match(hook, /shouldAcceptWorkspaceStamp\(stampRef\.current, message\.state\.stamp\)/);
+  assert.match(hook, /reply: true/);
+  assert.match(hook, /syncedRef = useRef\(!panelWindow\)/);
+  assert.match(hook, /message\.type === 'quote-range'/);
+  assert.equal(hook.includes('if (!PANEL_WINDOW) return;'), false);
+  assert.match(sync, /openFile: string \| null/);
+  assert.match(sync, /reveal: EditorReveal \| null/);
+  assert.match(sync, /stamp: number/);
+  assert.match(sync, /shouldAcceptWorkspaceStamp/);
+  const workspace = read('src/files/useFileWorkspace.ts');
+  assert.match(workspace, /syncFileTarget/);
+  assert.match(workspace, /setEditorReveal\(reveal/);
+});
+
+test('fold gutter arrows replace line numbers in place on hover', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const gutter = read('src/components/fileEditorGutter.ts');
+  const support = read('src/components/fileEditorSupport.ts');
+  assert.match(gutter, /class: 'cm-fn-line-gutter'/);
+  assert.match(gutter, /cm-fn-line-number/);
+  assert.match(gutter, /cm-fn-fold-arrow/);
+  assert.match(gutter, /get elementClass\(\): string/);
+  assert.match(gutter, /codeFolding\(\)/);
+  assert.match(support, /gridArea: '1 \/ 1'/);
+  assert.match(support, /\.cm-fn-line-gutter:hover \.cm-fn-foldable \.cm-fn-fold-arrow/);
+  assert.match(support, /\.cm-fn-folded \.cm-fn-fold-arrow/);
+  assert.match(support, /fontVariantNumeric: 'tabular-nums'/);
+  assert.equal(support.includes('lineNumbers()'), false);
+  assert.equal(support.includes('foldGutter()'), false);
+  assert.equal(gutter.includes('"cm-foldGutter"'), false);
+});
+
+test('highlighted editor ranges quote into shared assistant and live operator context', () => {
+  const content = 'a\nb\nc\nd';
+  const quote = quoteRangeFromSelection('doc.ts', content, 2, 6);
+  assert.deepEqual(quote, {
+    id: 'doc.ts:2-3',
+    path: 'doc.ts',
+    startLine: 2,
+    endLine: 3,
+    text: 'b\nc\n',
+  });
+  assert.deepEqual(quoteRangeFromSelection('doc.ts', content, 0, 1), {
+    id: 'doc.ts:1-1',
+    path: 'doc.ts',
+    startLine: 1,
+    endLine: 1,
+    text: 'a',
+  });
+  assert.equal(quoteRangeFromSelection('doc.ts', content, 2, 2), null);
+  assert.equal(normalizeQuotedRange(null), null);
+  assert.equal(normalizeQuotedRange({ path: '', text: 'x', startLine: 1, endLine: 1 }), null);
+  const updated = mergeQuotedRange([quote], { ...quote, text: 'b\nc' });
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0].text, 'b\nc');
+  assert.equal(quotedRangeLabel(quote), 'doc.ts:2-3');
+  assert.match(quotedRangesPrompt([quote]), /Quoted file ranges attached by the user:/);
+  assert.match(quotedRangesPrompt([quote]), /b\nc\n/);
+  assert.equal(removeQuotedRange(updated, quote.id).length, 0);
+  let many = [];
+  for (let index = 0; index < QUOTED_RANGE_LIMIT + 2; index += 1) {
+    many = mergeQuotedRange(many, {
+      id: `doc.ts:${index + 1}-${index + 1}`,
+      path: 'doc.ts',
+      startLine: index + 1,
+      endLine: index + 1,
+      text: `line ${index + 1}`,
+    });
+  }
+  assert.equal(many.length, QUOTED_RANGE_LIMIT);
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const editor = read('src/components/FileEditor.tsx');
+  const action = read('src/components/FileEditorQuoteAction.tsx');
+  const support = read('src/components/fileEditorSupport.ts');
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  const chips = read('src/assistant/ComposerContextChips.tsx');
+  const composer = read('src/assistant/AssistantComposer.tsx');
+  const hud = read('src/assistant/LiveOperatorHud.tsx');
+  assert.match(editor, /assistant\.addQuotedRange\(quoteRange\)/);
+  assert.match(editor, /quoteRangeFromSelection\(/);
+  assert.match(action, /data-quote-to-assistant/);
+  assert.match(action, /Quote to Assistant/);
+  assert.match(support, /key: 'Mod-Shift-l'/);
+  assert.match(provider, /quotedRanges,/);
+  assert.match(provider, /quotedRangesPrompt\(activeQuotes\)/);
+  assert.match(provider, /broadcastWorkspaceMessage\(\{ type: 'quote-range'/);
+  assert.match(provider, /fnscope:quote-range/);
+  assert.match(chips, /data-quoted-range-chip=\{range\.id\}/);
+  assert.match(composer, /<ComposerContextChips/);
+  assert.match(hud, /<AssistantComposer/);
+});
+
+test('edge stickers clear an open file-editor drawer', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const app = read('src/App.tsx');
+  const hook = read('src/assistant/useDrawerClearance.ts');
+  assert.match(app, /useDrawerClearance\(Boolean\(openFile && drawerOpen\)\)/);
+  assert.match(app, /<TasksStickerDock[\s\S]*?rightClearance=\{stickerClearance\}/);
+  assert.match(app, /<WatcherStickerDock[\s\S]*?rightClearance=\{stickerClearance\}/);
+  assert.match(hook, /STICKER_DRAWER_GAP/);
+  assert.match(hook, /ws-drawer\[data-open="true"\]/);
+  assert.match(hook, /ResizeObserver/);
+  assert.match(hook, /data-expanded/);
 });
 
 test('watcher session and chat API validate payloads and trim requests', async () => {
@@ -8269,6 +8491,7 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   const watcherDock = read('src/watchers/WatcherStickerDock.tsx');
   const tasks = read('src/assistant/TasksSticker.tsx');
   const tasksDock = read('src/assistant/TasksStickerDock.tsx');
+  const syncHook = read('src/state/useWorkspaceSync.ts');
 
   // The workspace dialog owns transcript/chat/findings/control routes and keeps panes mounted.
   assert.match(
@@ -8342,8 +8565,9 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(app, /stickers=\{inlineAssistantStickers\}/);
   assert.match(app, /!PANEL_WINDOW && scope && panels\.assistant\.mode === 'docked'/);
   assert.match(app, /PANEL_WINDOW === 'assistant'/);
-  assert.match(app, /if \(message\.type === 'open-session'\)/);
-  assert.match(app, /new CustomEvent\('fnscope:open-session', \{ detail: \{ sessionId: message\.sessionId \} \}\)/);
+  assert.match(syncHook, /message\.type === 'open-session'/);
+  assert.match(syncHook, /fnscope:open-session/);
+  assert.match(syncHook, /sessionId: message\.sessionId/);
 
   // The panel carries inline stickers and listens for open-session requests.
   assert.match(panel, /stickers\?: React\.ReactNode/);
