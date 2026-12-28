@@ -1,8 +1,5 @@
-//! Workspace scope registry: several independently scanned projects behind one local server.
-//!
-//! A scope is a manifest plus the roots needed to describe and invoke it. The scope id is a
-//! whitelist key into this registry and is never joined into a filesystem path, so a request for
-//! one scope cannot read another scope's manifest or source.
+//! Workspace scope registry: independently scanned projects behind one local server.
+//! Scope ids are whitelist keys, never joined into filesystem paths.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -425,16 +422,20 @@ impl ScopeRegistry {
             .cloned()
     }
 
-    /// Rebuilds the registry from the store after a scan or an explicit refresh.
-    ///
-    /// The `project-N` ids stay stable because projects are listed in insertion
-    /// order; a newly scanned folder simply appends the next id.
+    /// Rebuilds the registry from the store, keeping existing ids for matching project roots.
     pub(crate) fn refresh_from_store(&self) -> Result<usize, String> {
         let Some(store) = self.store.as_ref() else {
             return Err("the system store is unavailable".to_owned());
         };
         let projects = store.list_projects().map_err(|error| error.to_string())?;
-        let scopes = scopes_from_projects(projects, self.workspace_invoke_mode);
+        let previous = self.scopes();
+        let mut scopes = scopes_from_projects(projects, self.workspace_invoke_mode);
+        for scope in &mut scopes {
+            let root = scope.project_root.clone();
+            if let Some(old) = previous.iter().find(|old| old.project_root == root) {
+                scope.id = old.id.clone();
+            }
+        }
         let current = self.default_scope();
         let default_scope = if scopes.iter().any(|scope| scope.id == current) {
             current
@@ -838,11 +839,7 @@ pub fn project_names(project: &ProjectSummary) -> (String, String) {
     (label, display_root)
 }
 
-/// Builds store-backed scopes with ids derived from the canonical root.
-///
-/// The store lists projects by `updated_at`, so an index id would move after a
-/// re-scan. A stable root hash keeps a persisted selection pointing at the same
-/// project even when the list order changes.
+/// Builds store-backed scopes with ids derived from the canonical root, stable across re-scans.
 fn scopes_from_projects(
     projects: Vec<ProjectSummary>,
     invoke_mode: InvokeMode,

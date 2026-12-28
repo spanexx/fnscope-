@@ -338,9 +338,16 @@ pub(crate) async fn create_workspace(
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
     }
 
+    let scope_id = state
+        .registry
+        .scopes()
+        .into_iter()
+        .find(|scope| scope.project_root.as_deref() == Some(summary.root.as_str()))
+        .map(|scope| scope.id)
+        .unwrap_or_else(|| workspace::scope_id_for_root(&summary.root));
     Json(json!({
         "ok": true,
-        "scopeId": workspace::scope_id_for_root(&summary.root),
+        "scopeId": scope_id,
         "project": blueprint,
     }))
     .into_response()

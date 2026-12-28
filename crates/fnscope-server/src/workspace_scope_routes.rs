@@ -56,7 +56,13 @@ pub(crate) async fn workspace_blueprint(
     let loaded = tokio::task::spawn_blocking(move || store.blueprint(Path::new(&lookup))).await;
     match loaded {
         Ok(Ok(Some(project))) => {
-            let scope_id = workspace::scope_id_for_root(&key);
+            let scope_id = state
+                .registry
+                .scopes()
+                .into_iter()
+                .find(|scope| scope.project_root.as_deref() == Some(key.as_str()))
+                .map(|scope| scope.id)
+                .unwrap_or_else(|| workspace::scope_id_for_root(&key));
             Json(json!({ "ok": true, "scopeId": scope_id, "project": project })).into_response()
         }
         Ok(Ok(None)) => error_response(StatusCode::NOT_FOUND, "project not found".to_owned()),
