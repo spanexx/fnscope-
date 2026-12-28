@@ -68,7 +68,7 @@ crates/fnscope-server/src/assistant_memory.rs	1258	size
 crates/fnscope-server/src/assistant.rs	3549	size
 crates/fnscope-server/src/context_refs.rs	921	size
 crates/fnscope-server/src/goals.rs	545	size
-crates/fnscope-server/src/lib.rs	4625	size
+crates/fnscope-server/src/lib.rs	2916	size
 crates/fnscope-server/src/runner/go.rs	1077	size
 crates/fnscope-server/src/runner/node.rs	880	size
 crates/fnscope-server/src/runner/python.rs	770	size
