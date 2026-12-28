@@ -87,6 +87,7 @@ async fn watcher_profile_update_sets_and_clears_model_overrides() {
             json!({
                 "name": "Override watcher",
                 "engineId": "builtin",
+                "mode": "auto_continue",
                 "model": "model-a",
                 "thinking": "high",
             }),
@@ -114,6 +115,10 @@ async fn watcher_profile_update_sets_and_clears_model_overrides() {
     let row = &listed["watchers"][0];
     assert_eq!(row["model"], "model-b");
     assert_eq!(row["thinking"], "high");
+    assert_eq!(
+        row["mode"], "auto_continue",
+        "a partial update without mode must keep the saved mode"
+    );
 
     // Present-but-empty values clear the saved overrides back to inherited.
     let response = call(
@@ -126,10 +131,39 @@ async fn watcher_profile_update_sets_and_clears_model_overrides() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let (_, listed) = get_json(app, "/api/watchers").await;
+    let (_, listed) = get_json(app.clone(), "/api/watchers").await;
     let row = &listed["watchers"][0];
     assert!(row["model"].is_null());
     assert!(row["thinking"].is_null());
+    assert_eq!(row["mode"], "auto_continue");
+
+    // An explicit mode still updates.
+    let response = call(
+        app.clone(),
+        ai_request(
+            "PUT",
+            &format!("/api/watchers/{id}"),
+            json!({ "mode": "audit_only" }),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = call(
+        app.clone(),
+        ai_request(
+            "PUT",
+            &format!("/api/watchers/{id}"),
+            json!({ "mode": "   " }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "a blank mode must not silently reset the watcher"
+    );
+    let (_, listed) = get_json(app, "/api/watchers").await;
+    assert_eq!(listed["watchers"][0]["mode"], "audit_only");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2,8 +2,9 @@
 
 use super::checks::verdict_for;
 use super::types::{
-    finding, WatcherFinding, WatcherVerdict, MALFORMED_VERDICT_KEY, MAX_LLM_FINDINGS,
-    NO_PROGRESS_KEY, REPEATED_PROMPT_KEY,
+    finding, WatcherFinding, WatcherVerdict, DISPATCH_FAILED_KEY, ENGINE_BLOCKED_KEY,
+    MALFORMED_VERDICT_KEY, MAX_LLM_FINDINGS, MODEL_UNAVAILABLE_KEY, NO_PROGRESS_KEY,
+    REPEATED_PROMPT_KEY, TURN_FAILED_KEY, TURN_LIMIT_KEY,
 };
 use super::util::clip_chars;
 use fnscope_store::{AssistantMessage as StoredMessage, WatcherProfile};
@@ -75,10 +76,26 @@ pub(super) fn stop_repeated_prompt(
     verdict
 }
 
-/// Sorted `(key, severity)` pairs that identify one run's unresolved findings.
+/// Internal fail-closed / brake findings that are not project progress evidence.
+fn is_internal_finding(key: &str) -> bool {
+    matches!(
+        key,
+        MALFORMED_VERDICT_KEY
+            | TURN_LIMIT_KEY
+            | ENGINE_BLOCKED_KEY
+            | TURN_FAILED_KEY
+            | MODEL_UNAVAILABLE_KEY
+            | DISPATCH_FAILED_KEY
+            | REPEATED_PROMPT_KEY
+            | NO_PROGRESS_KEY
+    )
+}
+
+/// Sorted `(key, severity)` pairs that identify one run's unresolved project findings.
 fn findings_signature(findings: &[WatcherFinding]) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = findings
         .iter()
+        .filter(|item| !is_internal_finding(item.key.as_str()))
         .map(|item| (item.key.clone(), item.severity.clone()))
         .collect();
     pairs.sort();
@@ -303,7 +320,7 @@ pub fn combine_verdict(
     // Only deterministic errors escalate over the model; warnings and notes are
     // context the model already saw, so it may still choose complete or continue.
     let escalate = has_blocker && parsed.verdict != "halt";
-    let (verdict, mut rationale, mut next_prompt) = if escalate {
+    let (mut verdict, mut rationale, mut next_prompt) = if escalate {
         let det_rationale = deterministic.rationale.trim();
         let model_rationale = parsed.rationale.trim();
         let rationale = match (det_rationale.is_empty(), model_rationale.is_empty()) {
@@ -321,6 +338,18 @@ pub fn combine_verdict(
             parsed.next_prompt.clone(),
         )
     };
+    // A model that echoes only info notes cannot make them actionable; keep
+    // the run complete instead of auto-dispatching a prompt for user-only work.
+    if !escalate
+        && matches!(verdict.as_str(), "continue" | "nudge")
+        && !parsed.findings.is_empty()
+        && parsed.findings.iter().all(|item| item.severity == "info")
+        && findings.iter().all(|item| item.severity == "info")
+    {
+        verdict = "complete".to_owned();
+        rationale = verdict_for(profile, &findings).rationale;
+        next_prompt = None;
+    }
     if rationale.is_empty() {
         rationale = deterministic.rationale.trim().to_owned();
     }

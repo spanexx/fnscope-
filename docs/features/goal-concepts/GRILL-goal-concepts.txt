@@ -120,6 +120,14 @@ only those proven-owned files may be rewritten or removed. Explicit skill/goal m
 over an adopted file, while clearing/deleting preserves user-authored files.
 SOURCE: user discovery report 2026-12-28 items 1-2 (goals/skills not adopted; GOAL.md deleted).
 
+[agent decision] Explicit delete dismisses adopted user files without re-adoption
+WHY: Browser testing found that preserving an adopted user file on Delete skill/Delete goal made
+the row reappear on the next listing because adoption re-imported the preserved file. User-owned
+files stay unclaimed on adoption and preserved on delete, while explicit delete writes a hidden
+`.fnscope-ignored` content digest beside the file; listing skips matching dismissed files and
+re-adopts once the user edits the file (new digest); fnscope writes/takeovers clear the marker.
+SOURCE: browser lane discovery 2026-12-28 (Delete skill toast but row stayed).
+
 [agent decision] Clickable input/return types
 WHY: Type badges currently render as inert text; resolving a type name (including arrays,
 generics and unions such as `Foo[]`, `Array<Foo>`, `Promise<Foo>`) to a project schema name and

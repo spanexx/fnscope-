@@ -64,7 +64,7 @@ pub(crate) fn goal_file_body(goal: &GoalRecord) -> String {
 /// The first non-empty line supplies the title; an optional `## Constraints`
 /// section supplies bullet constraints and the remaining prose is the intent.
 pub(crate) fn parse_goal_file_markdown(text: &str) -> Option<(String, String, Vec<String>)> {
-    let normalized = text.replace("\r\n", "\n");
+    let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let title_index = lines.iter().position(|line| !line.trim().is_empty())?;
     let title = lines[title_index]
@@ -138,11 +138,17 @@ pub(crate) fn write_goal_file(
             let existing = fs::read_to_string(&path).ok();
             let owned = file_is_owned(parent, "GOAL.md");
             if existing.as_deref() == Some(body.as_str()) {
-                mark_file_owned(parent, "GOAL.md", &body)?;
+                // A pre-existing file that happens to match the canonical body is
+                // still user-owned until fnscope writes it or the user edits it here.
+                if owned || takeover {
+                    mark_file_owned(parent, "GOAL.md", &body)?;
+                    clear_ignore_marker(parent);
+                }
             } else if existing.is_none() || owned || takeover {
                 fs::write(&path, &body)
                     .with_context(|| format!("writing goal file {}", path.display()))?;
                 mark_file_owned(parent, "GOAL.md", &body)?;
+                clear_ignore_marker(parent);
             }
         }
         None => {
@@ -151,6 +157,20 @@ pub(crate) fn write_goal_file(
                     .with_context(|| format!("removing stale goal file {}", path.display()))?;
                 clear_owner_marker(parent);
             }
+        }
+    }
+    Ok(())
+}
+
+/// Dismisses an unowned GOAL.md after an explicit goal delete so listing does not re-adopt it.
+pub(crate) fn ignore_unowned_goal_file(project_root: &Path) -> Result<()> {
+    let path = project_root.join(GOAL_FILE_PATH);
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    if path.exists() && !file_is_owned(parent, "GOAL.md") {
+        if let Ok(content) = fs::read_to_string(&path) {
+            mark_file_ignored(parent, &content)?;
         }
     }
     Ok(())

@@ -116,13 +116,14 @@ impl Store {
             ],
         )?;
         let mut state = Self::load_goal_state(&tx, project_id)?;
-        if state.active_goal_id.is_none() {
+        let activated = state.active_goal_id.is_none();
+        if activated {
             state.active_goal_id = Some(id.clone());
         }
         Self::write_goal_state(&tx, project_id, &state, &now)?;
         tx.commit()?;
         drop(connection);
-        self.sync_goal_file_with(root, false)?;
+        self.sync_goal_file_with(root, activated)?;
         Ok(GoalRecord {
             id,
             title: title.to_owned(),

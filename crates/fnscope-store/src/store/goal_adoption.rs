@@ -14,6 +14,12 @@ impl Store {
     pub fn adopt_goal_file(&self, root: &Path) -> Result<Option<GoalRecord>> {
         let canonical = canonical_root(root)?;
         let path = Path::new(&canonical).join(GOAL_FILE_PATH);
+        if path
+            .parent()
+            .is_some_and(|parent| file_is_ignored(parent, "GOAL.md"))
+        {
+            return Ok(None);
+        }
         let Ok(text) = fs::read_to_string(&path) else {
             return Ok(None);
         };

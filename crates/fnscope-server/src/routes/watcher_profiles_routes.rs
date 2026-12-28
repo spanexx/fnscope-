@@ -122,9 +122,18 @@ pub(crate) async fn watcher_profile_update(
             "the system store is unavailable".to_owned(),
         );
     };
-    let mode = match watcher_mode(body.mode.as_deref()) {
-        Ok(mode) => mode,
-        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+    let mode = match body.mode.as_deref() {
+        Some(value) if value.trim().is_empty() => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "watcher mode must not be blank".to_owned(),
+            )
+        }
+        Some(value) => match watcher_mode(Some(value)) {
+            Ok(mode) => Some(mode),
+            Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+        },
+        None => None,
     };
     let name = body.name.as_deref().map(str::trim).map(str::to_owned);
     let engine = body.engine_id.as_deref().map(str::trim).map(str::to_owned);
@@ -150,7 +159,7 @@ pub(crate) async fn watcher_profile_update(
             thinking.as_deref(),
             instructions.as_deref(),
             tools.as_deref(),
-            Some(&mode),
+            mode.as_deref(),
             countdown,
             presence_aware,
             max_turns,

@@ -34,8 +34,13 @@ next prompt for review.
 - `verdict_for` treats info-only findings as `complete` (no prompt), warnings as `nudge` and
   errors as `halt`.
 - Before persisting an automatic verdict, the combined unresolved `(key, severity)` finding set
-  is compared with the watcher's previous open findings; an identical non-empty set halts with
-  `watcher-no-progress` and clears `nextPrompt`. Manual runs never self-brake.
+  is compared with the watcher's previous open findings, ignoring internal `watcher-*` sentinel
+  keys; an identical non-empty set halts with `watcher-no-progress` and clears `nextPrompt`.
+  Manual runs never self-brake.
+- A model `nudge`/`continue` whose own findings are all `info` (and whose merged findings stay
+  info-only) completes with no staged prompt; info-only work is never auto-dispatched.
+- Partial `PUT /api/watchers/{id}` preserves every absent field, including `mode`; explicit
+  valid modes still update and present blank `model`/`thinking` still clears overrides.
 
 ## Store (schema 27)
 

@@ -248,6 +248,54 @@ async fn watcher_repeated_auto_prompt_halts_instead_of_continuing() {
 }
 
 #[tokio::test]
+async fn watcher_reworded_prompt_with_same_findings_halts_no_progress() {
+    let first = "{\"verdict\":\"nudge\",\"rationale\":\"Still open\",\
+                 \"nextPrompt\":\"Fix the remaining warning one\",\
+                 \"findings\":[{\"key\":\"stale-warn\",\"severity\":\"warn\",\
+                 \"title\":\"Same warning\",\"detail\":\"Nothing changed\"}]}";
+    let second = "{\"verdict\":\"nudge\",\"rationale\":\"Still open\",\
+                  \"nextPrompt\":\"Fix the remaining warning two\",\
+                  \"findings\":[{\"key\":\"stale-warn\",\"severity\":\"warn\",\
+                  \"title\":\"Same warning\",\"detail\":\"Nothing changed\"}]}";
+    let (assistant, _replies, calls) =
+        ScriptedAssistant::new(vec![Ok(first.to_owned()), Ok(second.to_owned())]);
+    let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+    let scope_id = state.registry.default_scope();
+    let store = state.registry.store().expect("store");
+    let mut profile = watcher_profile("wat_reword", "builtin", "auto_continue", 5);
+    profile.countdown_seconds = 30;
+    seed_watcher(&state, &scope_id, &profile);
+    let scope = state.registry.scope(&scope_id).expect("scope").clone();
+
+    wake_watchers_after_final(&state, &scope, "First seal.").await;
+    wake_watchers_after_final(&state, &scope, "Second seal.").await;
+
+    assert_eq!(calls.lock().expect("calls").len(), 2);
+    let findings = store
+        .list_open_findings(&scope_id, Some("wat_reword"))
+        .expect("findings");
+    assert!(
+        findings.iter().any(|finding| {
+            finding.finding_key == watchers::NO_PROGRESS_KEY && finding.severity == "error"
+        }),
+        "expected no-progress finding in {findings:?}"
+    );
+    let row = store
+        .get_watcher_scope_state(&scope_id, "wat_reword")
+        .expect("state")
+        .expect("row");
+    assert!(row
+        .last_finding
+        .as_deref()
+        .is_some_and(|text| text.contains("same findings")));
+    let (countdowns, stops) = state.watcher_presence.snapshot(&scope_id);
+    assert!(countdowns.is_empty());
+    assert_eq!(stops["wat_reword"].reason, "halt");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn watcher_unchanged_findings_halt_automatic_continuation() {
     let stale = "{\"verdict\":\"nudge\",\"rationale\":\"Still open\",\
                   \"nextPrompt\":\"Fix the remaining warning\",\
