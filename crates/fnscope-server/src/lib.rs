@@ -44,6 +44,7 @@ pub mod ai_settings;
 mod annotations;
 pub mod assistant;
 pub mod assistant_memory;
+mod blueprint_inspect;
 mod changes;
 mod context_refs;
 pub mod env_probe;
@@ -270,6 +271,18 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/blueprint/check",
             post(scoped_blueprint_check),
+        )
+        .route(
+            "/api/scopes/{id}/blueprint/inspect",
+            post(scoped_blueprint_inspect),
+        )
+        .route(
+            "/api/scopes/{id}/blueprint/inspect/fix",
+            post(scoped_blueprint_inspect_fix),
+        )
+        .route(
+            "/api/scopes/{id}/blueprint/inspect/annotations",
+            post(scoped_blueprint_inspect_annotations),
         )
         .route("/api/scopes/{id}/generate", post(scoped_generate))
         .route(
@@ -1470,6 +1483,119 @@ async fn scoped_blueprint_check(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("blueprint check task failed: {error}"),
+        ),
+    }
+}
+
+/// Reads the selected issue ids from a fix/annotate JSON body; missing is empty.
+fn inspect_issue_ids(body: &Value) -> Vec<String> {
+    body.get("issueIds")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Runs the internal five-check Blueprint inspection; read-only.
+async fn scoped_blueprint_inspect(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let inspected = tokio::task::spawn_blocking(move || {
+        blueprint_inspect::inspect_scope(&store, Path::new(&root), &id)
+    })
+    .await;
+    match inspected {
+        Ok(Ok(inspection)) => Json(inspection).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not inspect blueprint: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("blueprint inspect task failed: {error}"),
+        ),
+    }
+}
+
+/// Applies selected deterministic repairs by issue id, then returns the fresh inspection.
+async fn scoped_blueprint_inspect_fix(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let issue_ids = inspect_issue_ids(&body);
+    let fixed = tokio::task::spawn_blocking(move || {
+        blueprint_inspect::fix_scope(&store, Path::new(&root), &id, &issue_ids)
+    })
+    .await;
+    match fixed {
+        Ok(Ok(outcome)) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            Json(json!({
+                "inspection": outcome.inspection,
+                "applied": outcome.applied,
+                "skipped": outcome.skipped,
+            }))
+            .into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::BAD_REQUEST,
+            format!("could not apply blueprint fixes: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("blueprint fix task failed: {error}"),
+        ),
+    }
+}
+
+/// Creates durable agent-authored annotations for selected review issues.
+async fn scoped_blueprint_inspect_annotations(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let issue_ids = inspect_issue_ids(&body);
+    let annotated = tokio::task::spawn_blocking(move || {
+        blueprint_inspect::annotate_scope(&store, Path::new(&root), &id, &issue_ids)
+    })
+    .await;
+    match annotated {
+        Ok(Ok(outcome)) => Json(json!({
+            "inspection": outcome.inspection,
+            "annotations": outcome.annotations,
+            "skipped": outcome.skipped,
+        }))
+        .into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::BAD_REQUEST,
+            format!("could not create blueprint annotations: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("blueprint annotation task failed: {error}"),
         ),
     }
 }

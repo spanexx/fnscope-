@@ -3821,3 +3821,116 @@ HTTP/wire additions:
   normalizes `trn_…` ids and status rows; `fetchAssistantTurnStatus` reads the status
   route.
 
+## 59. Blueprint inspection, anchored agent annotations and structured OpenCode observations (2026-12-27, additive)
+
+### Internal Blueprint inspection model
+
+The Blueprint Issues modal and `workspace.inspectBlueprint` read one server-owned model built
+from exactly the five deterministic watcher check families (`schema-empty:<id>`,
+`schema-relation-dangling:<schemaId>:<relationId>`, `draft-edge-dangling:<draftId>:<edgeId>`,
+`graph-unreviewed`, `annotations-active`). No additional failure bucket is invented.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintInspection {
+    pub issues: Vec<BlueprintIssue>,
+    pub checked: BlueprintCheckCounts, // rules is always 5
+    pub unreviewed_changes: usize,
+    pub active_annotations: usize,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintIssue {
+    pub id: String,        // stable check key equal to the watcher finding key
+    pub rule: String,      // schema-empty | schema-relation-dangling | draft-edge-dangling | graph-unreviewed | annotations-active
+    pub severity: String,  // error | warning | info
+    pub title: String,
+    pub detail: String,
+    pub target_kind: String, // schema | draft | project
+    pub target_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<AnnotationAnchor>,
+    pub auto_fixable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<BlueprintPatch>,
+}
+```
+
+`fnscope_core::inspect_blueprint(&BlueprintSnapshot, unreviewed_changes, active_annotations,
+project_id) -> BlueprintInspection` is pure and deterministic. Only `draft-edge-dangling` and
+`schema-relation-dangling` are auto-fixable: their `patch` is a complete PUT body with that
+dangling edge/relation removed. `BlueprintCheckCounts` is reused unchanged (`rules = 5`).
+`watchers::run_checks` maps this builder's issues to `WatcherFinding` (severity `warning` maps
+to `warn`; key, title and detail stay aligned).
+
+HTTP routes (additive, store-backed scopes only):
+
+- `POST /api/scopes/{id}/blueprint/inspect` -> `BlueprintInspection` (read-only).
+- `POST /api/scopes/{id}/blueprint/inspect/fix` with `{ "issueIds": [..] }` ->
+  `{ "inspection": BlueprintInspection, "applied": [..], "skipped": [..] }`. Each repair
+  re-reads the current schema/draft, removes the identified edge/relation and saves through
+  `upsert_schema`/`upsert_draft`, so several issues on one record merge instead of overwriting.
+- `POST /api/scopes/{id}/blueprint/inspect/annotations` with `{ "issueIds": [..] }` ->
+  `{ "inspection": BlueprintInspection, "annotations": [Annotation], "skipped": [..] }`. Issues
+  become durable `open` notes created only through `Store::create_annotation_note`
+  (`author = "agent"`, `authorKind = "agent"`), with the issue's optional sub-anchor; active
+  agent notes already carrying `Issue key: <id>` in the body are skipped. Source files are never
+  written and no annotation is resolved, dismissed or edited.
+
+Agent tool: `workspace.inspectBlueprint {}` (read-only, not mutating, advertised in plan mode and
+annotation turns; Code Mode hint `->{issues,checked}`) returns the same inspection payload.
+
+### Anchored agent annotations (store schema 30)
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationLineRange { pub start: usize, pub end: usize }
+
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationAnchor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_range: Option<AnnotationLineRange>,
+}
+
+pub struct Annotation {
+    // ...existing fields...
+    #[serde(default)]
+    pub author_kind: String, // user | agent; mirrors author for new rows
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<AnnotationAnchor>,
+}
+```
+
+Store schema 30 adds `author_kind TEXT NOT NULL DEFAULT 'user'` and `anchor_json TEXT` to
+`annotations` (ALTER when missing; existing rows backfill `author_kind` from `author`). Annotation
+target kinds now also allow `project` (used by `graph-unreviewed`/`annotations-active` notes).
+Anchors are trimmed; an empty anchor stores nothing; `lineRange` must be 1-based with
+`start <= end`. `annotation.note` accepts an optional `anchor` object (`afterStep`, `field`,
+`lineRange`) or the same keys flat, and advertises the `project` target kind. D-76 closure
+authority is unchanged: agents still cannot resolve, dismiss or edit annotations.
+
+### Structured OpenCode native tool observations
+
+OpenCode native tool parts (`read`, `edit`, `multiedit`, `write`, `patch`, `grep`, `bash`) now
+emit structured observation JSON when they complete, using the same shapes fnscope MCP tools
+already produce:
+
+- File edits/writes/patches: `{ path, linesAdded, linesRemoved, diff, created }` from
+  `state.metadata.diff`/`filediff.diff`, else a diff synthesized from `oldString`/`newString` or
+  write `content`; `created` is true when metadata reports `exists: false` or the diff is a new
+  file.
+- Shell runs: `{ shellId: "", command, output, exitCode }` (`exit`/`exitCode` from metadata,
+  else 1 on an error status).
+- Grep: `{ pattern, scope, glob, matches: [{ path, line, text }], count }`.
+
+Native action labels use quiet verbs (`Read  path [offset= limit=]`, `Edit  path`, `Write  path`,
+`Patch  path`, `Grep  pattern`) instead of the `Run  <tool>` fallback. Multi-file observation
+payloads (`{ changes: [...] }`) render as a grouped file card; a single `path` stays compatible.
+No event kind, route response shape or existing `data`-first payload is removed.
+

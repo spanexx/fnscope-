@@ -574,7 +574,7 @@ export default function AssistantComposer({
       {header ? <div className="mb-1.5">{header}</div> : null}
       <div
         className={`relative rounded-2xl border border-line bg-panel/90 shadow-[0_4px_18px_rgba(0,0,0,0.10)] transition-colors focus-within:border-accent/55 focus-within:shadow-[0_4px_22px_rgba(0,0,0,0.14)] ${
-          variant === 'floating' ? 'px-2.5 pb-2 pt-2' : 'px-3 pb-2 pt-2.5'
+          variant === 'floating' ? 'px-2.5 pb-2 pt-2' : 'px-3 pb-1.5 pt-2'
         }`}
       >
         <div
@@ -588,11 +588,11 @@ export default function AssistantComposer({
           title="Drag to resize the composer up or down; double-click for automatic height"
           onPointerDown={beginResize}
           onDoubleClick={resetAutoHeight}
-          className="absolute -top-1 left-1/2 h-2 w-14 -translate-x-1/2 cursor-ns-resize touch-none rounded-full bg-line-strong/70 opacity-60 transition-colors hover:bg-accent/70 hover:opacity-100"
+          className="absolute -top-0.5 left-1/2 h-1 w-10 -translate-x-1/2 cursor-ns-resize touch-none rounded-full bg-line-strong/60 opacity-55 transition-colors hover:bg-accent/70 hover:opacity-100"
         />
 
         {variant === 'docked' || scope ? (
-          <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-1.5 text-[10.5px] text-muted">
+          <div className="mb-1 flex min-w-0 flex-wrap items-center gap-1 text-[10.5px] text-muted">
             {scope ? (
               <span
                 className="inline-flex items-center gap-1 truncate font-mono text-[10px] text-faint"
@@ -604,7 +604,7 @@ export default function AssistantComposer({
             ) : null}
             {showAuto && autoContextRef ? (
               <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-line/70 bg-raised/70 px-1.5 py-0.5 text-[10px] text-muted">
-                <span className="text-faint">Focus</span>
+                <span className="text-faint">Focus:</span>
                 <button
                   type="button"
                   onClick={() => focusContextRef(autoContextRef)}
@@ -758,9 +758,9 @@ export default function AssistantComposer({
                   ? 'Queue this message for after the current turn · Shift+Enter for newline'
                   : 'Enter to send \u00b7 Shift+Enter for newline'
               }
-              className={`grid h-7 w-7 place-items-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed ${
+              className={`grid h-7 w-7 place-items-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed motion-reduce:transition-none ${
                 canSend
-                  ? 'border-accent bg-accent text-accent-ink hover:bg-accent/90'
+                  ? 'border-accent/80 bg-accent/90 text-accent-ink shadow-[inset_0_1px_0_rgb(255_255_255/0.12)] hover:bg-accent'
                   : 'border-line bg-raised text-faint disabled:opacity-45'
               }`}
             >

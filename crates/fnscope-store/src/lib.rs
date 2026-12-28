@@ -19,13 +19,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
     builtin_skill, builtin_skills, default_skill, is_builtin_skill_id, skill_folder_slug,
-    skill_slug, Annotation, AnnotationCounts, AnnotationDetail, AnnotationReply, BlueprintSnapshot,
-    CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch, DraftFnInput, DraftFnRecord,
-    DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge,
-    FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch,
-    PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField,
-    SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, TypeDefinition,
-    DEFAULT_SKILL_ID, GOAL_FILE_PATH,
+    skill_slug, Annotation, AnnotationAnchor, AnnotationCounts, AnnotationDetail, AnnotationReply,
+    BlueprintSnapshot, CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch, DraftFnInput,
+    DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord,
+    FnSchemaEdge, FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter,
+    PlanPatch, PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge,
+    SchemaField, SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb,
+    TypeDefinition, DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -1080,6 +1080,8 @@ impl Store {
                 body TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'open',
                 author TEXT NOT NULL DEFAULT 'user',
+                author_kind TEXT NOT NULL DEFAULT 'user',
+                anchor_json TEXT,
                 change_id TEXT,
                 resolved_by TEXT,
                 created_at TEXT NOT NULL,
@@ -1496,6 +1498,24 @@ impl Store {
             )?;
             transaction.commit()?;
             connection.pragma_update(None, "foreign_keys", "ON")?;
+        }
+        // Schema 30: explicit author kind plus optional sub-anchor columns on
+        // annotations. Existing rows belong to their recorded author and carry
+        // no anchor, so both columns are additive ALTERs.
+        let annotation_columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(annotations)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let has_author_kind = annotation_columns.iter().any(|name| name == "author_kind");
+        let has_anchor_json = annotation_columns.iter().any(|name| name == "anchor_json");
+        if !has_author_kind {
+            connection.execute_batch(
+                "ALTER TABLE annotations ADD COLUMN author_kind TEXT NOT NULL DEFAULT 'user';
+                 UPDATE annotations SET author_kind = CASE WHEN author = 'agent' THEN 'agent' ELSE 'user' END;",
+            )?;
+        }
+        if !has_anchor_json {
+            connection.execute_batch("ALTER TABLE annotations ADD COLUMN anchor_json TEXT;")?;
         }
         // Created after the v17 -> v18 rebuild because legacy event/trace tables lack session_id.
         connection.execute_batch(
@@ -6793,9 +6813,9 @@ impl Store {
         let target_kind = input.target_kind.trim().to_ascii_lowercase();
         if !matches!(
             target_kind.as_str(),
-            "schema" | "draft" | "function" | "type"
+            "schema" | "draft" | "function" | "type" | "project"
         ) {
-            bail!("annotation target kind must be schema, draft, function or type");
+            bail!("annotation target kind must be schema, draft, function, type or project");
         }
         let target_id = input.target_id.trim();
         if target_id.is_empty() {
@@ -6806,6 +6826,8 @@ impl Store {
         if title.is_empty() || body.is_empty() {
             bail!("annotation title and body are required");
         }
+        let anchor = normalize_annotation_anchor(input.anchor.as_ref())?;
+        let anchor_json = anchor.as_ref().map(serde_json::to_string).transpose()?;
         let id = new_assistant_id("annotation");
         let now = Utc::now().to_rfc3339();
         let connection = self.lock();
@@ -6813,8 +6835,8 @@ impl Store {
         connection.execute(
             "INSERT INTO annotations
              (project_id, id, target_kind, target_id, target_name, title, body, status, author,
-              change_id, resolved_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, NULL, NULL, ?9, ?9)",
+              author_kind, anchor_json, change_id, resolved_by, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, ?8, ?9, NULL, NULL, ?10, ?10)",
             params![
                 project_id,
                 id,
@@ -6828,6 +6850,7 @@ impl Store {
                 title,
                 body,
                 author,
+                anchor_json,
                 now,
             ],
         )?;
@@ -6845,6 +6868,8 @@ impl Store {
             body: body.to_owned(),
             status: "open".to_owned(),
             author: author.to_owned(),
+            author_kind: author.to_owned(),
+            anchor,
             change_id: None,
             resolved_by: None,
             created_at: now.clone(),
@@ -6868,7 +6893,7 @@ impl Store {
         };
         let sql = format!(
             "SELECT id, target_kind, target_id, target_name, title, body, status, author,
-                    change_id, resolved_by, created_at, updated_at
+                    change_id, resolved_by, created_at, updated_at, author_kind, anchor_json
              FROM annotations WHERE project_id = ?1{clause}
              ORDER BY created_at DESC, id DESC"
         );
@@ -6893,7 +6918,7 @@ impl Store {
         let annotation = connection
             .query_row(
                 "SELECT id, target_kind, target_id, target_name, title, body, status, author,
-                        change_id, resolved_by, created_at, updated_at
+                        change_id, resolved_by, created_at, updated_at, author_kind, anchor_json
                  FROM annotations WHERE project_id = ?1 AND id = ?2",
                 params![project_id, id],
                 annotation_from_row,
@@ -7887,8 +7912,60 @@ impl Store {
     }
 }
 
+/// Validates and trims an optional anchor; an empty anchor stores nothing.
+fn normalize_annotation_anchor(
+    anchor: Option<&AnnotationAnchor>,
+) -> Result<Option<AnnotationAnchor>> {
+    let Some(anchor) = anchor else {
+        return Ok(None);
+    };
+    let after_step = anchor
+        .after_step
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let field = anchor
+        .field
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let line_range = match anchor.line_range.as_ref() {
+        Some(range) => {
+            if range.start == 0 || range.end == 0 || range.end < range.start {
+                bail!("annotation line range must be 1-based with start <= end");
+            }
+            Some(range.clone())
+        }
+        None => None,
+    };
+    let normalized = AnnotationAnchor {
+        after_step,
+        field,
+        line_range,
+    };
+    Ok((!normalized.is_empty()).then_some(normalized))
+}
+
 /// Maps one annotation row (columns in canonical order) to the model.
 fn annotation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Annotation> {
+    let author: String = row.get(7)?;
+    let author_kind_raw: Option<String> = row.get(12)?;
+    let author_kind = author_kind_raw
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            if author.eq_ignore_ascii_case("agent") {
+                "agent".to_owned()
+            } else {
+                "user".to_owned()
+            }
+        });
+    let anchor_json: Option<String> = row.get(13)?;
+    let anchor = anchor_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<AnnotationAnchor>(raw).ok())
+        .filter(|anchor| !anchor.is_empty());
     Ok(Annotation {
         id: row.get(0)?,
         target_kind: row.get(1)?,
@@ -7897,7 +7974,9 @@ fn annotation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Annotation> 
         title: row.get(4)?,
         body: row.get(5)?,
         status: row.get(6)?,
-        author: row.get(7)?,
+        author,
+        author_kind,
+        anchor,
         change_id: row.get(8)?,
         resolved_by: row.get(9)?,
         created_at: row.get(10)?,
@@ -15516,5 +15595,152 @@ mod tests {
                 .len(),
             2
         );
+    }
+}
+
+#[cfg(test)]
+mod schema_thirty_tests {
+    use super::*;
+    use fnscope_model::{AnnotationAnchor, AnnotationLineRange, FnGraph};
+
+    #[test]
+    fn schema_thirty_adds_annotation_columns_and_round_trips_anchors() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-store-annotation-anchor-v30-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let root = dir.join("project");
+        fs::create_dir_all(&root).expect("project dir");
+        let db = root.join("fnscope.db");
+        {
+            let connection = Connection::open(&db).expect("seed old db");
+            connection
+                .execute_batch(
+                    "CREATE TABLE annotations (
+                        project_id INTEGER NOT NULL,
+                        id TEXT NOT NULL,
+                        target_kind TEXT NOT NULL,
+                        target_id TEXT NOT NULL,
+                        target_name TEXT,
+                        title TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'open',
+                        author TEXT NOT NULL DEFAULT 'user',
+                        change_id TEXT,
+                        resolved_by TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (project_id, id)
+                    );",
+                )
+                .expect("old annotations table");
+        }
+        let store = Store::open(&db).expect("open migrates schema 30");
+        let columns: Vec<String> = store
+            .lock()
+            .prepare("PRAGMA table_info(annotations)")
+            .expect("table info")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("columns")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("collect");
+        assert!(columns.iter().any(|name| name == "author_kind"));
+        assert!(columns.iter().any(|name| name == "anchor_json"));
+
+        store
+            .upsert_graph(
+                &root,
+                "proj",
+                "Proj",
+                "",
+                &FnGraph {
+                    tool: "fnscope".to_owned(),
+                    schema_version: "1.0.0".to_owned(),
+                    generated_at: "2026-12-27T00:00:00Z".to_owned(),
+                    root_dir: ".".to_owned(),
+                    functions: Vec::new(),
+                },
+            )
+            .expect("register project");
+        let created = store
+            .create_annotation_note(
+                &root,
+                &Annotation {
+                    target_kind: "draft".to_owned(),
+                    target_id: "dfn_load".to_owned(),
+                    target_name: Some("loadWallet".to_owned()),
+                    title: "Dangling draft edge".to_owned(),
+                    body: "Issue key: draft-edge-dangling:dfn_load:fse_bad".to_owned(),
+                    anchor: Some(AnnotationAnchor {
+                        after_step: Some("stp_1".to_owned()),
+                        field: Some("ownerId".to_owned()),
+                        line_range: Some(AnnotationLineRange { start: 10, end: 14 }),
+                    }),
+                    ..Annotation::default()
+                },
+            )
+            .expect("agent note");
+        assert_eq!(created.author, "agent");
+        assert_eq!(created.author_kind, "agent");
+
+        // A second project-level note without an anchor is valid too.
+        let project_note = store
+            .create_annotation_note(
+                &root,
+                &Annotation {
+                    target_kind: "project".to_owned(),
+                    target_id: "scope_demo".to_owned(),
+                    title: "Unreviewed graph changes".to_owned(),
+                    body: "Issue key: graph-unreviewed".to_owned(),
+                    ..Annotation::default()
+                },
+            )
+            .expect("project note");
+        assert!(project_note.anchor.is_none());
+
+        // Invalid line ranges are rejected before insert.
+        assert!(store
+            .create_annotation_note(
+                &root,
+                &Annotation {
+                    target_kind: "schema".to_owned(),
+                    target_id: "sch_a".to_owned(),
+                    title: "Bad range".to_owned(),
+                    body: "Bad range body".to_owned(),
+                    anchor: Some(AnnotationAnchor {
+                        line_range: Some(AnnotationLineRange { start: 5, end: 2 }),
+                        ..AnnotationAnchor::default()
+                    }),
+                    ..Annotation::default()
+                },
+            )
+            .is_err());
+
+        drop(store);
+        let reopened = Store::open(&db).expect("reopen store");
+        let loaded = reopened
+            .get_annotation(&root, &created.id)
+            .expect("read annotation")
+            .expect("annotation exists");
+        assert_eq!(loaded.author_kind, "agent");
+        let anchor = loaded.anchor.expect("anchor kept");
+        assert_eq!(anchor.after_step.as_deref(), Some("stp_1"));
+        assert_eq!(anchor.field.as_deref(), Some("ownerId"));
+        assert_eq!(
+            anchor.line_range,
+            Some(AnnotationLineRange { start: 10, end: 14 })
+        );
+        let listed = reopened
+            .list_annotations(&root, Some("active"))
+            .expect("list active");
+        assert_eq!(listed.len(), 2);
+        assert!(listed
+            .iter()
+            .any(|row| row.id == project_note.id && row.target_kind == "project"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

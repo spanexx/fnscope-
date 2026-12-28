@@ -5,7 +5,9 @@
 //! It can never approve a proposal or mutate the goal directly.
 
 use fnscope_agent::{spill, Tool, ToolCall, ToolResult, ToolSpec};
-use fnscope_model::{Annotation, PlanRecord, DEFAULT_SKILL_ID};
+use fnscope_model::{
+    Annotation, AnnotationAnchor, AnnotationLineRange, PlanRecord, DEFAULT_SKILL_ID,
+};
 use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -84,6 +86,43 @@ fn text_arg(call: &ToolCall, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
+}
+
+/// Reads an optional annotation sub-anchor (`afterStep`, `field`, `lineRange`).
+///
+/// Accepts the nested `anchor` object and the flat top-level keys so older
+/// callers and concise payloads both work. Invalid ranges are ignored rather
+/// than failing the note, because the store validates again on insert.
+fn anchor_arg(call: &ToolCall) -> Option<AnnotationAnchor> {
+    let nested = call.args.get("anchor").filter(|value| value.is_object());
+    let read = |key: &str| -> Option<String> {
+        nested
+            .and_then(|anchor| anchor.get(key))
+            .or_else(|| call.args.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let after_step = read("afterStep");
+    let field = read("field");
+    let range = nested
+        .and_then(|anchor| anchor.get("lineRange"))
+        .or_else(|| call.args.get("lineRange"));
+    let line_range = range.and_then(|value| {
+        let start = value.get("start").and_then(Value::as_u64)? as usize;
+        let end = value.get("end").and_then(Value::as_u64)? as usize;
+        if start == 0 || end == 0 || end < start {
+            return None;
+        }
+        Some(AnnotationLineRange { start, end })
+    });
+    let anchor = AnnotationAnchor {
+        after_step,
+        field,
+        line_range,
+    };
+    (!anchor.is_empty()).then_some(anchor)
 }
 
 /// Accepts constraints as a JSON string array or newline-separated text.
@@ -402,11 +441,28 @@ impl Tool for GoalTool {
             "annotation.note" => json!({
                 "type": "object",
                 "properties": {
-                    "targetKind": { "type": "string", "enum": ["schema", "draft", "function", "type"] },
+                    "targetKind": { "type": "string", "enum": ["schema", "draft", "function", "type", "project"] },
                     "targetId": { "type": "string" },
                     "targetName": { "type": "string" },
                     "title": { "type": "string" },
-                    "body": { "type": "string" }
+                    "body": { "type": "string" },
+                    "anchor": {
+                        "type": "object",
+                        "properties": {
+                            "afterStep": { "type": "string" },
+                            "field": { "type": "string" },
+                            "lineRange": {
+                                "type": "object",
+                                "properties": {
+                                    "start": { "type": "integer", "minimum": 1 },
+                                    "end": { "type": "integer", "minimum": 1 }
+                                },
+                                "required": ["start", "end"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "additionalProperties": false
+                    }
                 },
                 "required": ["targetKind", "targetId", "title", "body"],
                 "additionalProperties": false
@@ -786,6 +842,7 @@ impl Tool for GoalTool {
                     target_name: text_arg(call, "targetName"),
                     title,
                     body,
+                    anchor: anchor_arg(call),
                     ..Annotation::default()
                 };
                 match self.store.create_annotation_note(root, &note) {

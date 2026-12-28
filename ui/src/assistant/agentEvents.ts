@@ -21,6 +21,8 @@ export interface ScopeFileChange {
   added: number;
   removed: number;
   diff: string;
+  /** True only when the server reported the file as newly created. */
+  created?: boolean;
 }
 
 /** One shell call rendered as an OpenDevin-style terminal block. */
@@ -54,6 +56,8 @@ export interface ScopeEventStep {
   startedAt?: number;
   /** File change carried by a write/patch/generate observation. */
   file?: ScopeFileChange;
+  /** Every file change in one observation (a patch can touch several files). */
+  files?: ScopeFileChange[];
   /** Shell call carried by a `terminal.run` observation. */
   shell?: ScopeShellRun;
   /** Files or commands named by an approval request. */
@@ -79,33 +83,39 @@ function startedAt(event: AgentEventView): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-/** Parses a file diff out of an observation output object. */
-function fileChange(output: string): ScopeFileChange | undefined {
+/** Parses one file change from a JSON record; shared by list and single shapes. */
+function parseFileChange(value: Record<string, unknown>): ScopeFileChange | undefined {
+  const path = text(value.path);
+  const diff = text(value.diff);
+  const added = Number(value.linesAdded ?? 0);
+  const removed = Number(value.linesRemoved ?? 0);
+  const created = value.created === true || value.isNew === true;
+  // Unchanged/blocked entries have no diff and no counters; never show them.
+  if (!path || (!diff && added === 0 && removed === 0 && !created)) {
+    return undefined;
+  }
+  return {
+    path,
+    added: Number.isFinite(added) ? added : 0,
+    removed: Number.isFinite(removed) ? removed : 0,
+    diff,
+    ...(created ? { created: true } : {}),
+  };
+}
+
+/** Parses every file diff out of an observation output object. */
+function fileChanges(output: string): ScopeFileChange[] | undefined {
   if (!output) return undefined;
   try {
     const value = JSON.parse(output) as Record<string, unknown>;
     if (Array.isArray(value.changes)) {
-      const first = record(value.changes[0]);
-      const path = text(first.path);
-      if (path) {
-        return {
-          path,
-          added: Number(first.linesAdded ?? 0),
-          removed: Number(first.linesRemoved ?? 0),
-          diff: text(first.diff),
-        };
-      }
+      const changes = value.changes
+        .map((entry) => parseFileChange(record(entry)))
+        .filter((entry): entry is ScopeFileChange => Boolean(entry));
+      if (changes.length) return changes;
     }
-    const path = text(value.path);
-    const diff = text(value.diff);
-    if (path && (diff || value.linesAdded !== undefined)) {
-      return {
-        path,
-        added: Number(value.linesAdded ?? 0),
-        removed: Number(value.linesRemoved ?? 0),
-        diff,
-      };
-    }
+    const single = parseFileChange(value);
+    return single ? [single] : undefined;
   } catch {
     // Not a JSON object; no diff pill.
   }
@@ -234,7 +244,8 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const childScopeId = text(payload.childScopeId);
       const output = text(payload.output);
       const shell = shellRun(output);
-      const file = shell ? undefined : fileChange(output);
+      const files = shell ? undefined : fileChanges(output);
+      const file = files?.[0];
       return {
         id,
         kind: event.kind,
@@ -247,6 +258,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
         // A shell payload renders as a terminal block, never as raw JSON.
         ...(shell ? { shell } : output ? { output } : {}),
         ...(file ? { file } : {}),
+        ...(files ? { files } : {}),
       };
     }
     case 'Diagnostics': {
@@ -356,6 +368,7 @@ export function scopeEventSteps(
           ...(step.detail ? { detail: step.detail } : {}),
           ...(step.output && !step.shell ? { output: step.output } : {}),
           ...(step.file ? { file: step.file } : {}),
+          ...(step.files ? { files: step.files } : {}),
           ...(step.shell ? { shell: step.shell } : {}),
           ...(step.simulated ? { simulated: true } : {}),
           ...(step.childScopeId ? { childScopeId: step.childScopeId } : {}),

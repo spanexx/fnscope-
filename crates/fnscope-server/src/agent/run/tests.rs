@@ -1030,6 +1030,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "workspace.delete_temp_file",
         "workspace.generateCode",
         "workspace.getFunction",
+        "workspace.inspectBlueprint",
         "workspace.invokeFn",
         "workspace.list_dir",
         "workspace.patch_file",
