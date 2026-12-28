@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Modularity gate: black-box single-responsibility ratchet for crates/ and ui/src/.
+# Modularity gate: black-box single-responsibility ratchet for Rust/TS/JS/TSX/JSX
+# sources under crates/, ui/src/ and apps/desktop/src-tauri/src/.
 # Prints PASS/FAIL lines per violation, then MODULARITY_OK or MODULARITY_FAIL.
 # Run: bash scripts/check-modularity.sh [--self-test]
 set -euo pipefail
@@ -77,8 +78,9 @@ run_check() {
     if ! git -C "$root" rev-parse --verify -q "$base_ref" >/dev/null 2>&1; then
       record_fail "base: git ref '$base_ref' not found; cannot verify the debt ratchet"
     else
-      local -A base_ceiling=()
-      local base_manifest line bpath bmax bkind bextra
+      local -A base_ceiling=() base_exists=()
+      local base_manifest bpath bmax bkind bextra
+      local -a existing_paths=() base_tmp=''
       base_manifest="$(git -C "$root" show "$base_ref:$MANIFEST_REL" 2>/dev/null || true)"
       if [[ -n "$base_manifest" ]]; then
         while IFS=$' \t' read -r bpath bmax bkind bextra; do
@@ -88,13 +90,32 @@ run_check() {
           [[ "$bmax" =~ ^[0-9]+$ ]] && base_ceiling["$bpath"]="$bmax"
         done <<<"$base_manifest"
       fi
+      # One ls-tree + one archive instead of per-entry git invocations; the
+      # old loop spawned ~272 git processes and made local runs take a minute.
+      while IFS= read -r -d '' bpath; do
+        base_exists["$bpath"]=1
+      done < <(git -C "$root" ls-tree -r -z --name-only "$base_ref")
+      for path in "${!ceiling[@]}"; do
+        if [[ -n "${base_exists[$path]+x}" ]]; then
+          existing_paths+=("$path")
+        else
+          record_fail "$path: new debt entry; file did not exist in base '$base_ref'"
+        fi
+      done
+      if (( ${#existing_paths[@]} > 0 )); then
+        base_tmp="$(mktemp -d)"
+        if ! git -C "$root" archive "$base_ref" -- "${existing_paths[@]}" | tar -x -C "$base_tmp"; then
+          record_fail "base: could not extract base '$base_ref' files for the ratchet comparison"
+        fi
+      fi
       for path in "${!ceiling[@]}"; do
         max="${ceiling[$path]}"
-        if ! git -C "$root" cat-file -e "$base_ref:$path" 2>/dev/null; then
-          record_fail "$path: new debt entry; file did not exist in base '$base_ref'"
+        [[ -n "${base_exists[$path]+x}" ]] || continue
+        if [[ -z "$base_tmp" || ! -f "$base_tmp/$path" ]]; then
+          record_fail "$path: base '$base_ref' could not be read for the ratchet comparison"
           continue
         fi
-        base_lines="$(git -C "$root" show "$base_ref:$path" 2>/dev/null | awk 'END { print NR }')"
+        base_lines="$(awk 'END { print NR }' "$base_tmp/$path")"
         if (( max > base_lines )); then
           record_fail "$path: debt ceiling $max is above the $base_lines lines in base '$base_ref'"
         fi
@@ -106,6 +127,7 @@ run_check() {
           record_fail "$path: new debt entry not present in base manifest '$base_ref'"
         fi
       done
+      [[ -n "$base_tmp" ]] && rm -rf "$base_tmp"
     fi
   fi
 

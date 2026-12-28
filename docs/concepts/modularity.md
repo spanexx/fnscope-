@@ -100,14 +100,18 @@ and locally. It enforces:
   `scripts/modularity-debt.txt` with their current ceiling. Test helpers under
   `ui/scripts/` and generated `ui/dist` are outside this source scan.
 - **Ratchet:** the debt manifest may only shrink; a reduction below the
-  recorded ceiling fails until the manifest is tightened, and an entry for a
-  file now under the cap must be removed. The gate compares against the git
+  recorded ceiling fails until the manifest is tightened, and a `size` entry
+  for a file now under the cap must be removed (`boundary` entries are for
+  with-cap misplaced `ui/src/lib` files). The gate compares against the git
   base ref (`main` by default, `MODULARITY_BASE_REF` override): new debt paths
   and raised ceilings fail, including the initial bootstrap wave where debt is
   allowed only for files already at least that large in base. CI uses
   `github.event.before` on pushes to main and `main` on PRs; plain non-git
   export directories still get the hard cap and boundary rules but skip the
-  base-ref ratchet check.
+  base-ref ratchet check. The self-test covers oversize files, stale ceilings,
+  unlisted `ui/src/lib` domain files, boundary/size kind rules, CRLF manifests,
+  `.jsx`/desktop scans and the git ratchet (bootstrap existing debt, new-file
+  debt rejection, raised-ceiling rejection).
 - **Boundary rule:** new files directly in `ui/src/lib/` must be listed in the
   tiny cross-cutting allowlist; domain code belongs under its domain module
   (`ui/src/<domain>/`), never added to the generic bucket.
