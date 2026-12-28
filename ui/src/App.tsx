@@ -153,6 +153,7 @@ import {
   type PanelMode,
 } from './state/uiState';
 import { useWorkspacePanelBridge } from './state/useWorkspacePanelBridge';
+import { useQuoteRevealTarget } from './state/useQuoteRevealTarget';
 import { pickInitialScopeId, rememberScopeId } from './state/scope';
 import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';
@@ -931,15 +932,12 @@ function WorkspaceApp() {
     });
   }, [schemaEditor, draftEditor, ensurePanelReachable, closeFile]);
   const openAssistant = useCallback(() => openAssistantAt(null), [openAssistantAt]);
-  /** Reveal the assistant for a quoted file range without closing the editor. */
-  const revealAssistant = useCallback(() => {
-    setGoalOpen(false);
-    setWatchersOpen(false);
-    setWatchersInitialId(null);
-    void ensurePanelReachable('assistant').then((outcome) => {
-      if (outcome === 'docked') setAssistantOpen(true);
-    });
-  }, [ensurePanelReachable]);
+  /** Reveal Live Operator when enabled, otherwise the reachable Assistant panel. */
+  const revealQuoteTarget = useQuoteRevealTarget({
+    liveOperatorEnabled: ui.liveOperatorEnabled, assistantOpen, setAssistantOpen,
+    ensureAssistantReachable: () => ensurePanelReachable('assistant'),
+    setGoalOpen, setWatchersOpen, setWatchersInitialId,
+  });
   /** Watchers workspace hand-off: close the dialog, then reveal the assistant. */
   const openAssistantFromWatchers = useCallback(() => {
     setWatchersOpen(false);
@@ -2962,7 +2960,7 @@ function WorkspaceApp() {
         onFindingsChange={setBlueprintFindings}
         onShowTerminal={showTerminalSession}
         onOpenAssistant={openAssistant}
-        onRevealAssistant={revealAssistant}
+        onRevealQuote={revealQuoteTarget}
         screenSnapshot={screenSnapshot}
         contextHeader={contextHeader}
         view={view}
