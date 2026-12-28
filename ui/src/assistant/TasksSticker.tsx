@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, Sparkles, Square, X } from 'lucide-react';
 import type { ScopeTask } from './agentEvents';
-import { stickerPlacementLayout } from './stickerPlacement';
+import { useStickerDrag } from './stickerDrag';
 
 /**
  * Persistent tasks sticker: a compact tab on the assistant panel's left edge
@@ -39,7 +39,13 @@ export default function TasksSticker({
   }, [expanded]);
 
   if (!tasks.length) return null;
-  const layout = stickerPlacementLayout({ inline, panelOpen, panelWidth });
+  const { layout, dragHandlers } = useStickerDrag({
+    storageKey: 'tasks',
+    inline,
+    panelOpen,
+    panelWidth,
+    defaultTop: 128,
+  });
   // Collapsed, the sticker is the whole surface: never any task text. Edge
   // placement docks to the panel's outer edge (or viewport right); inline
   // placement pins it inside a floating or pop-out panel's left edge.
@@ -49,7 +55,7 @@ export default function TasksSticker({
       data-tasks-sticker={panelOpen ? 'docked' : 'floating'}
       data-tasks-sticker-placement={layout.placement}
       style={layout.style}
-      className={`${layout.rootClass} ${layout.placement === 'edge' ? 'top-24' : ''}`}
+      className={layout.rootClass}
     >
       {expanded ? (
         <section
@@ -105,12 +111,13 @@ export default function TasksSticker({
       ) : null}
       <button
         type="button"
+        {...dragHandlers}
         onClick={() => setExpanded((current) => !current)}
         aria-expanded={expanded}
         aria-controls="tasks-sticker-list"
         aria-label={expanded ? 'Hide tasks' : 'Show tasks'}
-        title={`${done}/${tasks.length} tasks`}
-        className={`${layout.buttonClass} inline-flex shrink-0 items-center gap-1 border border-line bg-panel/95 px-1.5 py-1 text-[10px] font-medium uppercase tracking-[0.06em] text-muted shadow-md backdrop-blur transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50`}
+        title={`${done}/${tasks.length} tasks · drag to move`}
+        className={`${layout.buttonClass} inline-flex shrink-0 items-center gap-1 border border-line bg-panel/95 px-1.5 py-1 text-[10px] font-medium uppercase tracking-[0.06em] text-muted shadow-md backdrop-blur transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${layout.draggable ? 'cursor-grab touch-none select-none active:cursor-grabbing' : ''}`}
       >
         <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
         <span>Tasks</span>

@@ -13,6 +13,12 @@ export function normalizeFilePath(value: string): string {
   return String(value || '').replace(/\\/g, '/').replace(/^\.?\//, '').replace(/\/+/g, '/');
 }
 
+/** True for Markdown files that get the inline rendered preview toggle. */
+export function isMarkdownPath(value: string): boolean {
+  const normalized = normalizeFilePath(value).toLowerCase();
+  return normalized.endsWith('.md') || normalized.endsWith('.markdown');
+}
+
 /** Human-readable API or runtime error text. */
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) return error.message;

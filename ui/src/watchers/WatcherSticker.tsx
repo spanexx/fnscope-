@@ -1,6 +1,6 @@
 import { Eye } from 'lucide-react';
 import type { WatcherScopeView } from './types';
-import { stickerPlacementLayout } from '../assistant/stickerPlacement';
+import { useStickerDrag } from '../assistant/stickerDrag';
 import { watcherStickerSummary, watcherStickerTargetId } from './presentation';
 
 /**
@@ -23,7 +23,13 @@ export default function WatcherSticker({
   const summary = watcherStickerSummary(rows);
   if (!rows.length) return null;
 
-  const layout = stickerPlacementLayout({ inline, panelOpen, panelWidth });
+  const { layout, dragHandlers } = useStickerDrag({
+    storageKey: 'watchers',
+    inline,
+    panelOpen,
+    panelWidth,
+    defaultTop: 168,
+  });
   const dotTone = summary.alert
     ? 'bg-err'
     : summary.running
@@ -44,14 +50,15 @@ export default function WatcherSticker({
       data-watcher-sticker-placement={layout.placement}
       data-watcher-sticker-target={watcherStickerTargetId(rows) ?? ''}
       style={layout.style}
-      className={`${layout.rootClass} ${layout.placement === 'edge' ? 'top-[132px]' : ''}`}
+      className={layout.rootClass}
     >
       <button
         type="button"
+        {...dragHandlers}
         onClick={onOpen}
         aria-label="Open Watchers"
-        title={title}
-        className={`${layout.buttonClass} inline-flex shrink-0 items-center gap-1 border border-line bg-panel/95 px-1.5 py-1 text-[10px] font-medium uppercase tracking-[0.06em] text-muted shadow-md backdrop-blur transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50`}
+        title={`${title} · drag to move`}
+        className={`${layout.buttonClass} inline-flex shrink-0 items-center gap-1 border border-line bg-panel/95 px-1.5 py-1 text-[10px] font-medium uppercase tracking-[0.06em] text-muted shadow-md backdrop-blur transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${layout.draggable ? 'cursor-grab touch-none select-none active:cursor-grabbing' : ''}`}
       >
         <Eye className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
         <span>Watchers</span>
