@@ -117,3 +117,8 @@ Next: push wave-7 PR stacked on #89 and link stack #86; then wave 8 extracts sto
 Action: Stacked branch `feature/modular-store-activity` on wave 7 (`d5d3ba4`). Extracted `breadcrumbs.rs` (123), `agent_events.rs` (259), `forget.rs` (119), `enrich_cache.rs` (97) and `breadcrumb_helpers.rs` (49) into `crates/fnscope-store/src/store/`. Store `lib.rs` tightened from 5,183 to 4,670 lines.
 Verification: `cargo fmt --all -- --check`; `cargo check -p fnscope-store --tests`; `cargo test -p fnscope-store --lib -- --test-threads=1` -> 104 passed; `bash scripts/check-modularity.sh` -> `MODULARITY_OK: scanned 470 files, 136 debt entries`; `bash scripts/check-culture.sh` -> `CULTURE_OK`.
 Next: push wave-8 PR stacked on #90 and link stack #86; then wave 9 extracts goal/skill domains and their file-writing helpers.
+
+### 18 — 2026-12-28T14:05 (wave 9 — store goal and skill domains)
+Action: Stacked branch `feature/modular-store-goals` on wave 8 (`243dec4`). Extracted `goal_helpers.rs` (185), `goals.rs` (394), `goal_history.rs` (135), `skills.rs` (334), `skill_helpers.rs` (77) and `goal_file_helpers.rs` (86) into `crates/fnscope-store/src/store/`. Store `lib.rs` tightened from 4,670 to 3,619 lines.
+Verification: `cargo fmt --all -- --check`; `cargo check -p fnscope-store --tests`; `cargo test -p fnscope-store --lib -- --test-threads=1` -> 104 passed; `bash scripts/check-modularity.sh` -> `MODULARITY_OK: scanned 476 files, 136 debt entries`; `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+Next: push wave-9 PR stacked on #91 and link stack #86; install the latest pushed stack build across browser/WSL CLI/Windows CLI/Tauri desktop for user inspection; then continue with waves 10+ (types/annotations/change-blueprints/plans/migrations).
