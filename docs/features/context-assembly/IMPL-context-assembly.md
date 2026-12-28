@@ -73,12 +73,13 @@ Inputs: `GRILL-context-assembly.txt`, `PRD-TRD-context-assembly.md`
 - [x] `node ui/scripts/check-ui.mjs`, `node --test ui/scripts/test-lib.mjs`
 - [x] `bash scripts/check-culture.sh`
 - [x] `bash scripts/check-modularity.sh`
-- [ ] `bash scripts/check-surfaces.sh` → `SURFACES_OK`
+- [x] `bash scripts/check-surfaces.sh` → `SURFACES_OK`
 - [x] Browser lane if a local browser is reachable; otherwise mark `PENDING`
   with the exact reason.
 
 ## Delivery
 
-- [ ] Single commit(s) on `feature/context-assembly`; PR from the branch; never
+- [x] Single commit(s) on `feature/context-assembly`; PR from the branch; never
   commit red.
-- [ ] Report: PR link, verified gates, pending surfaces, spill retention choice.
+- [x] Report: PR link https://github.com/spanexx/fnscope-/pull/111, verified gates, no
+  pending surfaces, capped spill-root retention choice.

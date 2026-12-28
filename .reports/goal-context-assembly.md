@@ -127,3 +127,19 @@ Verdict: fail -> fixed P1; pending verification.
 Failure class: adversarial quote line-number overflow + contract gaps found by critics.
 Pivot: validate quotes before arithmetic; report duplicate refs; align filename/contract; widen disclosure visibility.
 Next: rerun full tests, final browser lane, surfaces, commit/PR.
+
+### 6 — 2026-12-28T23:20
+Action: Re-ran full workspace tests after post-critic fixes: `cargo fmt --all -- --check` FMT_OK; `cargo test --workspace` 1151 passed, 0 failed (server lib 557); filtered `assistant_context` 31 passed, `part23` 3 passed, `fnscope-agent spill` 8 passed. UI rebuilt with stamp `f8b28d7c0e6e12ec`, `UI_CHECK_OK (252 source files)`, 244 UI tests passed. Final browser lane round: scope-only turn shows the disclosure badge (`6 deduped`), function turn with 45,000-char quote shows `Context sent: ... 6 deduped · 4 spilled → context-4.md` and spill file `/tmp/fnscope-spill/s4/context-4.md` (47,861 chars, 63 lines), console errors []. `check-modularity.sh` MODULARITY_OK, `check-culture.sh` CULTURE_OK. Committed c08ceb7 on `feature/context-assembly`, pushed branch, started Desktop workflow run 52398692364 for Windows CLI + Tauri artifacts, and started WSL CLI release install.
+Verification: local gates green; surfaces pending CI artifacts.
+Verdict: pass (local)
+Failure class: none
+Pivot: none.
+Next: install surfaces, check-surfaces SURFACES_OK, open PR, final docs, remove worktree.
+
+### 7 — 2026-12-28T23:35
+Action: Desktop workflow 52398692364 succeeded; downloaded `cli-windows-x64` and `desktop-windows-x64`, installed Windows CLI via `scripts/install-windows-cli.sh` and Tauri NSIS setup with `/S`; WSL CLI release install finished. `bash scripts/check-surfaces.sh` -> `SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri desktop all carry UI sources f8b28d7c0e6e12ec`. Opened PR #111 against `refactor/assistant-context` (PR #110 still open). Updated VERIFY/IMPL/ledger final evidence.
+Verification: `bash scripts/check-surfaces.sh` -> SURFACES_OK; git push docs commit pending; merge PR #110 + #111 stays with user.
+Verdict: pass
+Failure class: none
+Pivot: none.
+Next: commit/push final docs, remove worktree, confirm no leftover servers/ports.

@@ -1,7 +1,8 @@
 # VERIFY — unified assistant context assembly (zero duplicates, zero silent loss)
 
 Pack: `context-assembly`
-Branch: `feature/context-assembly` (stacked on open PR #110 `refactor/assistant-context`)
+Branch: `feature/context-assembly` (PR #111, stacked on open PR #110 `refactor/assistant-context`)
+Status: implemented and verified; human merge gates remain (PR #110 and #111).
 
 ## Acceptance evidence
 
@@ -18,7 +19,16 @@ Branch: `feature/context-assembly` (stacked on open PR #110 `refactor/assistant-
 | UI helper tests | `node --test ui/scripts/test-lib.mjs` | 244 passed, 0 failed |
 | Modularity | `bash scripts/check-modularity.sh` | `MODULARITY_OK: scanned 678 files, 60 debt entries (hard cap 450 lines)` |
 | Culture | `bash scripts/check-culture.sh` | `CULTURE_OK` |
-| Surfaces | `bash scripts/check-surfaces.sh` | PENDING |
+| Surfaces | `bash scripts/check-surfaces.sh` | `SURFACES_OK` (browser, WSL CLI, Windows CLI, Tauri desktop all `f8b28d7c0e6e12ec`) |
+
+### Surface rebuild evidence
+
+Desktop workflow run `52398692364` on `feature/context-assembly` (`publish=false`) built
+`cli-windows-x64` and `desktop-windows-x64`. Installed the Windows CLI with
+`scripts/install-windows-cli.sh` (stamp `f8b28d7c0e6e12ec`) and the Tauri NSIS installer with
+`/S` (stamp `f8b28d7c0e6e12ec`); rebuilt/installed the WSL CLI with `cargo install --path
+crates/fnscope-cli --locked --force --root ~/.local`. `check-surfaces.sh` then printed
+`SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri desktop all carry UI sources f8b28d7c0e6e12ec`.
 
 ### Environment note for the full workspace run
 
