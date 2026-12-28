@@ -795,6 +795,35 @@ mark {
   }
 }
 
+/*
+ * Assistant layout: the panel is a size container so the transcript, GO DEEPER
+ * row and composer share one centered readable column on wide/detached panels
+ * (about 62% max width) while docked panels stay edge to edge. The sticker bar
+ * disappears when empty and is replaced by the left side rail at rail width.
+ */
+#fnscope-assistant-panel {
+  container-type: inline-size;
+  container-name: assistant-panel;
+}
+
+.assistant-col {
+  width: 100%;
+  min-width: 0;
+  margin-inline: auto;
+}
+
+@container assistant-panel (min-width: 900px) {
+  .assistant-col {
+    /* 62% of the assistant container itself, so the side rail never shrinks it. */
+    max-width: 62cqw;
+    min-width: 520px;
+  }
+}
+
+.assistant-sticker-bar:empty {
+  display: none;
+}
+
 /* Flashcards-style JSON preview: read-only, wrapped, and quiet inside a pane. */
 .json-preview {
   margin: 0;

@@ -1,0 +1,133 @@
+# GRILL — assistant UI upgrade + Blueprint Issues modal
+
+Status: Locked
+Date: 2026-12-27
+Owner: assistant-ui-upgrade pack
+Decisions by: agent (delegated by user, 2026-12-27)
+Human gates waived by user, 2026-12-27: commit and push `feature/assistant-ui-upgrade` to build
+and install the Windows desktop app via the existing `Desktop` workflow (`publish=false`) from
+this revision. No merge or release is authorized.
+Source: user request in session 2026-12-27 plus nine reference mockups in the
+`assistant-new-look` folder (design structure only; palette stays FN Scope)
+
+No remaining open questions.
+
+## User request (verbatim excerpt)
+
+> Implement the **FN Scope Assistant UI Upgrade** and **Blueprint Issues Modal** to match the
+> attached reference mockups—combining **OpenCode's calm, borderless action-stream structure**
+> with **FN Scope's existing warm dark graphite and amber visual identity**.
+> ...
+> First, you have to make a plan, choose what you should want to take in in the images I have
+> given to you, and then start building on it. ... some of the things I want it actually to be
+> something that would be handled like internal, like the one I said about the inspect. If you
+> look at the inspect, you will see that I have created a new model for the inspect and I have
+> included in the prompt how the inspect blueprint should work.
+
+## Locked answers
+
+Q: Which palette wins when the mockups and FN Scope disagree?
+A: FN Scope's warm dark graphite + amber tokens (`--bg`, `--surface`, `--panel`, `--raised`,
+`--wash`, `--active`, `--line`, `--line-strong`, `--ink`, `--muted`, `--faint`, `--accent`,
+`--info`, `--ok`, `--warn`, `--err`) stay unchanged. Only structure, spacing and hierarchy are
+taken from the mockups.
+WHY: The user asked for OpenCode's calm borderless stream structure inside FN Scope's identity,
+not a palette migration to OpenCode's cooler blue-charcoal.
+SOURCE: user request "Core Visual, Architecture & Safety Constraints"; `ui/src/input.css`.
+
+Q: Do the five canvas views or `ScreenSnapshot` change?
+A: No. `ViewId` stays `story | map | split | raw | node`; `ScreenSnapshot` is untouched.
+WHY: Locked contract; the upgrade is presentation and additive inspect/annotation plumbing.
+SOURCE: user request; `ui/src/lib/viewId.ts`; contract §33.
+
+Q: Where does Blueprint inspection live?
+A: It is a server-owned model, not a client-only guess: `BlueprintInspection` /
+`BlueprintIssue` in `fnscope-model`, pure deterministic builder in
+`fnscope-core/src/blueprint_inspect.rs`, `POST /api/scopes/{id}/blueprint/inspect` plus
+`POST /api/scopes/{id}/blueprint/inspect/fix` and `POST /api/scopes/{id}/blueprint/inspect/annotations`
+routes, and the read-only `workspace.inspectBlueprint` agent tool.
+WHY: The user said inspect should be handled internally like a real model; the same facts must
+feed the panel strip, the modal, the assistant tool and tests from one source.
+SOURCE: user request "Blueprint Issues Modal" and "handled like internal"; `watchers.rs::run_checks`.
+
+Q: Which deterministic checks does Inspect run?
+A: Exactly the five existing watcher checks and no invented buckets:
+`schema-empty:<id>`, `schema-relation-dangling:<schemaId>:<relationId>`,
+`draft-edge-dangling:<draftId>:<edgeId>`, `graph-unreviewed`, `annotations-active`.
+WHY: The user explicitly listed those five and said "without inventing extra failure buckets";
+the watcher check and Inspect share one implementation so they cannot drift.
+SOURCE: user request "Deterministic check scope"; `crates/fnscope-server/src/watchers.rs`.
+
+Q: What is auto-fixable?
+A: Only the reversible repairs that follow directly from a dangling reference:
+`draft-edge-dangling` removes that dangling edge from its draft, and `schema-relation-dangling`
+removes that dangling relation from its schema. `schema-empty`, `graph-unreviewed` and
+`annotations-active` need review.
+WHY: The user named "pruning dangling draft edges" as the example; wiring a guessed inverse
+relation is not implied by any of the five checks and would invent a bucket. Each fix is a
+complete PUT body computed from the current record, applied server-side by issue id so two
+dangling edges on one draft combine instead of clobbering each other.
+SOURCE: user request "Apply Auto-Fixes"; `crates/fnscope-core/src/blueprint_check.rs`.
+
+Q: What does "+ Create Annotation" write, and who may resolve it?
+A: `POST /api/scopes/{id}/blueprint/inspect/annotations` recomputes the inspection from stored
+state and creates durable rows in the shared `annotations` table through
+`create_annotation_note`: `author = "agent"`, `authorKind = "agent"`, status `open`, with
+`anchor: { afterStep?, field?, lineRange? }`. Active duplicates for the same issue are skipped.
+No source file is mutated; no resolved/dismissed row is touched; human Resolve/Dismiss and
+verified Change Blueprint apply keep closure authority (D-76).
+WHY: The annotation has to survive reload, be discoverable by `@annotation` and watchers, and
+carry a sub-anchor without handing agents resolve authority.
+SOURCE: user request "Needs review / Annotation"; D-76; contract §49.
+
+Q: What does Dismiss do on info rows?
+A: It hides that info row in the current modal session only; it never resolves annotations or
+marks graph changes reviewed. `graph-unreviewed` is cleared by reviewing changes through the
+existing ledger UI; `annotations-active` by triaging annotations.
+WHY: The user asked for Dismiss on info items but closure authority stays with the human's
+existing review actions; a modal shortcut must not silently mark work reviewed.
+SOURCE: user request; D-76; `crates/fnscope-server/src/annotations.rs`.
+
+Q: How does MODE in the session popover behave?
+A: It renders `MCP | Both | CLI | Code` from `aiSettings.toolMode`, saves through
+`PUT /api/ai/settings` (`saveToolMode`), and disables itself with the env note when
+`FNSCOPE_OPENCODE_TOOL_MODE` overrides the saved value. The server already respawns the
+OpenCode sidecar when the generated config (including tool mode) differs.
+WHY: The mockup's segmented switch must honor the real setting and the server's sidecar
+respawn rule instead of a fake local toggle.
+SOURCE: user request "MODE segmented switch"; `lib/toolMode.ts`; `opencode.rs::ensure_sidecar`.
+
+Q: How is the real tool output obtained for file cards, shell/test blocks and searches?
+A: OpenCode's native `read`/`edit`/`write`/`patch`/`grep`/`bash` tool parts are enriched in
+`opencode.rs` into the same structured observation JSON fnscope MCP tools already emit:
+file changes `{ path, diff, linesAdded, linesRemoved, created }`, shell runs
+`{ shellId, command, output, exitCode }`, and search runs `{ pattern, scope, matches }`.
+WHY: The current UI receives opaque `Edit applied successfully.` text and raw
+`NativeCommandError` dumps because native OpenCode outputs bypass the structured path.
+SOURCE: `opencode.rs::observation_output`; `agentEvents.ts::fileChange/shellRun`.
+
+Q: Where do the TASKS / WATCHERS stickers go?
+A: Docked / narrow panels keep the compact sticker row along the panel edge/bar; a detached or
+wide panel (`>= 900px` container) hides them and renders a dedicated left side rail with live
+Tasks, Watchers and Blueprint State so stickers never overlap transcript text.
+WHY: The user named the detached wide-mode left-edge overlap as the defect to fix.
+SOURCE: user request "Docked vs. Detached"; `TasksSticker.tsx`; `WatcherSticker.tsx`.
+
+Q: What about streaming invariants, motion and session isolation?
+A: Single-active-spinner `ThoughtCompleted` settlement, `ResizeObserver` snap-to-bottom,
+Stop/cancel cleanup, export parity, disjoint token buckets and ToolMode switching stay intact;
+all animations honor `prefers-reduced-motion`; `watcher:<id>` sessions stay isolated from
+`main` and read-only/watcher sessions never get mutating annotation authority.
+WHY: These are verified existing invariants and locked safety boundaries.
+SOURCE: user request "Verification & Gates"; D-75; D-76; `AssistantProvider.tsx`; `agentEvents.ts`.
+
+## Rejected alternatives
+
+- Recoloring the app to OpenCode's charcoal-blue palette — rejected by the identity constraint.
+- A client-only inspect that re-derives checks from loaded schemas — rejected because findings
+  would disagree with watcher checks and could not carry authoritative fix patches.
+- Letting the modal create `author = "user"` annotations or call `resolve` — rejected: the
+  user asked for durable `author_kind = "agent"` triage notes without bypassing Change Blueprint
+  preview/approval or D-76 closure authority.
+- Applying per-issue patches with repeated client PUTs — rejected: two dangling edges on the
+  same draft would overwrite each other; the server merges repairs by issue id instead.

@@ -25,6 +25,9 @@ import type {
   AssistantTokenCeiling,
   AssistantTurnStatusResponse,
   AssistantUsage,
+  BlueprintInspectAnnotateResult,
+  BlueprintInspectFixResult,
+  BlueprintInspection,
   CreateProjectPayload,
   DraftFnRecord,
   EnvRuntime,
@@ -77,6 +80,11 @@ import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
 import { normalizeSchemaLinks, type FunctionSchemaLink } from './lib/schemaLinks';
 import { normalizeSchemaRecord } from './lib/schema';
 import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
+import {
+  normalizeBlueprintInspectAnnotate,
+  normalizeBlueprintInspection,
+  normalizeBlueprintInspectFix,
+} from './lib/blueprintInspect';
 import {
   normalizeSkill,
   normalizeSkillList,
@@ -635,6 +643,55 @@ export async function fetchBlueprintCheck(
   if (!url) return normalizeBlueprintCheck(null);
   const raw = await requestJsonDetailed(url, { method: 'POST', signal });
   return normalizeBlueprintCheck(raw);
+}
+
+function blueprintInspectUrl(scope: ScopeDescriptor, suffix = ''): string {
+  if (scope.compatibility) {
+    throw new Error('Blueprint inspection is unavailable in compatibility mode');
+  }
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/blueprint/inspect${suffix}`;
+}
+
+/** Runs the internal five-check Blueprint inspection; read-only. */
+export async function fetchBlueprintInspect(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<BlueprintInspection> {
+  const raw = await requestJsonDetailed(blueprintInspectUrl(scope), {
+    method: 'POST',
+    signal,
+  });
+  return normalizeBlueprintInspection(raw);
+}
+
+/** Applies selected deterministic repairs and returns the refreshed inspection. */
+export async function applyBlueprintInspectFixes(
+  scope: ScopeDescriptor,
+  issueIds: string[],
+  signal?: AbortSignal
+): Promise<BlueprintInspectFixResult> {
+  const raw = await requestJsonDetailed(blueprintInspectUrl(scope, '/fix'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ issueIds }),
+    signal,
+  });
+  return normalizeBlueprintInspectFix(raw);
+}
+
+/** Creates durable agent-authored annotation notes for selected review issues. */
+export async function createBlueprintInspectAnnotations(
+  scope: ScopeDescriptor,
+  issueIds: string[],
+  signal?: AbortSignal
+): Promise<BlueprintInspectAnnotateResult> {
+  const raw = await requestJsonDetailed(blueprintInspectUrl(scope, '/annotations'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ issueIds }),
+    signal,
+  });
+  return normalizeBlueprintInspectAnnotate(raw);
 }
 
 /** Reads the workspace-wide breadcrumb trace for one symbol. */

@@ -60,7 +60,7 @@ function asSeverity(value: unknown): BlueprintSeverity | null {
 }
 
 /** A malformed or partial body must not reach the callers as a typed result. */
-function normalizePatch(value: unknown): BlueprintPatch | undefined {
+export function normalizeBlueprintPatch(value: unknown): BlueprintPatch | undefined {
   if (!isRecord(value)) return undefined;
   const resource = asString(value.resource).trim().toLowerCase();
   const id = asString(value.id).trim();
@@ -79,7 +79,7 @@ function normalizeFinding(value: unknown): BlueprintFinding | null {
   const message = asString(value.message).trim();
   // Every field the panel renders is required; a finding without one is dropped.
   if (!id || !severity || !rule || !targetKind || !message) return null;
-  const patch = normalizePatch(value.patch);
+  const patch = normalizeBlueprintPatch(value.patch);
   return {
     id,
     severity,

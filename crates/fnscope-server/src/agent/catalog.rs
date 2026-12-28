@@ -95,6 +95,7 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "workspace.search_file"
                     | "workspace.delete_temp_file"
                     | "workspace.checkBlueprint"
+                    | "workspace.inspectBlueprint"
                     | "workspace.invokeFn"
                     | "flow.run"
                     | "workspace.searchFunctions"
@@ -139,6 +140,7 @@ pub fn tools_for_annotation_turn() -> Vec<ToolSpec> {
                     | "workspace.search_file"
                     | "workspace.delete_temp_file"
                     | "workspace.checkBlueprint"
+                    | "workspace.inspectBlueprint"
                     | "workspace.searchFunctions"
                     | "workspace.getFunction"
                     | "workspace.traceSymbol"
@@ -597,14 +599,31 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "annotation.note",
-            "Create a new open annotation note authored by the assistant for follow-up work.",
+            "Create a new open annotation note authored by the assistant for follow-up work, optionally anchored to a draft step, schema field or source line range.",
             object(
                 json!({
-                    "targetKind": { "type": "string", "enum": ["schema", "draft", "function", "type"] },
+                    "targetKind": { "type": "string", "enum": ["schema", "draft", "function", "type", "project"] },
                     "targetId": { "type": "string" },
                     "targetName": { "type": "string" },
                     "title": { "type": "string" },
-                    "body": { "type": "string" }
+                    "body": { "type": "string" },
+                    "anchor": {
+                        "type": "object",
+                        "properties": {
+                            "afterStep": { "type": "string" },
+                            "field": { "type": "string" },
+                            "lineRange": {
+                                "type": "object",
+                                "properties": {
+                                    "start": { "type": "integer", "minimum": 1 },
+                                    "end": { "type": "integer", "minimum": 1 }
+                                },
+                                "required": ["start", "end"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "additionalProperties": false
+                    }
                 }),
                 &["targetKind", "targetId", "title", "body"],
             ),
@@ -794,6 +813,11 @@ fn all_tools() -> Vec<ToolSpec> {
         def(
             "workspace.checkBlueprint",
             "Run the blueprint audit.",
+            object(json!({}), &[]),
+        ),
+        def(
+            "workspace.inspectBlueprint",
+            "Run the five deterministic Blueprint triage checks and return issues with optional auto-fix patches.",
             object(json!({}), &[]),
         ),
         def(

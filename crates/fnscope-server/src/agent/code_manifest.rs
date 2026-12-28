@@ -30,11 +30,11 @@ const BUILD_INTRO: &str = "Code Mode (build, `code.run` only): `[mut]` runs; per
 const PLAN_INTRO: &str = "Code Mode (plan, `code.run` only): `[mut]` blocked; reads and `[ui]` run. ONE JavaScript script per task/phase: `await` calls, ids in locals, return one JSON summary - no schema dumps or full lists.";
 
 /// Cross-tool scripting rules; schemas live in the index, not in this text.
-const CALL_RULES: &str = "- try/catch risky calls; `err` has kind, hint and message.\n\
-- Index = argument truth; `fnscope.describe('ns.tool')` only if unclear or validation fails.\n\
+const CALL_RULES: &str = "- try/catch risky calls; `err` has kind, hint, message.\n\
+- Index = argument truth; `fnscope.describe` only if unclear or invalid.\n\
 - Multi-step workflows, gotchas and return shapes (including `workspace.read_file`): `await fnscope.skill.get({skillId:'fnscope-code'})` once first; skip simple reads.\n\
-- QuickJS: no filesystem, network, process or import APIs.\n\
-- SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call(name,args)`; `fnscope.list()`->`[{name,mutating,summary}]`; `fnscope.index`.";
+- QuickJS: no fs, network, process or imports.\n\
+- SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call(name,args)`; `fnscope.list()`->`[{name,mutating}]`; `fnscope.index`.";
 
 /// Renders the complete `code.run` description: terse usage rules plus the
 /// auto-generated compact typed signature index filtered by the session allowlist.
@@ -125,6 +125,7 @@ fn return_hint(name: &str) -> Option<&'static str> {
         "workspace.read_file" => Some("->{path,text,truncated}"),
         "workspace.list_dir" => Some("->{entries:str[]}"),
         "workspace.checkBlueprint" => Some("->{findings:Finding[],checked}"),
+        "workspace.inspectBlueprint" => Some("->{issues,checked}"),
         "plan.upsert" => Some("->{planId,title,patchCount}"),
         "tools.discover" => Some("->{tools,missing}"),
         _ => None,

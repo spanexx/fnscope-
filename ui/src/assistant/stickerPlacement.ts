@@ -23,10 +23,12 @@ export function stickerPlacementLayout({
   panelWidth,
 }: StickerPlacementInput): StickerPlacementLayout {
   if (inline) {
+    // Inline stickers live in the panel's sticker bar; their popovers float
+    // below the button so opening one never reflows or pushes the transcript.
     return {
       placement: 'inline',
-      rootClass: 'absolute left-0 z-30 flex flex-row-reverse items-start',
-      panelClass: 'ml-1',
+      rootClass: 'relative z-30 flex flex-row-reverse items-start',
+      panelClass: 'absolute left-0 top-full z-40 mt-1',
       buttonClass: 'rounded-r-md border-l-0',
       style: undefined,
     };

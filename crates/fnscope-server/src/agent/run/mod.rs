@@ -20,7 +20,7 @@ use crate::agent::stream;
 use crate::agent::tools::app::frontend_tools;
 use crate::agent::tools::blueprint::{
     CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, GetDraftTool, GetSchemaTool,
-    ListDraftsTool, ListSchemasTool, UpsertDraftTool, UpsertSchemaTool,
+    InspectBlueprintTool, ListDraftsTool, ListSchemasTool, UpsertDraftTool, UpsertSchemaTool,
 };
 use crate::agent::tools::filesystem::{
     DeleteTempFileTool, ListDirTool, PatchFileTool, ReadFileTool, SearchFileTool, WriteFileTool,
@@ -518,6 +518,10 @@ fn build_registry_with_code(
         )));
     }
     registry.register(Box::new(CheckBlueprintTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(InspectBlueprintTool::new(
         root.to_path_buf(),
         Arc::clone(store),
     )));

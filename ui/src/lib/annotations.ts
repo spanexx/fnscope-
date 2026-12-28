@@ -4,9 +4,9 @@
  * move only their own notes between `open` and `in_progress`. They can never
  * resolve, dismiss or edit annotations.
  */
-import type { ContextRef } from './types';
+import type { AnnotationAnchor, ContextRef } from './types';
 
-/** One user-owned annotation attached to a schema, draft, function or type. */
+/** One annotation attached to a schema, draft, function, type or project. */
 export interface Annotation {
   id: string;
   targetKind: string;
@@ -16,6 +16,10 @@ export interface Annotation {
   body: string;
   status: string;
   author: string;
+  /** Explicit author kind (`user` or `agent`); mirrors `author` for new rows. */
+  authorKind?: string;
+  /** Optional sub-target (`afterStep`, `field`, `lineRange`). */
+  anchor?: AnnotationAnchor;
   changeId?: string;
   resolvedBy?: string;
   createdAt?: string;
@@ -62,6 +66,32 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+/** Validates an optional sub-anchor; junk fields are dropped, never guessed. */
+export function normalizeAnnotationAnchor(value: unknown): AnnotationAnchor | undefined {
+  if (!isRecord(value)) return undefined;
+  const afterStep = text(value.afterStep);
+  const field = text(value.field);
+  let lineRange: { start: number; end: number } | undefined;
+  if (isRecord(value.lineRange)) {
+    const start = Number(value.lineRange.start);
+    const end = Number(value.lineRange.end);
+    if (
+      Number.isFinite(start) &&
+      Number.isFinite(end) &&
+      start >= 1 &&
+      end >= start
+    ) {
+      lineRange = { start: Math.floor(start), end: Math.floor(end) };
+    }
+  }
+  const anchor: AnnotationAnchor = {
+    ...(afterStep ? { afterStep } : {}),
+    ...(field ? { field } : {}),
+    ...(lineRange ? { lineRange } : {}),
+  };
+  return afterStep || field || lineRange ? anchor : undefined;
+}
+
 /** Validates one annotation from route or JSON input. */
 export function normalizeAnnotation(value: unknown): Annotation | null {
   const raw = isRecord(value) && isRecord(value.annotation) ? value.annotation : value;
@@ -69,6 +99,9 @@ export function normalizeAnnotation(value: unknown): Annotation | null {
   const id = text(raw.id);
   const title = text(raw.title);
   if (!id || !title) return null;
+  const author = text(raw.author) || 'user';
+  const authorKind = text(raw.authorKind) || author;
+  const anchor = normalizeAnnotationAnchor(raw.anchor);
   return {
     id,
     targetKind: text(raw.targetKind) || 'schema',
@@ -77,7 +110,9 @@ export function normalizeAnnotation(value: unknown): Annotation | null {
     title,
     body: text(raw.body),
     status: text(raw.status) || 'open',
-    author: text(raw.author) || 'user',
+    author,
+    authorKind,
+    ...(anchor ? { anchor } : {}),
     ...(text(raw.changeId) ? { changeId: text(raw.changeId) } : {}),
     ...(text(raw.resolvedBy) ? { resolvedBy: text(raw.resolvedBy) } : {}),
     ...(text(raw.createdAt) ? { createdAt: text(raw.createdAt) } : {}),
@@ -146,8 +181,11 @@ export function isActiveAnnotation(annotation: Pick<Annotation, 'status'>): bool
 }
 
 /** True when the assistant authored this annotation note. */
-export function isAgentAnnotation(annotation: Pick<Annotation, 'author'>): boolean {
-  return annotation.author.trim().toLowerCase() === 'agent';
+export function isAgentAnnotation(
+  annotation: Pick<Annotation, 'author'> & { authorKind?: string }
+): boolean {
+  const kind = annotation.authorKind?.trim().toLowerCase() || annotation.author.trim().toLowerCase();
+  return kind === 'agent';
 }
 
 /** Badge text that distinguishes assistant-authored notes from human intent. */

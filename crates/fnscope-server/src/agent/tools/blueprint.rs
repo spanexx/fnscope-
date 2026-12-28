@@ -536,6 +536,67 @@ impl Tool for CheckBlueprintTool {
     }
 }
 
+/// Runs the internal five-check Blueprint inspection (read-only triage).
+pub struct InspectBlueprintTool {
+    root: PathBuf,
+    store: Arc<Store>,
+}
+
+impl InspectBlueprintTool {
+    /// Builds the tool for one project root.
+    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+        Self {
+            root: root.into(),
+            store,
+        }
+    }
+}
+
+impl Tool for InspectBlueprintTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "workspace.inspectBlueprint",
+            "Run the five deterministic Blueprint triage checks (schema-empty, dangling schema relations and draft edges, unreviewed graph changes, active annotations) and return issues with optional auto-fix patches.",
+            &[],
+        )
+    }
+
+    fn execute(&self, _call: &ToolCall) -> ToolResult {
+        let snapshot = match self.store.blueprint_snapshot(&self.root) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return ToolResult::failed(format!("could not load the blueprint: {error}"))
+            }
+        };
+        let unreviewed = self
+            .store
+            .list_project_changes(&self.root, true, 50)
+            .map(|(_, changes)| changes.len())
+            .unwrap_or(0);
+        let active = self
+            .store
+            .annotation_counts(&self.root)
+            .map(|counts| counts.active)
+            .unwrap_or(0);
+        let inspection = fnscope_core::inspect_blueprint(&snapshot, unreviewed, active, "project");
+        let auto_fixable = inspection
+            .issues
+            .iter()
+            .filter(|issue| issue.auto_fixable)
+            .count();
+        let summary = format!(
+            "{} issue(s): {} auto-fixable, {} need review",
+            inspection.issues.len(),
+            auto_fixable,
+            inspection.issues.len().saturating_sub(auto_fixable)
+        );
+        ToolResult::done(
+            summary,
+            serde_json::to_value(inspection).unwrap_or(Value::Null),
+        )
+    }
+}
+
 /// Lists every schema in the blueprint, always available to the model.
 pub struct ListSchemasTool {
     root: PathBuf,

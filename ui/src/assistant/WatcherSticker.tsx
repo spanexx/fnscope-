@@ -44,7 +44,7 @@ export default function WatcherSticker({
       data-watcher-sticker-placement={layout.placement}
       data-watcher-sticker-target={watcherStickerTargetId(rows) ?? ''}
       style={layout.style}
-      className={`${layout.rootClass} top-[132px]`}
+      className={`${layout.rootClass} ${layout.placement === 'edge' ? 'top-[132px]' : ''}`}
     >
       <button
         type="button"
