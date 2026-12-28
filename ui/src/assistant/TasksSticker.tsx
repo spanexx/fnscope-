@@ -25,6 +25,13 @@ export default function TasksSticker({
 }) {
   const [expanded, setExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const { layout, dragHandlers } = useStickerDrag({
+    storageKey: 'tasks',
+    inline,
+    panelOpen,
+    panelWidth,
+    defaultTop: 128,
+  });
   const done = tasks.filter((task) => task.status === 'completed').length;
   const working = tasks.some((task) => task.status === 'in_progress');
 
@@ -39,13 +46,6 @@ export default function TasksSticker({
   }, [expanded]);
 
   if (!tasks.length) return null;
-  const { layout, dragHandlers } = useStickerDrag({
-    storageKey: 'tasks',
-    inline,
-    panelOpen,
-    panelWidth,
-    defaultTop: 128,
-  });
   // Collapsed, the sticker is the whole surface: never any task text. Edge
   // placement docks to the panel's outer edge (or viewport right); inline
   // placement pins it inside a floating or pop-out panel's left edge.

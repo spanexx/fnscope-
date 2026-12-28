@@ -20,6 +20,14 @@ Branch: `feat/file-md-preview-movable-stickers`
    button click, and default tops moved down (Tasks 128px, Watchers 168px) so they clear the file
    editor header.
 
+## Follow-up fix — blank app on startup with persisted tasks
+
+The desktop app went blank after PR #106 because `useStickerDrag` was called after the early
+`if (!tasks.length) return null` / `if (!rows.length) return null` returns; when persisted
+assistant tasks hydrated after mount, TasksSticker called more hooks than the previous render
+and crashed the React tree. Both sticker hooks now run unconditionally before the early returns,
+and `test-lib.mjs` checks hook-order source invariants.
+
 ## Verification
 
 - `bash ui/build.sh` -> rebuilt `ui/dist`

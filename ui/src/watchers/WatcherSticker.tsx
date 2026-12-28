@@ -20,9 +20,6 @@ export default function WatcherSticker({
   inline?: boolean;
   onOpen: () => void;
 }) {
-  const summary = watcherStickerSummary(rows);
-  if (!rows.length) return null;
-
   const { layout, dragHandlers } = useStickerDrag({
     storageKey: 'watchers',
     inline,
@@ -30,6 +27,9 @@ export default function WatcherSticker({
     panelWidth,
     defaultTop: 168,
   });
+  const summary = watcherStickerSummary(rows);
+  if (!rows.length) return null;
+
   const dotTone = summary.alert
     ? 'bg-err'
     : summary.running

@@ -8380,6 +8380,14 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(drag, /stickerPlacementLayout/);
   assert.match(drag, /fnscope-sticker-position:/);
   assert.match(drag, /onClickCapture/);
+  assert.ok(
+    sticker.indexOf('useStickerDrag') < sticker.indexOf('if (!rows.length) return null'),
+    'the watcher sticker hook must run before its empty-row return'
+  );
+  assert.ok(
+    tasks.indexOf('useStickerDrag') < tasks.indexOf('if (!tasks.length) return null'),
+    'the tasks sticker hook must run before its empty-list return'
+  );
 });
 
 // --- assistant UI upgrade: pure stream formatting, header, inspection, modal ---
