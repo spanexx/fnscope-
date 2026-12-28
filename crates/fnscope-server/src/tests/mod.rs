@@ -32,3 +32,4 @@ mod part18;
 mod part19;
 mod part20;
 mod part21;
+mod part22;
