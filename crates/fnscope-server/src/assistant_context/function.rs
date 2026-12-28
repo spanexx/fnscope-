@@ -1,17 +1,13 @@
-//! Selected-function context: bounded callers, callees, neighbours and source.
+//! Selected-function context: full source, steps, callers, callees and neighbours.
 
 use std::collections::{HashMap, HashSet};
 
 use fnscope_model::{FnGraph, FnRecord, Parameter, Step};
 use serde::Serialize;
 
-use super::render::render_prompt;
-use super::{
-    AssistantContextSummary, MAX_CALLEES, MAX_CALLERS, MAX_INCLUDED, MAX_SOURCE_CHARS, MAX_STEPS,
-};
-
-/// Longest source slice kept for an included neighbour.
-const MAX_INCLUDED_SOURCE_CHARS: usize = 6_000;
+use super::render::{render_prompt, PromptHead};
+use super::sections::{claims_for_lines, Claim};
+use super::{AssistantContextSummary, MAX_INCLUDED};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,21 +60,19 @@ pub(super) struct AssistantContext {
     pub(super) returns: fnscope_model::ReturnShape,
     pub(super) errors: Vec<fnscope_model::ErrorSpec>,
     pub(super) steps: Vec<Step>,
-    pub(super) steps_truncated: bool,
     pub(super) source: String,
-    pub(super) source_truncated: bool,
     pub(super) callers: Vec<AssistantCaller>,
     pub(super) callees: Vec<AssistantCallee>,
     pub(super) related: Vec<AssistantRelated>,
 }
 
-/// Builds the bounded context for one selected function.
-pub fn build_context(
+/// Builds the complete context record for one function (no text clippers).
+pub(super) fn build_context_struct(
     graph: &FnGraph,
     scope_label: &str,
     fn_id: &str,
     include: &[String],
-) -> Result<(String, AssistantContextSummary), String> {
+) -> Result<AssistantContext, String> {
     let function = graph
         .functions
         .iter()
@@ -90,9 +84,10 @@ pub fn build_context(
         .map(|candidate| (candidate.id.as_str(), candidate))
         .collect();
 
-    let mut callers = Vec::new();
-    for caller in function.called_by.iter().take(MAX_CALLERS) {
-        callers.push(AssistantCaller {
+    let callers = function
+        .called_by
+        .iter()
+        .map(|caller| AssistantCaller {
             fn_id: caller.fn_id.clone(),
             name: caller.name.clone(),
             module: caller.module.clone(),
@@ -101,8 +96,8 @@ pub fn build_context(
                 .fn_id
                 .as_deref()
                 .is_some_and(|id| index.contains_key(id)),
-        });
-    }
+        })
+        .collect::<Vec<_>>();
 
     let mut seen_callees = HashSet::new();
     let mut callees = Vec::new();
@@ -110,7 +105,7 @@ pub fn build_context(
         let Some(callee_id) = step.calls_fn_id.as_deref() else {
             continue;
         };
-        if !seen_callees.insert(callee_id.to_owned()) || callees.len() >= MAX_CALLEES {
+        if !seen_callees.insert(callee_id.to_owned()) {
             continue;
         }
         match index.get(callee_id) {
@@ -133,17 +128,6 @@ pub fn build_context(
         }
     }
 
-    let callers_len = callers.len();
-    let callees_len = callees.len();
-    let steps_total = function.steps.len();
-    let steps_truncated = steps_total > MAX_STEPS;
-    let steps = function
-        .steps
-        .iter()
-        .take(MAX_STEPS)
-        .cloned()
-        .collect::<Vec<_>>();
-
     let allowed: HashSet<&str> = callers
         .iter()
         .filter_map(|caller| caller.fn_id.as_deref())
@@ -161,19 +145,17 @@ pub fn build_context(
         let Some(record) = index.get(id.as_str()) else {
             continue;
         };
-        let (source, _) = trim_source(&record.source_code, MAX_INCLUDED_SOURCE_CHARS);
         related.push(AssistantRelated {
             fn_id: record.id.clone(),
             name: record.name.clone(),
             module: record.module.clone(),
             file_path: record.file_path.clone(),
             line: record.line,
-            source,
+            source: record.source_code.clone(),
         });
     }
 
-    let (source, source_truncated) = trim_source(&function.source_code, MAX_SOURCE_CHARS);
-    let context = AssistantContext {
+    Ok(AssistantContext {
         scope_label: scope_label.to_owned(),
         scope_function_count: graph.functions.len(),
         scope_file_count: graph
@@ -197,41 +179,54 @@ pub fn build_context(
         parameters: function.parameters.clone(),
         returns: function.returns.clone(),
         errors: function.errors.clone(),
-        steps,
-        steps_truncated,
-        source,
-        source_truncated,
+        steps: function.steps.clone(),
+        source: function.source_code.clone(),
         callers,
         callees,
         related,
-    };
-    let summary = AssistantContextSummary {
+    })
+}
+
+/// Line claims for the function source and every included neighbour source.
+pub(super) fn claims_for_context(context: &AssistantContext) -> Vec<Claim> {
+    let mut claims = claims_for_lines(&context.file_path, context.line, &context.source);
+    for related in &context.related {
+        claims.extend(claims_for_lines(
+            &related.file_path,
+            related.line,
+            &related.source,
+        ));
+    }
+    claims
+}
+
+/// Disclosure summary for a function context.
+pub(super) fn summary_for(context: &AssistantContext) -> AssistantContextSummary {
+    AssistantContextSummary {
         fn_id: context.fn_id.clone(),
         name: context.name.clone(),
         scope_only: false,
         source_included: true,
-        source_truncated,
-        callers: callers_len,
-        callees: callees_len,
-        steps: steps_total,
+        source_truncated: false,
+        callers: context.callers.len(),
+        callees: context.callees.len(),
+        steps: context.steps.len(),
         included: context.related.len(),
-    };
-    let prompt = render_prompt(&context);
-    Ok((prompt, summary))
+        ..AssistantContextSummary::default()
+    }
 }
 
-/// Clips one source/step string to a character budget with a marker.
-fn trim_source(source: &str, limit: usize) -> (String, bool) {
-    let chars: Vec<char> = source.chars().collect();
-    if chars.len() <= limit {
-        return (source.to_owned(), false);
-    }
-    let head: String = chars.iter().take(limit * 2 / 3).collect();
-    let tail: String = chars
-        .iter()
-        .skip(chars.len() - limit / 3)
-        .collect::<String>();
-    (format!("{head}\n…[source trimmed]…\n{tail}"), true)
+/// Builds the complete context for one selected function.
+pub fn build_context(
+    graph: &FnGraph,
+    scope_label: &str,
+    fn_id: &str,
+    include: &[String],
+) -> Result<(String, AssistantContextSummary), String> {
+    let context = build_context_struct(graph, scope_label, fn_id, include)?;
+    let summary = summary_for(&context);
+    let prompt = render_prompt(&context, PromptHead::Selected);
+    Ok((prompt, summary))
 }
 
 /// Builds a readable signature from the manifest fields.

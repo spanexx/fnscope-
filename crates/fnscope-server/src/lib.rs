@@ -257,12 +257,6 @@ async fn answer_in_scope_with_turn(
             }
         }
     };
-    // Hidden context only enters the prompt tail; `question` alone is archived.
-    let mut tail_question = assistant::compose_tail_question(
-        &question,
-        request.focus.as_deref(),
-        request.active_context.as_deref(),
-    );
     let (
         backend,
         model,
@@ -323,14 +317,6 @@ async fn answer_in_scope_with_turn(
     } else {
         scope.label.clone()
     };
-    let (mut context, summary) = if request.fn_id.trim().is_empty() {
-        assistant::build_scope_context(&graph, &label)
-    } else {
-        match assistant::build_context(&graph, &label, &request.fn_id, &request.include) {
-            Ok(context) => context,
-            Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
-        }
-    };
     let mut active_ids = request.include.clone();
     if !request.fn_id.trim().is_empty() {
         active_ids.push(request.fn_id.clone());
@@ -343,107 +329,29 @@ async fn answer_in_scope_with_turn(
         .collect();
 
     let store = state.registry.store();
-    // A symbol's local graph can show zero callers while a breadcrumb points at
-    // another root. Put the compact trace in the prompt so the agent knows what
-    // to read before judging dead code or exploitability.
-    if let (Some(store), Some(function)) = (
-        store.as_ref(),
-        graph
-            .functions
-            .iter()
-            .find(|function| function.id == request.fn_id),
-    ) {
-        if let Ok(rows) = store.symbol_breadcrumbs(&function.name, None) {
-            let trace = fnscope_model::SymbolTrace::from_rows(&function.name, rows);
-            if trace.external > 0
-                || trace.indirect > 0
-                || !trace.exports.is_empty()
-                || trace.untrusted
-            {
-                context.push_str("\n\nCross-scope breadcrumbs for `");
-                context.push_str(&function.name);
-                context.push_str("`:\n");
-                for export in trace.exports.iter().take(4) {
-                    context.push_str(&format!(
-                        "- export via {} ({})\n",
-                        export.caller_file.as_deref().unwrap_or(&export.def_file),
-                        export.detail.as_deref().unwrap_or("exported")
-                    ));
-                }
-                for caller in trace.callers.iter().take(8) {
-                    let file = caller.caller_file.as_deref().unwrap_or("?");
-                    let line = caller.caller_line.unwrap_or(0);
-                    let name = caller.caller_name.as_deref().unwrap_or("external");
-                    let boundary = caller
-                        .boundary_kind
-                        .as_deref()
-                        .map(|kind| format!(" [untrusted {kind}]"))
-                        .unwrap_or_default();
-                    let kind = if caller.kind == "caller" {
-                        "caller"
-                    } else {
-                        caller.kind.as_str()
-                    };
-                    context.push_str(&format!(
-                        "- {kind} {file}:{line} {name} — {}{boundary}\n",
-                        caller.preview.as_deref().unwrap_or("")
-                    ));
-                }
-                if trace.external + trace.indirect > 8 {
-                    context.push_str("- …more breadcrumbs in workspace.traceSymbol\n");
-                }
-            }
-        }
-    }
-    if let Some(snapshot) = request.screen_snapshot.as_ref() {
-        if let Some(boundary) = assistant::snapshot_boundary(&graph, snapshot) {
-            context.push_str("\n\n");
-            context.push_str(&fnscope_core::boundary_prompt(&boundary));
-        }
-        context.push_str("\n\nScreen snapshot:\n");
-        context.push_str(&serde_json::to_string(snapshot).unwrap_or_else(|_| "{}".to_owned()));
-    }
-    // Every engine sees the same user-owned goal, active skill instructions and
-    // latest per-patch plan before the turn runs.
-    if let (Some(store), Some(root)) = (store.as_ref(), scope.project_root.as_deref()) {
-        if let Ok(goal_context) = store.goal_context(Path::new(root)) {
-            context.push_str("\n\n");
-            context.push_str(&crate::agent::goal_context::render(&goal_context));
-        }
-    }
-    if !request.context_refs.is_empty() {
-        let (Some(store_ref), Some(root)) = (store.as_ref(), scope.project_root.as_deref()) else {
-            return assistant_error(
-                StatusCode::BAD_REQUEST,
-                "context targets require a stored project scope".to_owned(),
-            );
-        };
-        match assistant_context::resolve_context_refs(
-            store_ref,
-            Path::new(root),
-            &graph,
-            &label,
-            &request.context_refs,
-        ) {
-            Ok(block) if !block.is_empty() => {
-                context.push_str("\n\n");
-                context.push_str(&block);
-                // A turn actually accepted with annotation context moves those
-                // annotations to in-progress; resolved/dismissed history stays intact.
-                annotations::mark_sent_in_progress(
-                    store_ref,
-                    Path::new(root),
-                    &request.context_refs,
-                );
-            }
-            Ok(_) => {
-                annotations::mark_sent_in_progress(
-                    store_ref,
-                    Path::new(root),
-                    &request.context_refs,
-                );
-            }
-            Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+    // One typed assembler builds, dedupes and validates every context section
+    // before this turn is archived; budget and spill are applied in `finish`.
+    let prepared = match assistant_context::prepare(assistant_context::PrepareInput {
+        graph: &graph,
+        store: store.as_ref(),
+        root: scope.project_root.as_deref().map(Path::new),
+        scope_label: &label,
+        fn_id: &request.fn_id,
+        include: &request.include,
+        context_refs: &request.context_refs,
+        screen_snapshot: request.screen_snapshot.as_ref(),
+        active_context: request.active_context.as_deref(),
+        focus: request.focus.as_deref(),
+        quoted_ranges: &request.quoted_ranges,
+    }) {
+        Ok(prepared) => prepared,
+        Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+    };
+    // A turn actually accepted with annotation context moves those
+    // annotations to in-progress; resolved/dismissed history stays intact.
+    if let (Some(store_ref), Some(root)) = (store.as_ref(), scope.project_root.as_deref()) {
+        if !request.context_refs.is_empty() {
+            annotations::mark_sent_in_progress(store_ref, Path::new(root), &request.context_refs);
         }
     }
     let archived = match store.as_ref() {
@@ -534,39 +442,47 @@ async fn answer_in_scope_with_turn(
             return None;
         }
         Some(format!(
-            "The user is replying to #m{seq}. That message said:\n{}",
-            clip_text(text, 600)
+            "The user is replying to #m{seq}. That message said:\n{text}"
         ))
     });
-    if let Some(reply) = reply_excerpt.as_deref() {
-        tail_question.push_str("\n\n");
-        tail_question.push_str(reply);
-    }
+    let spill_scope = match archived.as_ref() {
+        Some(archived) => format!("s{}", archived.assistant_seq),
+        None => "context".to_owned(),
+    };
+    let spill_file = match archived.as_ref() {
+        Some(archived) => format!("context-{}.md", archived.assistant_seq),
+        None => format!(
+            "context-{}-{}.md",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis())
+                .unwrap_or(0)
+        ),
+    };
+    let assembled = prepared.finish(assistant_context::FinishInput {
+        reply_excerpt: reply_excerpt.as_deref(),
+        terminal_digest: request.terminal_digest.as_deref(),
+        spill_scope: &spill_scope,
+        spill_file: &spill_file,
+        max_inline_chars: assistant_context::MAX_INLINE_CONTEXT_CHARS,
+    });
+    let context = assembled.context;
+    let summary = assembled.summary;
 
     let (system, history, prompt) = match archived.as_ref() {
         Some(archived) => build_archived_layers(
             archived,
             &context,
-            &tail_question,
             &question,
-            request.terminal_digest.as_deref(),
+            &question,
+            None,
             &active_ids,
             &file_paths,
             &[],
         ),
         None => {
-            let mut prompt = context.clone();
-            if let Some(digest) = request
-                .terminal_digest
-                .as_deref()
-                .map(str::trim)
-                .filter(|digest| !digest.is_empty())
-            {
-                prompt.push_str("\nTerminal tail:\n");
-                prompt.push_str(digest);
-                prompt.push('\n');
-            }
-            prompt.push_str(&format!("\nQuestion: {tail_question}\n"));
+            let prompt = format!("{context}\n\nQuestion: {question}\n");
             (
                 assistant::system_prompt().to_owned(),
                 legacy_history(&request.history),
@@ -583,22 +499,7 @@ async fn answer_in_scope_with_turn(
                     "agent loop requires the session store".to_owned(),
                 );
             };
-            let hidden_context = [
-                request.focus.as_deref(),
-                request.active_context.as_deref(),
-                reply_excerpt.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-            let agent_context = if hidden_context.is_empty() {
-                context.clone()
-            } else {
-                format!("{context}\n\n{hidden_context}")
-            };
+            let agent_context = context.clone();
             let run_root = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
             let run_scope = format!("s{}", archived.assistant_seq);
             let cancel = lease.cancel_token();
@@ -616,16 +517,7 @@ async fn answer_in_scope_with_turn(
                             .to_owned(),
                     );
                 }
-                let mut sidecar_context = agent_context.clone();
-                if let Some(digest) = request
-                    .terminal_digest
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|digest| !digest.is_empty())
-                {
-                    sidecar_context.push_str("\n\nTerminal tail:\n");
-                    sidecar_context.push_str(digest);
-                }
+                let sidecar_context = agent_context.clone();
                 let root = if run_root.is_empty() {
                     scope.scan_root.clone()
                 } else {
@@ -719,16 +611,7 @@ async fn answer_in_scope_with_turn(
                         ),
                     );
                 }
-                let mut engine_context = agent_context.clone();
-                if let Some(digest) = request
-                    .terminal_digest
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|digest| !digest.is_empty())
-                {
-                    engine_context.push_str("\n\nTerminal tail:\n");
-                    engine_context.push_str(digest);
-                }
+                let engine_context = agent_context.clone();
                 let root = if run_root.is_empty() {
                     scope.scan_root.clone()
                 } else {

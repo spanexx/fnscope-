@@ -1,0 +1,260 @@
+GRILL — unified assistant context assembly (zero duplicates, zero silent loss)
+
+Pack: context-assembly
+Status: Locked
+Date: 2026-12-28
+Decisions by: agent (delegated by Victor, 2026-12-28)
+
+## User directives (verbatim, 2026-12-28)
+
+> 1. No duplicates at all: Deduplicate and suppress overlapping content completely
+> (quotes already covered by source/file blocks, redundant project/view blocks,
+> activeContext collapsed into screenSnapshot, duplicate boundary groups, etc.).
+> 2. Never silently lose context (Temp-File Spill): If any context exceeds the inline
+> budget and would otherwise be clipped/dropped (e.g., by the built-in 40,000-char
+> cap), do not discard it. Instead, write the overflowed/dropped context to a
+> temporary file and give the model a clear pointer to it so it can read it back on
+> demand if needed.
+>    - Cleanup / Retention: Pick whichever is cleaner between:
+>      - Auto-deleting the temp file when that run finishes, or
+>      - Keeping a capped temp directory with a maximum MB limit, automatically
+>      deleting the oldest files first once the limit is reached ...
+> 3. Priority budget & transparency: Keep the priority order (typed question >
+> quotes > explicit refs > selected source > snapshot > goal pointer) and report in
+> the summary both what was omitted inline and what was spilled to the temp file.
+
+## Decisions
+
+[user] Q: What must be cleaned up and in which order must the pack, the goal skill
+and the code be handled?
+A: The orphaned smoke server on port 4322 was killed before this pack was written
+(port 4322 free, PID 180152). The goal skill in Desktop/shared/.agents/skills/goal
+was read before the pack. Code starts only after this GRILL, PRD-TRD and IMPL exist.
+WHY: explicit user instruction; origin before code.
+SOURCE: user message 2026-12-28; `.reports/goal-context-assembly.md`.
+
+[agent decision] Q: Where is the one context assembler, and what does it own?
+A: `crates/fnscope-server/src/assistant_context/` gains typed sections
+(`sections.rs`), the budget + spill pass (`budget.rs`) and the orchestrator
+(`assemble.rs`). `prepare` validates and builds every section before the turn is
+archived; `finish` adds the replied-message excerpt and terminal digest after
+archiving and applies the single inline budget and spill. `lib.rs` no longer
+composes prompt text (base context, breadcrumbs, boundary, snapshot, goal pointer,
+refs, focus, activeContext, reply, digest) — it validates, archives and calls the
+assembler. Builtin agent, OpenCode, external engines and the legacy prompt all
+receive the same assembled text.
+WHY: one mechanism instead of per-surface variants; every context source must be
+visible to one dedupe pass. Rules out fixing duplicates only in the UI.
+SOURCE: audit 2026-12-28; `assistant_context` facade; user directive 1.
+
+[agent decision] Q: What is a section, and what provenance does it carry?
+A: A section is a typed `Target` (function/file/scope/schema/draft/type/goal/skill/
+annotation/project/view/quote/screen/goal-pointer/focus/reply/terminal/breadcrumbs),
+a human label, a priority rank, its complete body text and `Claim` records
+(`{path, line, text}`) for every verbatim source line its body contains. Sections
+are never pre-clipped by builders. Provenance is used for summary labels, spill
+outline and line-level coverage.
+WHY: dedupe needs to know which exact file lines each block already shows; the
+summary and spill outline must name what was kept, merged or moved out.
+SOURCE: user directive 1 (typed sections with provenance).
+
+[agent decision] Q: How are quotes handled?
+A: `AssistantRequest.quotedRanges?: QuotedFileRange[]` is additive typed input
+(`{id?, path, startLine, endLine, text}`, camelCase, default empty). The UI moves
+quote ranges out of the free-form `focus` string into this field. A quote line is
+covered only when another section holds a claim with the same path, same line
+number and identical line text (trailing `\r` ignored) — unsaved editor changes
+therefore never get suppressed. Covered quote lines are replaced by a one-line
+range reference (`path lines a-b — already shown in ...`); partially covered
+quotes render only the uncovered contiguous runs. Overlapping quotes yield to the
+earlier quote in request order. Fully covered quotes keep a reference line so the
+fact that the user quoted them is not lost.
+WHY: quotes are explicit user intent but the verbatim copy already exists in the
+source block; keeping code intact in its canonical block is safer than punching
+holes into the source, while identical-text matching guarantees no unique content
+is dropped. Rules out suppressing quotes on line numbers alone.
+SOURCE: audit finding 1; user directive 1.
+
+[agent decision] Q: How are file targets and function targets deduplicated?
+A: A file target section lists only functions not already present as function
+sections and drops the whole "Functions in file" list when a scope index section is
+present (the index already names every function). Its source excerpt is the whole
+file (no 4,000-char clip) with line ranges already covered by included function
+sources or quotes replaced by a one-line range marker. Function targets equal to
+the selected function are not repeated. Every function target body is rendered
+without its own `Scope:` header because the scope header is emitted once; the
+target gets a `Context target: function` header instead of `Selected function`.
+WHY: removes sub-file duplication and duplicate scope headers without losing the
+excerpt outside already-shown functions. Rules out the old first-4,000-char clip.
+SOURCE: audit findings 1, 3, 7; user directive 1.
+
+[agent decision] Q: How are project and view targets deduplicated?
+A: The project scope index is emitted at most once (base scope context or one
+project target). Additional project targets are dropped with a `deduped` summary
+entry. A `view` target is dropped when a screen snapshot section exists (the
+snapshot already names the active view); without a snapshot the view line stays.
+Multiple identical `(kind, id)` refs are already collapsed and the four-target
+request limit stays.
+WHY: project/view targets repeat the base scope or the snapshot verbatim.
+SOURCE: audit findings 3, 4; user directive 1.
+
+[agent decision] Q: How is the screen state unified?
+A: When a screen snapshot exists, `activeContext` is collapsed into that one
+section: its `openDrawer` is merged into the snapshot JSON when the snapshot has no
+such key; its other fields duplicate the snapshot or the scope header. The
+serialized snapshot drops fields that are verbatim duplicates inside it: top-level
+`draftSelectedIds`/`schemaSelectedIds` (kept once under `selection`) and
+`scope.kind`/`scope.path` when they equal `scope.level`/`scope.file`. The UI no
+longer sends the misleading `visibleBlockIds` field. When no snapshot exists,
+`activeContext` stays as its own screen section. The agentFocus focus line is
+omitted by the UI when the snapshot already carries the same target.
+WHY: four encodings of one screen state were the largest duplicate class; every
+remaining field is still available once.
+SOURCE: audit finding 4; user directive 1.
+
+[agent decision] Q: How is the boundary block deduplicated?
+A: If `snapshot_boundary` resolves to a function whose function section is already
+in the prompt (selected function or function target), the boundary block is
+dropped and listed in `deduped` (its inflow/outflow groups repeat that function's
+Callers/Callees). File/class/module/project boundaries stay because their symbol
+lists are not otherwise present; when the boundary is a file and a file target for
+the same path is present, the boundary's internal symbol list is skipped and its
+inbound/outbound groups stay.
+WHY: removes the duplicate group lists while keeping boundary facts for broader
+scopes.
+SOURCE: audit findings 4, 8; user directive 1.
+
+[agent decision] Q: How is the goal workspace pointer deduplicated?
+A: When the resolved explicit targets include the active goal (id equal to the
+store's active goal id, or an empty id that resolved to it) the pointer's
+`- Goal file:` line is omitted; when they include the active skill the
+`- Active skill:` line is omitted. The rest of the pointer (plan, proposals, rules)
+stays. The pointer is not emitted at all when the store has no goal context.
+WHY: pointer and target described the same goal/skill twice.
+SOURCE: audit finding 6; user directive 1.
+
+[agent decision] Q: How are overlaps inside the function block and breadcrumbs
+handled?
+A: Step code excerpts whose text already occurs in the rendered function source
+(whitespace-insensitive containment check) are omitted; the step row keeps its
+kind/title/detail/lines/inputs/outputs. Callers, callees, steps and the scope
+function index are no longer count- or length-clipped. Breadcrumb caller rows whose
+`file:line` and name already appear in the function block's Callers list are
+skipped; a breadcrumbs section with nothing left is dropped.
+WHY: literal copies of code and caller rows are the duplicates; resolved callee
+locations and step structure are not repeated by each other and stay.
+SOURCE: audit finding 5; user directive 1.
+
+[agent decision] Q: Do builders keep their text clippers?
+A: No text clipper remains in context builders: function source (was 12,000),
+step code (500), callers/callees (12 each), steps (40), scope index (60), file
+excerpt (4,000), include neighbours (6,000), annotation list (25)/body (2,000)/
+reply (500), goal intent (3,000)/constraints/description, skill instructions
+(4,000)/description, reply excerpt (600) and type definition (2,000) all carry
+their complete content. Protocol limits stay: `MAX_CONTEXT_REFS = 4`, at most
+three included neighbour ids, 50,000-character typed question, supported target
+kinds. The single inline budget is the only place context is cut; anything cut is
+spilled.
+WHY: "never silently lose context" — every former clipper is either carried fully
+inline, moved to the spill, or shown as an explicit overflow receipt. Selection
+scope (which targets/functions exist) is still bounded by the request and graph.
+SOURCE: user directive 2; audit finding 8.
+
+[agent decision] Q: What is the budget order and how is the inline cut chosen?
+A: `MAX_INLINE_CONTEXT_CHARS = 40_000` (the builtin model cap now references this
+same constant). Sections are considered in priority order: quotes (10), focus note
+(15), replied message (18), explicit targets (20, request order), selected
+source/scope (30), breadcrumbs (35), screen snapshot + boundary (40), terminal
+digest (45), goal pointer (50). The typed question is not part of the context
+budget and is never cut. Inline selection walks that order: a section that fits is
+kept whole; the first section that does not fit is cut at the remaining budget
+(minimum 200 characters kept when at least that much remains) and everything
+after it is spilled. Aliases: only sections are separated by one blank line.
+WHY: matches the user's stated order; guarantees small high-priority context
+survives even when a huge source or snapshot exists; stable output order also
+protects the head if a lower layer ever clips.
+SOURCE: user directive 3; `agent/model.rs` 40,000-char cap.
+
+[agent decision] Q: What does the spill file contain and how is the model pointed at
+it?
+A: When any section is not fully inline, the complete assembled context (all
+deduped sections, full bodies, no inline cut) is written to the shared spill root
+via `fnscope_agent::spill::write_file` in the turn's scope folder as
+`context-<assistantSeq>.md` (or `context-<pid>-<n>.md` when the turn has no
+archive), with a section outline carrying each section's label and start line. The
+inline context starts with a `CONTEXT SPILL` header that names the absolute path,
+total chars/lines, and one entry per section not fully inline (label + spill line
+number, `partially inlined` where applicable), plus the read recipe
+`workspace.read_file { path, offset, limit }` / `workspace.search_file` and
+`workspace.delete_temp_file`. The header is part of the 40,000-char budget. If
+writing the spill fails, the inline cut still happens and the header says the spill
+write failed with the OS error (never a silent loss).
+WHY: one pointer at the top survives any downstream head-clipping; writing the
+whole deduped context (not just the tail) gives line-stable paging and re-reading
+whole sections; reuses the existing spill mechanism that the filesystem tools
+already allow to read.
+SOURCE: user directive 2; `crates/fnscope-agent/src/spill.rs`; audit finding 8.
+
+[agent decision] Q: Which retention policy is used for spill files?
+A: The capped temp directory. The shared spill root gets a 64 MiB total cap
+(`spill::ROOT_CAP_BYTES`, overridable for tests); after each write the oldest
+files outside the scope folder being written are evicted until the root is under
+the cap. Existing cleanup stays: the scope folder is removed for a forgotten
+project, startup removes files older than 24 hours, and shutdown removes folders
+this process created.
+WHY: the agent must still be able to read a spill during/after the turn, so
+per-run deletion is worse; the existing root already has three cleanup paths and
+only lacked a size bound.
+SOURCE: user directive 2; `fnscope_agent::spill`.
+
+[agent decision] Q: How do the summary and the UI report what happened?
+A: `AssistantContextSummary` gains `deduped: Vec<String>`, `omittedInline:
+Vec<String>` and optional `spilled: { path, chars, lines }` (camelCase JSON,
+additive). `deduped` names every suppressed duplicate; `omittedInline` names each
+section not fully inline in priority order; `spilled` is present only when the
+file was written. `sourceTruncated` becomes true when any part of a function
+source section is not inline. The UI "Context sent:" line appends `· N deduped`
+and, when spilled, `· K spilled → <file>`; its title lists the deduped items, the
+omitted inline sections and the spill path/size. The UI updates from the response
+summary like today.
+WHY: "report in the summary both what was omitted inline and what was spilled to
+the temp file"; the badge stays one line.
+SOURCE: user directive 3; audit finding 10.
+
+[agent decision] Q: What state hygiene changes are made in the UI?
+A: `include` (Go deeper neighbour chips) is cleared on send and whenever the
+selected function id changes, and adding an explicit `@` target clears it too (an
+explicit target replaces the fn base that include applies to). `agentFocus` is
+cleared when the user selects a different function than the focused target; the
+focus line is skipped when the snapshot already names the same target and its
+wording becomes "Current working focus (set by the assistant's app.focus)..."
+when it is kept. On a failed send the previous include is restored like
+contextRefs.
+WHY: stale per-message context (include, agentFocus) silently attached neighbour
+sources or a contradictory focus; clearing at the moment it becomes stale keeps
+the next message honest.
+SOURCE: audit "Stale / extra per-message context"; user message ("stale agentFocus
+cleaned up").
+
+[agent decision] Q: What happens to older clients and the legacy prompt?
+A: All new request fields are additive with defaults; a client that still sends
+quotes or focus text in `focus` gets that text as one focus section (no quote
+dedupe is possible for untyped text). The legacy prompt becomes assembled context
++ `Question: <typed question>`; focus and activeContext move into the assembled
+context. Terminal digest is part of the assembled context for every engine
+(previously missing for the builtin agent) so no engine sees a different context.
+WHY: additive contract, and one context for all engines was the point.
+SOURCE: user directive 1/3; `lib.rs` current per-engine appends.
+
+[agent decision] Q: How is this recorded against the old contracts?
+A: Contract `docs/contract/rust-api.md` gains §60 (additive). §47's
+`CONTEXT_REF_BUDGET = 12_000` clip and the composer-context GRILL's 4,000-char
+file excerpt / 12,000-char ref clip are superseded where they conflict; the
+divergence is recorded as drift D-105. `docs/STATUS.md` and the pack docs are
+updated.
+WHY: locked contract and GRILL must not contradict the shipped behavior; drift is
+the documented place for deliberate divergence.
+SOURCE: `docs/contract/rust-api.md` §47; `docs/features/composer-context/GRILL-
+composer-context.txt`; `docs/drift.md`.
+
+No remaining open questions

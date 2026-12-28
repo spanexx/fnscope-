@@ -1,31 +1,39 @@
 //! Bounded prompt context for the workspace assistant.
 //!
-//! This module owns the prompt text the model sees for a selected function or
-//! for a whole scope: the limits, the context summary and the renderer. Callers
-//! use this facade; the private modules own the details.
+//! One typed assembler owns the prompt text the model sees: sections carry
+//! provenance and line claims, one pass dedupes overlapping content, and one
+//! inline budget moves overflow into a temporary spill file.
 
 use serde::Serialize;
 
+mod assemble;
+#[cfg(test)]
+mod assemble_tests;
+mod breadcrumbs;
+mod budget;
+#[cfg(test)]
+mod fixtures;
 mod function;
+mod goal_pointer;
+mod quotes;
+mod ref_sections;
 mod refs;
 mod render;
 mod scope;
+mod screen;
+mod sections;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod tests;
 
-/// Source is always included, but a very large function is trimmed from the middle.
-pub const MAX_SOURCE_CHARS: usize = 12_000;
-/// Most callers described in one prompt.
-pub const MAX_CALLERS: usize = 12;
-/// Most distinct callees described in one prompt.
-pub const MAX_CALLEES: usize = 12;
-/// Most steps described in one prompt.
-pub const MAX_STEPS: usize = 40;
+/// Longest inline context prompt. Overflow is written to a spill file.
+pub const MAX_INLINE_CONTEXT_CHARS: usize = 40_000;
 /// Most extra neighbour records requested with one question.
 pub const MAX_INCLUDED: usize = 3;
 
 /// Context disclosure returned with every answer, so the UI can show what was sent.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantContextSummary {
     /// Selected function id; empty on a scope-level turn.
@@ -36,7 +44,7 @@ pub struct AssistantContextSummary {
     pub scope_only: bool,
     /// Whether the selected source was part of the prompt.
     pub source_included: bool,
-    /// Whether a large source was trimmed.
+    /// Whether any part of the selected function source was left out inline.
     pub source_truncated: bool,
     /// Number of callers included.
     pub callers: usize,
@@ -46,9 +54,32 @@ pub struct AssistantContextSummary {
     pub steps: usize,
     /// Number of extra neighbour records included.
     pub included: usize,
+    /// Context parts suppressed as duplicates of another part.
+    #[serde(default)]
+    pub deduped: Vec<String>,
+    /// Context parts not fully inlined, in priority order.
+    #[serde(default)]
+    pub omitted_inline: Vec<String>,
+    /// Spill file written for the overflow; absent when everything fit inline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spilled: Option<ContextSpill>,
 }
 
+/// Spill file summary returned when context overflowed the inline budget.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSpill {
+    /// Absolute path of the complete assembled context file.
+    pub path: String,
+    /// Characters in the spill file.
+    pub chars: usize,
+    /// Lines in the spill file.
+    pub lines: usize,
+}
+
+pub use assemble::{
+    assemble_context, prepare, Assembled, FinishInput, PrepareInput, Prepared, QuotedFileRange,
+};
 pub use function::build_context;
-pub use refs::{resolve_context_refs, CONTEXT_REF_BUDGET, MAX_CONTEXT_REFS};
-pub(crate) use render::clip;
+pub use refs::{resolve_context_refs, MAX_CONTEXT_REFS};
 pub use scope::build_scope_context;

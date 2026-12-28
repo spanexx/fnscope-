@@ -108,12 +108,12 @@ import {
   removeContextRef,
   viewContextLabel,
 } from './contextRefs';
-import { assistantNeighbours } from './context';
+import { assistantFocusText, assistantNeighbours, focusStaleForSelection } from './context';
 import {
   mergeQuotedRange,
   normalizeQuotedRange,
-  quotedRangesPrompt,
   removeQuotedRange as removeQuotedRangeById,
+  toQuotedRanges,
   type QuotedFileRange,
 } from './quotedRanges';
 import { mergeEventLists, scopeFocus } from './agentEvents';
@@ -660,6 +660,12 @@ export function AssistantProvider({
     setAgentFocus(null);
     setReplyToState(null);
   }, [projectKey, cancelActiveTurn]);
+
+  // Neighbour chips and an app.focus function expire when the selected function changes.
+  useEffect(() => {
+    setInclude([]);
+    setAgentFocus((current) => (focusStaleForSelection(current, fn?.id) ? null : current));
+  }, [fn?.id]);
 
   // One continuous session per real scanned scope. The legacy compatibility lane
   // has no archive, so it keeps the in-memory path; a store-backed `default` scope
@@ -1330,6 +1336,7 @@ export function AssistantProvider({
         return false;
       }
       setContextRefs(next);
+      setInclude([]); // an explicit target replaces the function base include applies to
       setError(null);
       return true;
     },
@@ -1462,21 +1469,9 @@ export function AssistantProvider({
       if (!trimmed || configured === false || !scope) return;
       const activeMentions = mentions;
       const activeQuotes = quotedRanges;
-      const focusParts: string[] = [];
-      if (activeMentions.length) {
-        focusParts.push(
-          `The user explicitly mentioned: ${activeMentions
-            .map((entry) => `${entry.label}${entry.detail ? ` (${entry.detail})` : ''}`)
-            .join('; ')}. Treat these as the focus of the question.`
-        );
-      }
-      const quotePrompt = quotedRangesPrompt(activeQuotes);
-      if (quotePrompt) focusParts.push(quotePrompt);
-      if (agentFocus) {
-        focusParts.push(
-          `The user's active workspace focus is ${agentFocus.kind} "${agentFocus.name}" (${agentFocus.id}). Treat it as the subject unless the question says otherwise.`
-        );
-      }
+      const activeInclude = include;
+      const requestQuotes = toQuotedRanges(activeQuotes);
+      const focus = assistantFocusText(activeMentions, agentFocus, screenSnapshot);
       const explicitRefs = contextRefs;
       const autoRef = activeAutoContextRef;
       let requestFnId = fn?.id ?? '';
@@ -1495,7 +1490,6 @@ export function AssistantProvider({
         requestFnId = '';
         requestContextRefs = scope ? [{ kind: 'project', id: scope.id }] : [];
       }
-      const focus = focusParts.join('\n');
       const note = contextNote(contextHeader ?? null);
       // Only `trimmed` is archived and rendered; the focus/context blocks ride in
       // the hidden prompt tail, so a saved user bubble can never contain context JSON.
@@ -1526,6 +1520,7 @@ export function AssistantProvider({
         history,
         include,
         ...(requestContextRefs.length ? { contextRefs: requestContextRefs } : {}),
+        ...(requestQuotes.length ? { quotedRanges: requestQuotes } : {}),
         ...(focus ? { focus } : {}),
         ...(note ? { activeContext: note } : {}),
         agentLoop: true,
@@ -1540,6 +1535,7 @@ export function AssistantProvider({
       if (busy || hasStreamingTurn) {
         setQuestion('');
         setMentions([]);
+        setInclude([]);
         setContextRefs([]);
         setQuotedRanges([]);
         setReplyToState(null);
@@ -1555,6 +1551,7 @@ export function AssistantProvider({
           });
         } catch (caught) {
           setQuestion((current) => (current.trim() ? current : trimmed));
+          setInclude((current) => (current.length ? current : activeInclude));
           setContextRefs((current) => (current.length ? current : explicitRefs));
           setQuotedRanges((current) => (current.length ? current : activeQuotes));
           setError(caught instanceof Error ? caught.message : String(caught));
@@ -1585,6 +1582,7 @@ export function AssistantProvider({
       ]);
       setQuestion('');
       setMentions([]);
+      setInclude([]);
       setContextRefs([]);
       setQuotedRanges([]);
       setReplyToState(null);
@@ -1692,12 +1690,14 @@ export function AssistantProvider({
             // back so an unarchived prompt can never leak into an export.
             setTurns((previous) => previous.filter((turn) => turn.id !== userTurnId));
             setQuestion((current) => (current.trim() ? current : trimmed));
+            setInclude((current) => (current.length ? current : activeInclude));
             setContextRefs((current) => (current.length ? current : explicitRefs));
             setQuotedRanges((current) => (current.length ? current : activeQuotes));
           } else if (/question is too long/i.test(message)) {
             // The rejected prompt was never archived; keep it in the composer so the
             // user can trim it instead of losing a long paste.
             setQuestion((current) => (current.trim() ? current : trimmed));
+            setInclude((current) => (current.length ? current : activeInclude));
             setContextRefs((current) => (current.length ? current : explicitRefs));
             setQuotedRanges((current) => (current.length ? current : activeQuotes));
           }
