@@ -38,7 +38,6 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tokio_stream::StreamExt as _;
-
 pub mod agent;
 mod agent_engine_routes;
 mod agent_tool_routes;
@@ -47,13 +46,13 @@ mod annotations;
 mod app_state;
 mod assets;
 pub mod assistant;
+pub mod assistant_context;
 mod assistant_entry;
 mod assistant_helpers;
 pub mod assistant_memory;
 mod assistant_session_routes;
 mod blueprint_inspect;
 mod changes;
-mod context_refs;
 pub mod env_probe;
 mod goals;
 mod http_guard;
@@ -419,7 +418,7 @@ async fn answer_in_scope_with_turn(
                 "context targets require a stored project scope".to_owned(),
             );
         };
-        match context_refs::resolve_context_refs(
+        match assistant_context::resolve_context_refs(
             store_ref,
             Path::new(root),
             &graph,

@@ -56,9 +56,8 @@ crates/fnscope-server/src/agent/permission.rs	1086	size
 crates/fnscope-server/src/agent/run/mod.rs	600	size
 crates/fnscope-server/src/agent/tools/goal.rs	1349	size
 crates/fnscope-server/src/ai_settings.rs	1656	size
-crates/fnscope-server/src/assistant.rs	3549	size
-crates/fnscope-server/src/context_refs.rs	921	size
-crates/fnscope-server/src/lib.rs	1052	size
+crates/fnscope-server/src/assistant.rs	3046	size
+crates/fnscope-server/src/lib.rs	1051	size
 crates/fnscope-server/src/runner/node.rs	880	size
 crates/fnscope-server/src/runner/python.rs	770	size
 crates/fnscope-server/src/workspace.rs	2087	size
