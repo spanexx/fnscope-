@@ -3,6 +3,7 @@
 Date: 2026-12-28
 Base: merged `main` at `83bdc36` (`#99`, `#100`, `#102`)
 Worktree/branch: isolated `discovery-browser-polish` / `fix/discovery-browser-polish`
+PR: #103 (open on `main`; human merge gate)
 
 ## HKCs (hard known checks)
 
@@ -105,6 +106,10 @@ Fresh temp project (`/tmp/fnscope-browser-polish/project`), fresh DB, isolated l
   (pre-existing, noted), rename old unowned folder (covered by raw-folder dismissal).
 - Follow-up P2 (D-104): scope id shift from `default` to `project-<hash>` after New Project on a
   CLI single-store server; `workspace.rs` is at its debt ceiling and behavior predates this stack.
+- Surfaces from PR head `0914c2f`: WSL CLI rebuilt/reinstalled; Desktop workflow run
+  `52306908659` succeeded; Windows CLI and NSIS desktop installer installed (exit 0) and app
+  relaunched; `scripts/check-surfaces.sh` -> `SURFACES_OK` on UI sources `a1b192ec80d3eac0`;
+  browser lane processes and temp files cleaned.
 
 ## Gate notes
 
