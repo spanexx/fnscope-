@@ -32,3 +32,7 @@ Stack #101: PR #99 → PR #100 → PR #102.
 - `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 618 files, 61 debt entries`;
   `bash scripts/check-culture.sh` → `CULTURE_OK`.
 - Drift D-98, D-99, D-100 recorded; contract §17/§21/§46/§53 and feature GRILL/PRD-TRD packs updated.
+- Surfaces: WSL CLI rebuilt/reinstalled from stack head; Desktop workflow run `52293154984`
+  succeeded; Windows CLI installed from `cli-windows-x64`, Tauri NSIS installer exit 0 and app
+  relaunched; `bash scripts/check-surfaces.sh` -> `SURFACES_OK` on UI sources `a1b192ec80d3eac0`;
+  temp install artifacts removed.
