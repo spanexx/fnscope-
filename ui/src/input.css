@@ -280,6 +280,38 @@
   outline: none;
 }
 
+/* Drag handle between canvas and inspector drawer; dragging left widens it. */
+.ws-drawer-resizer {
+  position: relative;
+  z-index: 12;
+  flex: 0 0 5px;
+  margin-right: -3px;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.ws-drawer-resizer::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+
+.ws-drawer-resizer:hover::after,
+.ws-drawer-resizer:focus-visible::after {
+  background: rgb(var(--accent));
+}
+
+.ws-drawer-resizer:focus-visible {
+  outline: none;
+}
+
+.ws-drawer-resizer:active + .ws-drawer {
+  transition: none;
+}
+
 .ws-drawer {
   width: 320px;
   flex: 0 0 320px;

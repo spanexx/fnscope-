@@ -1,4 +1,4 @@
-import type { FnRecord } from '../types/index';
+import type { FnRecord, ScopeFileEntry } from '../types/index';
 
 /** Placeholder group for files that sit at the scan root. */
 export const ROOT_GROUP = '(root)';
@@ -51,19 +51,32 @@ export function fileLabel(filePath: string, group: string): string {
 }
 
 /**
- * Group real manifest functions by directory without a product-specific
- * allowlist. Groups, files and functions are sorted deterministically.
+ * Group real manifest functions and the server file inventory by directory
+ * without a product-specific allowlist. Files with no parsed functions still
+ * appear with an empty function list; every level sorts deterministically.
  */
-export function buildModuleTree(functions: FnRecord[], depth = 1): ModuleGroup[] {
+export function buildModuleTree(
+  functions: FnRecord[],
+  depth = 1,
+  fileList: ScopeFileEntry[] = []
+): ModuleGroup[] {
   const groups = new Map<string, Map<string, FnRecord[]>>();
-
-  for (const fn of functions || []) {
-    const path = normalizePath(fn.filePath) || '(unknown)';
+  const ensureFile = (path: string): Map<string, FnRecord[]> => {
     const key = groupKey(path, depth);
     if (!groups.has(key)) groups.set(key, new Map());
     const files = groups.get(key)!;
     if (!files.has(path)) files.set(path, []);
-    files.get(path)!.push(fn);
+    return files;
+  };
+
+  for (const fn of functions || []) {
+    const path = normalizePath(fn.filePath) || '(unknown)';
+    ensureFile(path).get(path)!.push(fn);
+  }
+  for (const entry of fileList || []) {
+    const path = normalizePath(entry.path);
+    if (!path) continue;
+    ensureFile(path);
   }
 
   return [...groups.entries()]

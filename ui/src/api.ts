@@ -1,4 +1,15 @@
 import { graphSummary } from './graph/graph';
+import {
+  ApiError,
+  asNumber,
+  asString,
+  firstDefined,
+  isRecord,
+  requestJson,
+  requestJsonDetailed,
+} from './api/http';
+export { ApiError } from './api/http';
+export { fetchScopeFiles, fetchFileContent, saveFileContent } from './files/fileApi';
 import type {
   AgentEngineDescriptor,
   AgentEnginesResponse,
@@ -134,52 +145,6 @@ const DEFAULT_GRAPH_URL = '/api/fn-graph.json';
  * repaired-object-arg path is present in the built bundle.
  */
 export const OBJECT_ARG_MARKER = 'fnscope:repaired-object-arg';
-
-/** HTTP failure with the status kept for the compatibility fallback decision. */
-export class ApiError extends Error {
-  readonly status: number;
-  /** Parsed JSON error body, when the server returned one (409 referrers). */
-  readonly body?: unknown;
-
-  constructor(message: string, status: number, body?: unknown) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.body = body;
-  }
-}
-
-async function requestJson(url: string, init?: RequestInit): Promise<unknown> {
-  const response = await fetch(url, {
-    headers: { Accept: 'application/json' },
-    ...init,
-  });
-  if (!response.ok) {
-    throw new ApiError(`${url} returned HTTP ${response.status}`, response.status);
-  }
-  const text = await response.text();
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new SyntaxError(`${url} did not return JSON`);
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
-}
-
-function asNumber(value: unknown, fallback = 0): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-function firstDefined(...values: unknown[]): unknown {
-  return values.find((value) => value !== undefined && value !== null);
-}
 
 function normalizeInvokeMode(value: unknown): InvokeMode | null {
   const mode = asString(value).toLowerCase();
@@ -897,26 +862,6 @@ export function repairArgsForFn(
   // Keep the flat keys too: the Node runner passes the whole args object as the
   // single first argument for one-parameter functions.
   return { args: { ...flatArgs, [objectParams[0].name]: builtObject }, repaired: true };
-}
-
-/** Keeps a readable server `error` message instead of only the HTTP status. */
-async function requestJsonDetailed(url: string, init?: RequestInit): Promise<unknown> {
-  const response = await fetch(url, {
-    ...init,
-    headers: { Accept: 'application/json', ...(init?.headers || {}) },
-  });
-  let raw: unknown = null;
-  try {
-    raw = await response.json();
-  } catch {
-    if (!response.ok) throw new ApiError(`${url} returned HTTP ${response.status}`, response.status);
-    throw new SyntaxError(`${url} returned a non-JSON body`);
-  }
-  if (!response.ok) {
-    const message = isRecord(raw) ? asString(raw.error, `${url} returned HTTP ${response.status}`) : `${url} returned HTTP ${response.status}`;
-    throw new ApiError(message, response.status, raw);
-  }
-  return raw;
 }
 
 /** Create a stored project; the server writes the blueprint and never scans or scaffolds. */

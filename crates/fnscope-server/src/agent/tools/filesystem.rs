@@ -30,7 +30,7 @@ use core::MAX_READ_BYTES;
 use core::MAX_READ_LINES;
 use core::MAX_SEARCH_MATCHES;
 use core::SEARCH_CONTEXT_LINES;
-use helpers::contained;
+pub(crate) use helpers::contained;
 use helpers::diff_summary;
 pub use helpers::rescan;
 use helpers::DiffSummary;

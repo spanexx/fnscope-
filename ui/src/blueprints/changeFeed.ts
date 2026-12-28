@@ -2,7 +2,58 @@
  * Pure change-feed helpers: turn the live `GraphChanged` event and the durable
  * ledger rows into one per-function mark map the canvas can render.
  */
-import type { GraphChanged, GraphFunctionChangeView } from '../types/index';
+import type {
+  GraphChanged,
+  GraphChangesResponse,
+  GraphFunctionChangeView,
+} from '../types/index';
+
+/**
+ * Parse one SSE `graph` frame. The event is advisory: a malformed payload is
+ * dropped, never thrown inside an EventSource listener.
+ */
+export function parseGraphChanged(data: string): GraphChanged | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const list = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+  return {
+    revision:
+      typeof record.revision === 'number' && Number.isFinite(record.revision) ? record.revision : 0,
+    source: typeof record.source === 'string' && record.source ? record.source : 'watcher',
+    changedPaths: list(record.changedPaths ?? record.changed_paths),
+    addedFnIds: list(record.addedFnIds ?? record.added_fn_ids),
+    modifiedFnIds: list(record.modifiedFnIds ?? record.modified_fn_ids),
+    removedFnIds: list(record.removedFnIds ?? record.removed_fn_ids),
+    movedFnIds: list(record.movedFnIds ?? record.moved_fn_ids),
+    formattedFnIds: list(record.formattedFnIds ?? record.formatted_fn_ids),
+  };
+}
+
+/**
+ * Ledger rows keyed by function id. A row has no source of its own, so the
+ * owning event's source is attached when the response still carries it.
+ */
+export function marksFromChanges(response: GraphChangesResponse): Map<string, ChangeMark> {
+  const sourceByEvent = new Map<string, string>();
+  for (const event of response.events) sourceByEvent.set(event.id, event.source);
+  const marks = new Map<string, ChangeMark>();
+  for (const row of response.changes) {
+    const mark = changeMarkFromRow(row);
+    const source = sourceByEvent.get(row.eventId);
+    const next = source ? { ...mark, source } : mark;
+    // The route may return newest-first; an older row must never win the badge.
+    const previous = marks.get(row.functionId);
+    if (!previous || next.revision >= previous.revision) marks.set(row.functionId, next);
+  }
+  return marks;
+}
 
 /** The five ledger kinds the server classifies a function change into. */
 export type ChangeKind = 'added' | 'modified' | 'removed' | 'moved' | 'formatted';

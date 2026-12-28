@@ -292,7 +292,7 @@ pub fn rescan(root: &Path, store: &Store) -> Result<usize, String> {
 }
 
 /// Resolves `relative` under `root`, rejecting `..`, absolute escapes and symlink escapes.
-pub(super) fn contained(root: &Path, relative: &str) -> Option<PathBuf> {
+pub(crate) fn contained(root: &Path, relative: &str) -> Option<PathBuf> {
     let canonical_root = root.canonicalize().ok()?;
     let candidate = canonical_root.join(relative);
     let normalized = normalize_lexically(&candidate);

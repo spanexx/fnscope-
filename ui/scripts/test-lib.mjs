@@ -41,11 +41,12 @@ const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
   'src/types/typeLinks.ts',
   'type-links'
 );
-const { entryPointCandidates } = await bundle('src/graph/graph.ts', 'graph');
+const { entryPointCandidates, languageForPath } = await bundle('src/graph/graph.ts', 'graph');
 const { ENTRY_POINT_LIMIT, entryPointPage, searchFunctions } = await bundle(
   'src/explorer/entryPoints.ts',
   'entryPoints'
 );
+const { buildModuleTree } = await bundle('src/explorer/grouping.ts', 'grouping');
 const { appendCrumb, backTrail, crumbFor, currentCrumb, prependCrumb, startTrail, truncateTrail } =
   await bundle('src/explorer/trail.ts', 'trail');
 const { assistantContextBadge, assistantContextLine, assistantNeighbours } = await bundle(
@@ -379,7 +380,9 @@ const {
   changeSourceLabel,
   clearJustUpdated,
   fileChangeRollup,
+  marksFromChanges,
   mergeChangeMarks,
+  parseGraphChanged,
 } = await bundle('src/blueprints/changeFeed.ts', 'change-feed');
 const {
   buildSessionExport,
@@ -524,7 +527,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/drafts/index.ts', 'drafts');
-const { applyBlueprintPatch, cancelAssistantPending, controlScopeWatcherCountdown, enqueueAssistantMessage, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, normalizeSessionPendingInput, normalizeSessionPendingList, postAssistantActivity, runScopeWatcher, saveAiSettings, sendWatcherChat, steerAssistantPending } = await bundle(
+const { ApiError, applyBlueprintPatch, cancelAssistantPending, controlScopeWatcherCountdown, enqueueAssistantMessage, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchFileContent, fetchSchemaLinks, fetchSchemas, fetchScopeFiles, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, normalizeSessionPendingInput, normalizeSessionPendingList, postAssistantActivity, runScopeWatcher, saveAiSettings, saveFileContent, sendWatcherChat, steerAssistantPending } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -648,6 +651,46 @@ test('search matches name, id, module and file path case-insensitively', () => {
   assert.equal(capped.total, 3);
 
   assert.deepEqual(searchFunctions(graph, '   '), { matches: [], total: 0 });
+});
+
+test('module tree merges server file inventory including zero-function files', () => {
+  const fns = [
+    fnRecord({ id: 'a', name: 'a', filePath: 'src/a.ts', line: 4 }),
+    fnRecord({ id: 'b', name: 'b', filePath: 'src/a.ts', line: 1 }),
+  ];
+  const tree = buildModuleTree(fns, 1, [
+    { path: 'src/a.ts', size: 10, mtimeMs: 1, language: 'TypeScript' },
+    { path: 'src/z.py', size: 3, mtimeMs: 1, language: 'Python' },
+    { path: 'README.md', size: 5, mtimeMs: 1, language: 'Markdown' },
+  ]);
+  const rootGroup = tree.find((group) => group.key === '(root)');
+  assert.deepEqual(rootGroup.files.map((file) => file.path), ['README.md']);
+  assert.equal(rootGroup.files[0].functionCount, 0);
+  assert.deepEqual(rootGroup.files[0].functions, []);
+  const srcGroup = tree.find((group) => group.key === 'src');
+  assert.deepEqual(srcGroup.files.map((file) => file.path), ['src/a.ts', 'src/z.py']);
+  assert.deepEqual(
+    srcGroup.files.find((file) => file.path === 'src/a.ts').functions.map((fn) => fn.id),
+    ['b', 'a']
+  );
+  const empty = srcGroup.files.find((file) => file.path === 'src/z.py');
+  assert.equal(empty.functionCount, 0);
+  assert.deepEqual(empty.functions, []);
+  assert.equal(srcGroup.functionCount, 2);
+  assert.equal(buildModuleTree([], 1, [{ path: 'package.json', size: 1, mtimeMs: 1, language: 'JSON' }])[0].files[0].functionCount, 0);
+});
+
+test('languageForPath covers editor formats and env files', () => {
+  assert.equal(languageForPath('src/app.tsx'), 'TSX');
+  assert.equal(languageForPath('package.json'), 'JSON');
+  assert.equal(languageForPath('README.md'), 'Markdown');
+  assert.equal(languageForPath('Cargo.toml'), 'TOML');
+  assert.equal(languageForPath('config.yaml'), 'YAML');
+  assert.equal(languageForPath('styles.css'), 'CSS');
+  assert.equal(languageForPath('index.html'), 'HTML');
+  assert.equal(languageForPath('query.sql'), 'SQL');
+  assert.equal(languageForPath('.env.example'), 'Env');
+  assert.equal(languageForPath('unknown.zzz'), 'Other');
 });
 
 test('call-path trail helpers prepend, append, truncate and stop at the root', () => {
@@ -5081,6 +5124,81 @@ test('fetchSchemaLinks reads the scoped route and normalizes the payload', async
   }
 });
 
+test('file API reads inventory and content and preserves 409 conflict payloads', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  const reply = (payload, status = 200) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(payload),
+    json: async () => payload,
+  });
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    calls.push([target, init?.method ?? 'GET', init?.body ? JSON.parse(String(init.body)) : null]);
+    if (target.endsWith('/files')) {
+      return reply({
+        ok: true,
+        truncated: false,
+        files: [
+          { path: ' src/a.ts ', size: 12, mtimeMs: 99, language: 'TypeScript' },
+          { path: 'README.md', size: 3, mtimeMs: 5, language: 'Markdown' },
+        ],
+      });
+    }
+    if (target.includes('/file/content?')) {
+      return reply({
+        ok: true,
+        path: 'src/a.ts',
+        content: 'export const a = 1;\n',
+        size: 21,
+        mtimeMs: 100,
+        hash: 'fnv1a:base',
+        readOnly: false,
+      });
+    }
+    if (target.endsWith('/file') && init?.method === 'PUT') {
+      return reply({ ok: true, error: 'file changed on disk', currentHash: 'fnv1a:new', currentMtimeMs: 123 }, 409);
+    }
+    throw new Error(`unexpected ${target}`);
+  };
+  try {
+    const listed = await fetchScopeFiles('project-1');
+    assert.equal(listed.truncated, false);
+    assert.deepEqual(listed.files[0], {
+      path: 'src/a.ts',
+      size: 12,
+      mtimeMs: 99,
+      language: 'TypeScript',
+    });
+    const content = await fetchFileContent('project-1', 'src/a.ts');
+    assert.equal(content.content, 'export const a = 1;\n');
+    assert.equal(content.hash, 'fnv1a:base');
+    assert.equal(content.readOnly, false);
+    await assert.rejects(
+      () => saveFileContent('project-1', 'src/a.ts', 'changed', 'fnv1a:base'),
+      (error) => {
+        assert.equal(error instanceof ApiError, true);
+        assert.equal(error.status, 409);
+        assert.equal(error.body.currentHash, 'fnv1a:new');
+        return true;
+      }
+    );
+    assert.equal(calls[0][0], '/api/scopes/project-1/files');
+    assert.equal(
+      calls[1][0],
+      '/api/scopes/project-1/file/content?path=src%2Fa.ts'
+    );
+    assert.deepEqual(calls[2][2], {
+      path: 'src/a.ts',
+      content: 'changed',
+      baseHash: 'fnv1a:base',
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test('fetchSchemaLinks stays empty for compatibility scopes and missing routes', async () => {
   const original = globalThis.fetch;
   let called = false;
@@ -6536,7 +6654,7 @@ test('change feed merges graph events with ledger rows, labels badges and rolls 
   assert.equal(modified.justUpdated, false);
   assert.deepEqual(modified.changedStepIds, []);
 
-  const row = changeMarkFromRow({
+  const ledgerRow = {
     id: 'chg_1',
     eventId: 'evt_1',
     revision: 12,
@@ -6549,10 +6667,28 @@ test('change feed merges graph events with ledger rows, labels badges and rolls 
     diffText: '@@ -1 +1 @@',
     changedStepIds: ['step_2'],
     createdAt: '2026-12-19T10:00:00Z',
-  });
+  };
+  const row = changeMarkFromRow(ledgerRow);
   assert.equal(row.kind, 'modified');
   assert.equal(row.addedLines, 18);
   assert.deepEqual(row.changedStepIds, ['step_2']);
+
+  const parsed = parseGraphChanged(
+    JSON.stringify({
+      revision: 4,
+      source: 'editor',
+      changed_paths: ['README.md'],
+      added_fn_ids: ['fn_new'],
+    })
+  );
+  assert.equal(parsed.changedPaths[0], 'README.md');
+  assert.deepEqual(parsed.addedFnIds, ['fn_new']);
+  assert.equal(parseGraphChanged('{bad json'), null);
+  const ledgerMarks = marksFromChanges({
+    events: [{ id: 'evt_1', source: 'agent' }],
+    changes: [ledgerRow],
+  });
+  assert.equal(ledgerMarks.get('fn_mod').source, 'agent');
 
   // A fresh event pulses; a later ledger row fills lines/diff without losing it.
   const merged = mergeChangeMarks(marks, new Map([['fn_mod', row]]), true);

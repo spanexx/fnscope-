@@ -201,16 +201,8 @@ pub(crate) async fn scoped_file(
     if path.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "path is required".to_owned());
     }
-    let tool = crate::agent::tools::filesystem::ReadFileTool::new(
-        query
-            .root
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| scope.scan_root.clone()),
-    )
-    .with_store(store);
+    let root = peek_root(&state, &scope, query.root.as_deref());
+    let tool = crate::agent::tools::filesystem::ReadFileTool::new(root).with_store(store);
     let call = fnscope_agent::ToolCall {
         id: "file-peek".to_owned(),
         name: "workspace.read_file".to_owned(),

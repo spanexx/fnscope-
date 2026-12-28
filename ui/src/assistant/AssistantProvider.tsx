@@ -794,7 +794,7 @@ export function AssistantProvider({
         list.push(event);
         liveEvents.current.set(scopeId, list);
         if (event.kind === 'WorkspaceInvalidated') {
-          window.dispatchEvent(new CustomEvent('fnscope:workspace-changed'));
+          window.dispatchEvent(new CustomEvent('fnscope:workspace-changed', { detail: { paths: Array.isArray(event.payload.paths) ? event.payload.paths.filter((value): value is string => typeof value === 'string') : [] } }));
         }
         if (event.kind === 'ScopeSealed') {
           // The archived turn is durable once the scope sealed; reconcile the

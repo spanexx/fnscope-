@@ -24,11 +24,24 @@ const LANGUAGE_BY_EXTENSION: Record<string, string> = {
   hpp: 'C++',
   swift: 'Swift',
   sh: 'Shell',
+  json: 'JSON',
+  md: 'Markdown',
+  markdown: 'Markdown',
+  toml: 'TOML',
+  yaml: 'YAML',
+  yml: 'YAML',
+  css: 'CSS',
+  html: 'HTML',
+  htm: 'HTML',
+  sql: 'SQL',
+  prisma: 'Prisma',
 };
 
 /** Infer a display language from a real file path. */
 export function languageForPath(filePath: string): string {
   const clean = String(filePath || '').split(/[?#]/)[0];
+  const name = clean.split('/').pop() || '';
+  if (/^\.env(?:\.|$)/i.test(name)) return 'Env';
   const dot = clean.lastIndexOf('.');
   if (dot < 0) return 'Other';
   return LANGUAGE_BY_EXTENSION[clean.slice(dot + 1).toLowerCase()] || 'Other';

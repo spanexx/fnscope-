@@ -2,24 +2,38 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode, Folder } from 'lucide-react';
 import EmptyState from '../components/EmptyState';
 import { formatCount } from '../lib/format';
-import type { FnGraph } from '../types/index';
+import type { FnGraph, ScopeFileEntry } from '../types/index';
 import { FunctionRow } from './FunctionList';
 import { buildModuleTree } from './grouping';
 
 interface ModuleTreeProps {
   graph: FnGraph;
+  /** Full server file inventory, including files with zero parsed functions. */
+  files?: ScopeFileEntry[];
+  filesTruncated?: boolean;
   selectedId: string | null;
+  openFile?: string | null;
   onSelect: (id: string) => void;
+  onOpenFile?: (path: string) => void;
 }
 
 /**
- * Directory-shaped view of the real manifest. Groups and files start closed,
- * but the selected function's path opens automatically so the row is visible.
+ * Directory-shaped view of the real manifest and file inventory. Groups and
+ * files start closed, but the selected function's path opens automatically so
+ * the row is visible.
  */
-export default function ModuleTree({ graph, selectedId, onSelect }: ModuleTreeProps) {
+export default function ModuleTree({
+  graph,
+  files = [],
+  filesTruncated = false,
+  selectedId,
+  openFile = null,
+  onSelect,
+  onOpenFile,
+}: ModuleTreeProps) {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
-  const tree = useMemo(() => buildModuleTree(graph.functions || []), [graph]);
+  const tree = useMemo(() => buildModuleTree(graph.functions || [], 1, files), [graph, files]);
 
   const locations = useMemo(() => {
     const map = new Map<string, { group: string; file: string }>();
@@ -101,34 +115,56 @@ export default function ModuleTree({ graph, selectedId, onSelect }: ModuleTreePr
             {open
               ? group.files.map((file) => {
                   const fileOpen = expandedFiles.has(file.path);
+                  const isOpenFile = openFile === file.path;
+                  const hasFunctions = file.functions.length > 0;
                   return (
                     <div key={file.path}>
-                      <button
-                        type="button"
-                        aria-expanded={fileOpen}
-                        onClick={() => toggle(setExpandedFiles, file.path)}
-                        title={file.path}
-                        className="flex w-full items-center gap-1.5 py-1.5 pl-7 pr-3 text-left transition-colors hover:bg-wash focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 motion-reduce:transition-none"
-                      >
-                        {fileOpen ? (
-                          <ChevronDown
-                            className="h-2.5 w-2.5 shrink-0 text-faint"
-                            aria-hidden="true"
-                          />
+                      <div className="flex items-center pl-5 pr-2">
+                        {hasFunctions ? (
+                          <button
+                            type="button"
+                            aria-expanded={fileOpen}
+                            aria-label={`${fileOpen ? 'Collapse' : 'Expand'} ${file.path}`}
+                            onClick={() => toggle(setExpandedFiles, file.path)}
+                            className="grid h-6 w-6 shrink-0 place-items-center rounded text-faint transition-colors hover:bg-wash hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
+                          >
+                            {fileOpen ? (
+                              <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-2.5 w-2.5" aria-hidden="true" />
+                            )}
+                          </button>
                         ) : (
-                          <ChevronRight
-                            className="h-2.5 w-2.5 shrink-0 text-faint"
+                          <span className="h-6 w-6 shrink-0" aria-hidden="true" />
+                        )}
+                        <button
+                          type="button"
+                          data-file-row={file.path}
+                          aria-current={isOpenFile ? 'true' : undefined}
+                          onClick={() => onOpenFile?.(file.path)}
+                          title={file.path}
+                          className={`flex min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 py-1.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 ${
+                            isOpenFile
+                              ? 'bg-accent/[0.1] text-accent'
+                              : hasFunctions
+                                ? 'text-muted hover:bg-wash hover:text-ink'
+                                : 'text-faint hover:bg-wash hover:text-muted'
+                          }`}
+                        >
+                          <FileCode
+                            className={`h-3 w-3 shrink-0 ${
+                              hasFunctions ? 'text-info/60' : 'text-faint/60'
+                            }`}
                             aria-hidden="true"
                           />
-                        )}
-                        <FileCode className="h-3 w-3 shrink-0 text-info/60" aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-muted">
-                          {file.label}
-                        </span>
-                        <span className="font-mono text-[11px] text-faint">
-                          {formatCount(file.functionCount)}
-                        </span>
-                      </button>
+                          <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]">
+                            {file.label}
+                          </span>
+                          <span className="font-mono text-[11px] text-faint">
+                            {formatCount(file.functionCount)}
+                          </span>
+                        </button>
+                      </div>
 
                       {fileOpen
                         ? file.functions.map((fn) => (
@@ -148,6 +184,11 @@ export default function ModuleTree({ graph, selectedId, onSelect }: ModuleTreePr
           </div>
         );
       })}
+      {filesTruncated ? (
+        <p className="px-3 py-2 text-[11.5px] leading-4 text-faint">
+          Showing the first 5,000 files; narrow the workspace to see more.
+        </p>
+      ) : null}
     </div>
   );
 }
