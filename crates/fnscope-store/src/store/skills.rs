@@ -274,9 +274,11 @@ impl Store {
                 builtin: false,
                 ..SkillRecord::default()
             };
-            let previous_slug = skill_folder_slug(&previous);
-            if previous_slug != slug {
-                remove_owned_skill_folder(root_path, &previous_slug);
+            for previous_slug in skill_disk_slugs(root_path, &previous) {
+                if previous_slug != slug {
+                    remove_owned_skill_folder(root_path, &previous_slug);
+                    ignore_unowned_skill_folder(root_path, &previous_slug)?;
+                }
             }
         }
         let legacy_slug = skill_slug(skill_id);
@@ -327,7 +329,10 @@ impl Store {
                     builtin: false,
                     ..SkillRecord::default()
                 };
-                remove_owned_skill_folder(root_path, &skill_folder_slug(&skill));
+                for slug in skill_disk_slugs(root_path, &skill) {
+                    remove_owned_skill_folder(root_path, &slug);
+                    ignore_unowned_skill_folder(root_path, &slug)?;
+                }
             }
             remove_skill_folder(root_path, &skill_slug(skill_id));
         }

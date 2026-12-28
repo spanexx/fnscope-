@@ -1,13 +1,13 @@
 //! Unit tests for deterministic checks, verdicts, tools, wake rules and presence.
 
+#[path = "tests_verdict.rs"]
+mod verdict_tests;
+
 use super::types::{
-    finding, DEFAULT_WATCHER_TOOLS, MALFORMED_VERDICT_KEY, NO_PROGRESS_KEY, NO_TOOLS_SENTINEL,
-    REPEATED_PROMPT_KEY,
+    finding, DEFAULT_WATCHER_TOOLS, MALFORMED_VERDICT_KEY, NO_TOOLS_SENTINEL, REPEATED_PROMPT_KEY,
 };
 use super::util::clip_excerpt;
-use super::verdict::{
-    auto_verdict_history, previous_auto_next_prompt, stop_repeated_prompt, stop_unchanged_findings,
-};
+use super::verdict::{auto_verdict_history, previous_auto_next_prompt, stop_repeated_prompt};
 use super::*;
 use fnscope_store::{AssistantMessage as StoredMessage, WatcherProfile, WatcherScopeState};
 use std::collections::BTreeSet;
@@ -172,55 +172,6 @@ fn stop_repeated_prompt_halts_identical_auto_continuation() {
 }
 
 #[test]
-fn stop_unchanged_findings_halts_repeated_automatic_finding_sets() {
-    let warning = finding(
-        "warn",
-        "schema-empty:x".to_owned(),
-        "Empty schema".to_owned(),
-        "Add fields".to_owned(),
-    );
-    let combined = WatcherVerdict {
-        verdict: "nudge".to_owned(),
-        next_prompt: Some("Fix the empty schema".to_owned()),
-        rationale: "still open".to_owned(),
-        findings: vec![warning.clone()],
-    };
-    let stopped = stop_unchanged_findings(combined.clone(), &[warning.clone()], true);
-    assert_eq!(stopped.verdict, "halt");
-    assert_eq!(stopped.next_prompt, None);
-    assert!(stopped.rationale.contains("same findings"));
-    assert!(stopped
-        .findings
-        .iter()
-        .any(|item| item.key == NO_PROGRESS_KEY && item.severity == "error"));
-
-    let manual = stop_unchanged_findings(combined.clone(), &[warning], false);
-    assert_eq!(manual.verdict, "nudge", "manual runs never self-brake");
-    let changed = stop_unchanged_findings(
-        combined.clone(),
-        &[finding(
-            "warn",
-            "schema-empty:y".to_owned(),
-            "Other schema".to_owned(),
-            "Add fields".to_owned(),
-        )],
-        true,
-    );
-    assert_eq!(changed.verdict, "nudge");
-    let clean = WatcherVerdict {
-        verdict: "nudge".to_owned(),
-        next_prompt: Some("Keep going".to_owned()),
-        rationale: "goal still open".to_owned(),
-        findings: Vec::new(),
-    };
-    assert_eq!(
-        stop_unchanged_findings(clean, &combined.findings, true).verdict,
-        "nudge",
-        "no findings means no fingerprint to compare"
-    );
-}
-
-#[test]
 fn combine_verdict_does_not_stage_info_only_deterministic_findings() {
     let deterministic = verdict_for(
         &profile("nudge"),
@@ -240,6 +191,22 @@ fn combine_verdict_does_not_stage_info_only_deterministic_findings() {
     assert_eq!(combined.next_prompt, None);
     assert_eq!(combined.findings.len(), 1);
     assert_eq!(combined.findings[0].severity, "info");
+}
+
+#[test]
+fn combine_verdict_completes_model_nudge_with_only_info_findings() {
+    let deterministic = verdict_for(&profile("nudge"), &[]);
+    let parsed = parse_verdict(
+        "{\"verdict\":\"nudge\",\"rationale\":\"Resolve annotations\",\
+         \"nextPrompt\":\"Ask the user to resolve annotations\",\
+         \"findings\":[{\"key\":\"annotations-active\",\"severity\":\"info\",\
+         \"title\":\"Active annotations\",\"detail\":\"Resolve or dismiss them.\"}]}",
+        &profile("nudge"),
+    );
+    let combined = combine_verdict(&profile("nudge"), &deterministic, &parsed);
+    assert_eq!(combined.verdict, "complete");
+    assert_eq!(combined.next_prompt, None);
+    assert!(combined.rationale.contains("No actionable findings"));
 }
 
 #[test]

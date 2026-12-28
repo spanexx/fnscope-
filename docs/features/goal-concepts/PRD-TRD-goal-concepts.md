@@ -48,7 +48,10 @@ Model types (`fnscope-model`): `GoalRecord`, `GoalRevision`, `SkillRecord`, `Goa
   `create_project`, `list_skills` and `create_skill`; builtin/`fnscope-` folder slugs are skipped
   and existing files are preserved. fnscope-written skill/goal files carry a hidden
   `.fnscope-owner` digest marker; sync/delete only overwrites or removes a file whose digest
-  still matches, while explicit skill/goal mutations may take over an adopted file.
+  still matches, while explicit skill/goal mutations may take over an adopted file. Explicitly
+  deleting an adopted goal or skill preserves the user file and writes a `.fnscope-ignored`
+  content digest so listing does not re-adopt it; editing the file changes the digest and
+  allows adoption again.
 - `save_plan`: creates or updates by id; resolves omitted goal from active goal and omitted
   skill from active skill; validates goal/skill existence; validates every patch's
   `schemaIds` and `draftIds` against stored schemas/drafts; validates patch titles, statuses and

@@ -60,11 +60,17 @@ pub(crate) fn write_skill_file_with(
     let existing = fs::read_to_string(&path).ok();
     let owned = file_is_owned(&directory, "SKILL.md");
     if existing.as_deref() == Some(body.as_str()) {
-        mark_file_owned(&directory, "SKILL.md", &body)?;
+        // Adopted disk files without a marker stay user-owned even when their
+        // text already matches the canonical rendering.
+        if owned || takeover {
+            mark_file_owned(&directory, "SKILL.md", &body)?;
+            clear_ignore_marker(&directory);
+        }
     } else if existing.is_none() || owned || takeover {
         fs::write(&path, &body)
             .with_context(|| format!("writing skill file {}", path.display()))?;
         mark_file_owned(&directory, "SKILL.md", &body)?;
+        clear_ignore_marker(&directory);
     }
     let legacy = skill_slug(&skill.id);
     if legacy != slug {
@@ -94,6 +100,37 @@ pub(crate) fn remove_skill_folder(project_root: &Path, slug: &str) {
     if directory.is_dir() {
         let _ = fs::remove_dir_all(directory);
     }
+}
+
+/// Disk folder names a skill can occupy, including a preserved non-slug adopted folder.
+pub(crate) fn skill_disk_slugs(project_root: &Path, skill: &SkillRecord) -> Vec<String> {
+    let mut slugs = vec![skill_folder_slug(skill)];
+    let raw = skill.name.trim();
+    if !raw.is_empty()
+        && raw != slugs[0]
+        && !raw.contains('/')
+        && !raw.contains('\\')
+        && project_root
+            .join(".agents")
+            .join("skills")
+            .join(raw)
+            .is_dir()
+    {
+        slugs.push(raw.to_owned());
+    }
+    slugs
+}
+
+/// Dismisses an unowned skill folder after an explicit delete so listing does not re-adopt it.
+pub(crate) fn ignore_unowned_skill_folder(project_root: &Path, slug: &str) -> Result<()> {
+    let directory = project_root.join(".agents").join("skills").join(slug);
+    if !directory.is_dir() || file_is_owned(&directory, "SKILL.md") {
+        return Ok(());
+    }
+    if let Ok(content) = fs::read_to_string(directory.join("SKILL.md")) {
+        mark_file_ignored(&directory, &content)?;
+    }
+    Ok(())
 }
 
 /// Removes a skill folder only when its ownership marker proves fnscope wrote it.

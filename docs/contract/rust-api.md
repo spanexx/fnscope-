@@ -2662,8 +2662,11 @@ file; having no active goal removes a stale file only when fnscope owns it. Exis
 `create_project`, goal/skill listing and explicit creation, without rewriting the user's bytes.
 fnscope-written files carry a hidden `.fnscope-owner` content digest beside them; sync/delete
 only rewrites or removes a file whose digest still matches, while explicit mutations may take
-over an adopted file. Goal proposals and rejections never change the file. Agents read the file
-when needed and never edit it directly.
+over an adopted file. Explicitly deleting an adopted goal or skill writes a hidden
+`.fnscope-ignored` content digest beside the preserved user file so listing does not re-adopt it;
+editing the file changes the digest and allows adoption again, and writing/taking over clears the
+marker. Goal proposals and rejections never change the file. Agents read the file when needed
+and never edit it directly.
 
 Model types (`fnscope-model`) and constants:
 
@@ -3206,7 +3209,8 @@ pub struct StopView { reason, message, at }
   `set_assistant_origin(session_id, seq, origin)`.
 - HTTP: `GET|POST /api/watchers` (create normalizes blank `model`/`thinking` to absent),
   `PUT|DELETE /api/watchers/{id}` (a present blank `model`/`thinking` clears the saved
-  override; an absent field is preserved),
+  override; every absent field, including `mode`, is preserved; an explicit valid `mode`
+  updates it while a blank or invalid mode returns 400),
   `GET /api/scopes/{id}/watchers` (`{ watchers: [{ profile, enabled, lastSessionId?,
   consecutiveTurns, lastFinding?, countdown?, stop? }] }`), where
   `countdown = { watcherId, state: "running" | "paused", remainingSeconds, totalSeconds,
@@ -3339,7 +3343,8 @@ pub struct StopView { reason, message, at }
   prompt halts with a `watcher-repeated-prompt` error finding instead of scheduling another turn.
   An automatic wake that reports the same unresolved `(key, severity)` finding set as the
   previous open findings halts with a `watcher-no-progress` error finding and clears
-  `nextPrompt`, catching reworded prompts and alternating profiles; manual runs never self-brake.
+  `nextPrompt`, catching reworded prompts and alternating profiles; internal `watcher-*`
+  sentinel findings are excluded from the comparison and manual runs never self-brake.
   Watcher model history excludes the watcher's own earlier automatic verdict turns, and the latest
   reply excerpt keeps both its opening and conclusion.
 - UI: the dedicated `WatchersDialog` workspace modal is the full manager, opened from

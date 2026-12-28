@@ -52,6 +52,9 @@ impl Store {
                 continue;
             }
             let path = directory.join("SKILL.md");
+            if file_is_ignored(&directory, "SKILL.md") {
+                continue;
+            }
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };

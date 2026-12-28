@@ -129,7 +129,9 @@ impl Store {
         }
         tx.commit()?;
         drop(connection);
-        self.sync_goal_file(root)?;
+        self.sync_goal_file_with(root, true)?;
+        let canonical = canonical_root(root)?;
+        ignore_unowned_goal_file(Path::new(&canonical))?;
         Ok(true)
     }
 }
