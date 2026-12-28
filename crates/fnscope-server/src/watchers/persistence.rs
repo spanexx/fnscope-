@@ -3,7 +3,9 @@
 use super::checks::{run_checks, verdict_for};
 use super::types::{finding, WatcherFinding, WatcherRun, WatcherVerdict};
 use super::util::clip_chars;
-use super::verdict::{combine_verdict, merge_findings, stop_repeated_prompt};
+use super::verdict::{
+    combine_verdict, merge_findings, stop_repeated_prompt, stop_unchanged_findings,
+};
 use crate::workspace::ScopeConfig;
 use fnscope_store::{OpenFinding, Store, WatcherProfile, WatcherScopeState};
 use std::collections::BTreeSet;
@@ -80,9 +82,18 @@ pub(super) fn persist_verdict(
     session_id: Option<&str>,
     manual: bool,
 ) -> anyhow::Result<WatcherRun> {
-    let combined = stop_repeated_prompt(
-        combine_verdict(profile, deterministic, parsed),
-        previous_prompt,
+    let previous_findings: Vec<WatcherFinding> = store
+        .list_open_findings(&scope.id, Some(&profile.id))?
+        .into_iter()
+        .map(|row| finding(&row.severity, row.finding_key, row.title, row.detail))
+        .collect();
+    let combined = stop_unchanged_findings(
+        stop_repeated_prompt(
+            combine_verdict(profile, deterministic, parsed),
+            previous_prompt,
+        ),
+        &previous_findings,
+        !manual,
     );
     let existing = store.get_watcher_scope_state(&scope.id, &profile.id)?;
     store_findings(store, &scope.id, &profile.id, &combined.findings)?;
