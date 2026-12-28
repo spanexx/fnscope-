@@ -17,3 +17,18 @@ Stack items:
    (D-99).
 3. `fix/codegen-preset-truthfulness` — Prisma preset detection and framework-neutral UI copy
    (D-100).
+
+Stack #101: PR #99 → PR #100 → PR #102.
+
+## Verification (stack top)
+
+- `cargo fmt --all -- --check`; `cargo test --workspace -- --test-threads=1` → all passed
+  (server 520, store 109, parser 185, agent 107, core 54 + 1 integration, enrich 34, model 80,
+  CLI 7, desktop 12; doc-tests 0 failed).
+- `cargo test -p fnscope-server --lib watchers::tests -- --test-threads=1` → 19 passed;
+  `cargo test -p fnscope-server --lib watcher -- --test-threads=1` → 43 passed.
+- `npm --prefix ui test` → 234 passed; `npm --prefix ui run check` → `UI_CHECK_OK (224 source files)`;
+  `bash ui/build.sh` rebuilt `ui/dist`.
+- `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 618 files, 61 debt entries`;
+  `bash scripts/check-culture.sh` → `CULTURE_OK`.
+- Drift D-98, D-99, D-100 recorded; contract §17/§21/§46/§53 and feature GRILL/PRD-TRD packs updated.
