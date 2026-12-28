@@ -26,6 +26,13 @@ Branch: `feat/editor-polish`
    prompt tail. Edge stickers now reserve drawer clearance so TASKS/WATCHERS never cover editor
    code.
 
+## Follow-up — quote opens the owning surface
+
+Posting a quote now reveals the Live Operator and expands its composer when the operator is
+enabled, closing the assistant dock if it was hiding the HUD; otherwise it reveals the reachable
+Assistant panel (docking or focusing it) without closing the file editor. Remote quotes received
+from a detached window also reveal the target surface in the receiving window.
+
 ## Verification
 
 - `bash ui/build.sh` -> rebuilt `ui/dist`

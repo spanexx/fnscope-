@@ -95,6 +95,10 @@ const {
   normalizeWorkspaceSnapshot,
   shouldAcceptWorkspaceStamp,
 } = await bundle('src/state/panelSync.ts', 'panel-sync');
+const { LIVE_OPERATOR_OPEN_EVENT, quoteRevealTarget } = await bundle(
+  'src/state/quoteReveal.ts',
+  'quote-reveal'
+);
 const { functionLineRange, revealForFunction } = await bundle(
   'src/files/editorReveal.ts',
   'editor-reveal'
@@ -8283,6 +8287,7 @@ test('highlighted editor ranges quote into shared assistant and live operator co
   const chips = read('src/assistant/ComposerContextChips.tsx');
   const composer = read('src/assistant/AssistantComposer.tsx');
   const hud = read('src/assistant/LiveOperatorHud.tsx');
+  const app = read('src/App.tsx');
   assert.match(editor, /assistant\.addQuotedRange\(quoteRange\)/);
   assert.match(editor, /quoteRangeFromSelection\(/);
   assert.match(action, /data-quote-to-assistant/);
@@ -8292,9 +8297,23 @@ test('highlighted editor ranges quote into shared assistant and live operator co
   assert.match(provider, /quotedRangesPrompt\(activeQuotes\)/);
   assert.match(provider, /broadcastWorkspaceMessage\(\{ type: 'quote-range'/);
   assert.match(provider, /fnscope:quote-range/);
+  assert.match(provider, /onRevealQuote\?\.\(\)/);
+  assert.match(provider, /onRevealQuote/);
   assert.match(chips, /data-quoted-range-chip=\{range\.id\}/);
   assert.match(composer, /<ComposerContextChips/);
   assert.match(hud, /<AssistantComposer/);
+  assert.equal(quoteRevealTarget(true), 'operator');
+  assert.equal(quoteRevealTarget(false), 'assistant');
+  const revealHook = read('src/state/useQuoteRevealTarget.ts');
+  assert.match(revealHook, /quoteRevealTarget\(liveOperatorEnabled\)/);
+  assert.match(revealHook, /if \(assistantOpen\) setAssistantOpen\(false\)/);
+  assert.match(revealHook, /dispatchEvent\(new CustomEvent\(LIVE_OPERATOR_OPEN_EVENT\)\)/);
+  assert.match(revealHook, /ensureAssistantReachable\(\)/);
+  assert.match(app, /useQuoteRevealTarget\(\{/);
+  assert.match(app, /onRevealQuote=\{revealQuoteTarget\}/);
+  assert.match(hud, /window\.addEventListener\(LIVE_OPERATOR_OPEN_EVENT, onOpen\)/);
+  assert.match(hud, /setExpanded\(true\)/);
+  assert.equal(LIVE_OPERATOR_OPEN_EVENT, 'fnscope:open-live-operator');
 });
 
 test('edge stickers clear an open file-editor drawer', () => {

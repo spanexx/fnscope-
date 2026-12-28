@@ -295,8 +295,8 @@ export interface AssistantProviderProps {
   onShowTerminal?: (sessionId: string) => void;
   /** Reveals the full assistant drawer when an annotation is sent to it. */
   onOpenAssistant?: () => void;
-  /** Reveals the assistant without closing an open file editor (quote flow). */
-  onRevealAssistant?: () => void;
+  /** Reveals the operator (when enabled) or assistant for an attached quote. */
+  onRevealQuote?: () => void;
   /** Compact description of the active screen attached to every ask. */
   screenSnapshot?: ScreenSnapshot | null;
   /** Compact surface header describing scope, view, selection and open drawer. */
@@ -353,7 +353,7 @@ export function AssistantProvider({
   onFindingsChange,
   onShowTerminal,
   onOpenAssistant,
-  onRevealAssistant,
+  onRevealQuote,
   screenSnapshot,
   contextHeader,
   view,
@@ -1363,10 +1363,10 @@ export function AssistantProvider({
       setQuotedRanges((previous) => mergeQuotedRange(previous, normalized));
       setError(null);
       if (share) broadcastWorkspaceMessage({ type: 'quote-range', range: normalized });
-      if (share) onRevealAssistant?.();
+      onRevealQuote?.();
       return true;
     },
-    [onRevealAssistant]
+    [onRevealQuote]
   );
 
   const addQuotedRange = useCallback(
