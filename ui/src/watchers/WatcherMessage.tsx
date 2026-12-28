@@ -2,8 +2,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
-import { formatGeneratedAt } from '../lib/graph';
-import type { AssistantArchiveMessage } from '../lib/types';
+import { formatGeneratedAt } from '../graph/graph';
+import type { AssistantArchiveMessage } from '../types/index';
 import type { WatcherProfileView } from './types';
 import {
   canStageWatcherRun,

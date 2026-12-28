@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Boxes } from 'lucide-react';
 import { fetchTypes } from '../api';
-import type { TypeDefinition } from '../lib/typeDefs';
-import type { ScopeDescriptor } from '../lib/types';
+import type { TypeDefinition } from '../types/typeDefs';
+import type { ScopeDescriptor } from '../types/index';
 import { AnnotateTargetButton } from './AnnotationsContext';
 
 interface ModelsStripProps {

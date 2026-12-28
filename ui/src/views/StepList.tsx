@@ -3,9 +3,9 @@ import { ArrowRight, Check, ChevronsDown, ChevronsUp, Loader2, Route, Sparkles, 
 import Badge from '../components/Badge';
 import CodeBlock from '../components/CodeBlock';
 import { useAssistantActions } from '../assistant';
-import { runStepState } from '../lib/invocation';
-import type { InvocationVisual, RunStepState } from '../lib/invocation';
-import type { FnRecord, Step } from '../lib/types';
+import { runStepState } from '../invoke/invocation';
+import type { InvocationVisual, RunStepState } from '../invoke/invocation';
+import type { FnRecord, Step } from '../types/index';
 import { kindMeta, stepCallee } from './helpers';
 import { InlineEmpty } from './Panels';
 

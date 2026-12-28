@@ -1,8 +1,8 @@
 import React from 'react';
 import { Check, Loader2, X } from 'lucide-react';
-import { runStatusText } from '../lib/invocation';
-import type { InvocationVisual } from '../lib/invocation';
-import type { FnRecord } from '../lib/types';
+import { runStatusText } from '../invoke/invocation';
+import type { InvocationVisual } from '../invoke/invocation';
+import type { FnRecord } from '../types/index';
 
 interface RunStatusProps {
   run?: InvocationVisual | null;

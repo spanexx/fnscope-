@@ -1,6 +1,6 @@
-import { DRAFT_CARD_HEIGHT, DRAFT_CARD_WIDTH, edgeTargetId } from './drafts';
-import { SCHEMA_CARD_HEIGHT, SCHEMA_CARD_WIDTH } from './schema';
-import type { DraftFnRecord, SchemaRecord } from './types';
+import { DRAFT_CARD_HEIGHT, DRAFT_CARD_WIDTH, edgeTargetId } from '../drafts/index';
+import { SCHEMA_CARD_HEIGHT, SCHEMA_CARD_WIDTH } from '../schemas/schema';
+import type { DraftFnRecord, SchemaRecord } from '../types/index';
 
 /** Scene padding around the first and last swimlane card. */
 export const SWIMLANE_PAD = 24;

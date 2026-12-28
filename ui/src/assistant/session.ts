@@ -10,7 +10,7 @@ import type {
   AssistantSessionResponse,
   AssistantTokenCeiling,
   WatcherSessionResponse,
-} from '../lib/types';
+} from '../types/index';
 import { hydrateActionChips, type ActionChip } from './actions';
 import type { Turn } from './AssistantProvider';
 

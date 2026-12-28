@@ -1,5 +1,5 @@
-import type { AssistantAction } from '../lib/types';
-import { serializeContextHeader, type ActiveContextHeader } from '../lib/contextHeader';
+import type { AssistantAction } from '../types/index';
+import { serializeContextHeader, type ActiveContextHeader } from './contextHeader';
 
 /** Lifecycle of one historical inline action chip (read-only). */
 export type ActionChipStatus =

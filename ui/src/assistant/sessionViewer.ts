@@ -3,7 +3,7 @@
  * module only decides what the breadcrumb, sibling pills and read-only banner
  * show, so the same rules can be tested without a DOM.
  */
-import type { AgentSessionView } from '../lib/types';
+import type { AgentSessionView } from '../types/index';
 
 /** Breadcrumb separator between the orchestrator and the open session. */
 const CRUMB_SEPARATOR = ' \u203a ';

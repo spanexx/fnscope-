@@ -37,9 +37,9 @@ import {
   type Annotation,
   type AnnotationCounts,
   type AnnotationReply,
-} from '../lib/annotations';
-import type { DraftFnRecord, SchemaRecord, ScopeDescriptor } from '../lib/types';
-import type { TypeDefinition } from '../lib/typeDefs';
+} from './annotations';
+import type { DraftFnRecord, SchemaRecord, ScopeDescriptor } from '../types/index';
+import type { TypeDefinition } from '../types/typeDefs';
 import ChangeBlueprintsPanel from './ChangeBlueprintsPanel';
 
 interface AnnotationsPanelProps {

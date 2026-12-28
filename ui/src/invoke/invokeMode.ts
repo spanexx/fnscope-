@@ -1,4 +1,4 @@
-import type { InvokeMode } from './types';
+import type { InvokeMode } from '../types/index';
 
 /** True for every mode that executes source; simulate is a pure replay. */
 export function isLiveMode(mode: InvokeMode | null | undefined): boolean {

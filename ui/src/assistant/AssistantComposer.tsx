@@ -30,8 +30,8 @@ import {
   slashTriggerAt,
   stripSlashCommand,
   viewContextLabel,
-} from '../lib/contextRefs';
-import type { ContextRef } from '../lib/types';
+} from './contextRefs';
+import type { ContextRef } from '../types/index';
 import {
   clampAssistantComposerHeight,
   getUiState,

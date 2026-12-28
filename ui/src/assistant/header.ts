@@ -8,7 +8,7 @@ import type {
   DraftFnRecord,
   FnRecord,
   ToolMode,
-} from '../lib/types';
+} from '../types/index';
 
 /** Segmented MODE order shown in the session pill popover. */
 export const ASSISTANT_TOOL_MODES: ToolMode[] = ['mcp', 'both', 'cli', 'code'];

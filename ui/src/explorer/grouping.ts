@@ -1,4 +1,4 @@
-import type { FnRecord } from '../lib/types';
+import type { FnRecord } from '../types/index';
 
 /** Placeholder group for files that sit at the scan root. */
 export const ROOT_GROUP = '(root)';

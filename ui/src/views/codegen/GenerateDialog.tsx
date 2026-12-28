@@ -9,7 +9,7 @@ import {
   planSummary,
   type GenerateAction,
   type GeneratePlan,
-} from '../../lib/codegen';
+} from '../../blueprints/codegen';
 
 interface GenerateDialogProps {
   /** Open when a dry-run plan exists; a null plan renders nothing. */

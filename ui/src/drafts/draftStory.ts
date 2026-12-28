@@ -1,6 +1,6 @@
-import type { BlueprintFinding } from './blueprintCheck';
-import { edgeTargetId, edgeTargetKind } from './drafts';
-import type { DraftFnRecord, SchemaRecord } from './types';
+import type { BlueprintFinding } from '../blueprints/blueprintCheck';
+import { edgeTargetId, edgeTargetKind } from './index';
+import type { DraftFnRecord, SchemaRecord } from '../types/index';
 
 /** A draft edge resolved against the real records the scope exposes. */
 export interface DraftEdgeTarget {

@@ -9,10 +9,10 @@ import {
   applyPreset,
   buildCreatePayload,
   validateBlueprintDraft,
-} from '../lib/blueprint';
-import type { BlueprintDraft, BlueprintErrors, BlueprintField, ProjectPreset } from '../lib/blueprint';
-import { desktopInvoke, isDesktopShell } from '../lib/desktop';
-import type { EnvRuntime } from '../lib/types';
+} from '../blueprints/blueprint';
+import type { BlueprintDraft, BlueprintErrors, BlueprintField, ProjectPreset } from '../blueprints/blueprint';
+import { desktopInvoke, isDesktopShell } from '../platform/desktop';
+import type { EnvRuntime } from '../types/index';
 import { useFocusTrap } from '../state/useFocusTrap';
 
 interface NewProjectDialogProps {

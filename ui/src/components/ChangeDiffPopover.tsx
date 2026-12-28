@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
-import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../lib/changeFeed';
-import type { ChangeMark } from '../lib/changeFeed';
+import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../blueprints/changeFeed';
+import type { ChangeMark } from '../blueprints/changeFeed';
 
 /** Badge/panel tone classes shared by the node badge, the story strip and this panel. */
 export const CHANGE_TONE_CLASS: Record<'ok' | 'accent' | 'warn' | 'neutral', string> = {

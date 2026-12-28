@@ -6,9 +6,9 @@
  * lane keeps the same object in localStorage. One normalized snapshot drives both.
  */
 import type { HudPoint } from '../assistant/hud';
-import { desktopInvoke, isDesktopShell } from '../lib/desktop';
-import type { NodeDirection } from '../lib/nodeView';
-import type { ThemeName, ViewId } from '../lib/types';
+import { desktopInvoke, isDesktopShell } from '../platform/desktop';
+import type { NodeDirection } from '../views/nodeViewModel';
+import type { ThemeName, ViewId } from '../types/index';
 
 /** localStorage key for the whole snapshot. */
 export const UI_STATE_KEY = 'fnscope-ui-state';

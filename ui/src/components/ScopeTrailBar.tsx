@@ -10,7 +10,7 @@ import type {
   BoundaryCrumb,
   ScopeBoundaryView,
   ScopeLevel,
-} from '../lib/scopeBoundary';
+} from '../scope/scopeBoundary';
 
 interface ScopeTrailBarProps {
   boundary: ScopeBoundaryView | null;

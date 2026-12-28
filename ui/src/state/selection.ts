@@ -1,5 +1,5 @@
-import type { DraftFnRecord, FnRecord, SchemaRecord } from './types';
-import { edgeTargetId, edgeTargetKind } from './drafts';
+import type { DraftFnRecord, FnRecord, SchemaRecord } from '../types/index';
+import { edgeTargetId, edgeTargetKind } from '../drafts/index';
 
 /**
  * One primary inspection target shared by every canvas view. A function, a

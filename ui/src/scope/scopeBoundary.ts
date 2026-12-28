@@ -4,7 +4,7 @@
  * Mirrors `fnscope_core::scope_boundary`: inside symbols stay detailed, while
  * callers/callees crossing the boundary collapse into grouped pins.
  */
-import type { FnGraph, FnRecord } from './types';
+import type { FnGraph, FnRecord } from '../types/index';
 
 /** Explicit scope granularity. */
 export type ScopeLevel = 'function' | 'class' | 'file' | 'module' | 'project';

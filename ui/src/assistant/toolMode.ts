@@ -3,7 +3,7 @@
  * badge and the session export. Kept DOM-free so the copy and the CLI status
  * are unit-testable without rendering.
  */
-import type { ToolMode } from './types';
+import type { ToolMode } from '../types/index';
 
 /** Selector order; MCP stays first because it is the default. */
 export const TOOL_MODES: ToolMode[] = ['mcp', 'code', 'cli', 'both'];

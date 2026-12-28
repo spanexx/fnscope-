@@ -8,7 +8,7 @@ import {
   subscribeTerminalSession,
   writeTerminalInput,
 } from '../api';
-import type { TerminalOutput, TerminalSessionView, TerminalStatus, ThemeName } from '../lib/types';
+import type { TerminalOutput, TerminalSessionView, TerminalStatus, ThemeName } from '../types/index';
 import { shouldFocusActivation } from './tabs';
 import { createTakeoverGate, reportTakeover } from './takeover';
 

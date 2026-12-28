@@ -2,7 +2,7 @@
  * Pure formatting for the reply metadata row (model, duration, tokens).
  * Kept DOM-free so the display rules are unit-testable.
  */
-import type { AssistantUsage } from '../lib/types';
+import type { AssistantUsage } from '../types/index';
 
 /** Everything the hover row can show for one assistant reply. */
 export interface ReplyMeta {

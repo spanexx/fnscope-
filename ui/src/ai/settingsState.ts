@@ -9,8 +9,8 @@ import type {
   AssistantCompactionMode,
   AssistantTokenCeiling,
   ToolMode,
-} from '../lib/types';
-import { normalizeToolMode } from '../lib/toolMode';
+} from '../types/index';
+import { normalizeToolMode } from '../assistant/toolMode';
 import { normalizeCompactionMode, normalizeTokenCeiling } from '../assistant/session';
 
 /** Header copy for the Model & Runtime tab. */

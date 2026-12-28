@@ -1,4 +1,4 @@
-import type { TerminalSessionView } from '../lib/types';
+import type { TerminalSessionView } from '../types/index';
 
 /** The pinned surface that always exists, even when no PTY session is live. */
 export const CARDS_TAB_KEY = 'cards';

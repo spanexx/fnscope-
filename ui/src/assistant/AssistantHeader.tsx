@@ -18,8 +18,8 @@ import {
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
 import OperatorMark from '../components/OperatorMark';
-import { TOOL_MODE_LABEL, toolModeEnvOverrideNote } from '../lib/toolMode';
-import type { AgentSessionView, ToolMode } from '../lib/types';
+import { TOOL_MODE_LABEL, toolModeEnvOverrideNote } from './toolMode';
+import type { AgentSessionView, ToolMode } from '../types/index';
 import {
   ASSISTANT_TOOL_MODES,
   blueprintStripSummary,

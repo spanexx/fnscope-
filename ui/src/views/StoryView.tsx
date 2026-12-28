@@ -1,8 +1,8 @@
 import React from 'react';
-import { indexFunctions } from '../lib/graph';
-import { resolveSelection } from '../lib/selection';
-import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../lib/changeFeed';
-import type { ChangeMark } from '../lib/changeFeed';
+import { indexFunctions } from '../graph/graph';
+import { resolveSelection } from '../state/selection';
+import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../blueprints/changeFeed';
+import type { ChangeMark } from '../blueprints/changeFeed';
 import { CHANGE_TONE_CLASS } from '../components/ChangeDiffPopover';
 import HeaderCard from './HeaderCard';
 import InspectSwitcher from './InspectSwitcher';
@@ -10,7 +10,7 @@ import { InputsSection, OutputsSection, TriggeredBySection } from './Panels';
 import { StepList } from './StepList';
 import { SchemaStory, ScopeStory } from './StorySelection';
 import DraftStory from './drafts/DraftStory';
-import type { TypeLinkTarget } from '../lib/typeLinks';
+import type { TypeLinkTarget } from '../types/typeLinks';
 import type { CanvasViewProps } from './props';
 
 /** Live change marks threaded from App; optional so Story keeps working standalone. */

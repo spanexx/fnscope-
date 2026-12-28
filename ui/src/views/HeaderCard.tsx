@@ -16,15 +16,15 @@ import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import { useToast } from '../components/Toast';
 import { useAssistantActions } from '../assistant';
 import { fetchFilePeek, fetchSymbolBreadcrumbs } from '../api';
-import { isEntryPointCandidate, languageForPath } from '../lib/graph';
-import type { InvocationVisual } from '../lib/invocation';
+import { isEntryPointCandidate, languageForPath } from '../graph/graph';
+import type { InvocationVisual } from '../invoke/invocation';
 import type {
   FilePeekView,
   FnRecord,
   ScopeDescriptor,
   SymbolBreadcrumbView,
   SymbolTraceView,
-} from '../lib/types';
+} from '../types/index';
 import { moduleLabel, signature } from './helpers';
 import { breadcrumbBadge, hasBreadcrumbDetail } from './breadcrumbBadge';
 import RunStatus from './RunStatus';

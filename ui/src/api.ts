@@ -1,4 +1,4 @@
-import { graphSummary } from './lib/graph';
+import { graphSummary } from './graph/graph';
 import type {
   AgentEngineDescriptor,
   AgentEnginesResponse,
@@ -73,19 +73,19 @@ import type {
   WatcherSessionResponse,
   WatcherStop,
   WatcherVerdict,
-} from './lib/types';
-import { normalizeDraftRecord } from './lib/drafts';
+} from './types/index';
+import { normalizeDraftRecord } from './drafts/index';
 import { normalizeTurnId, normalizeTurnStatus } from './assistant/turns';
-import { normalizeToolMode } from './lib/toolMode';
-import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
-import { normalizeSchemaLinks, type FunctionSchemaLink } from './lib/schemaLinks';
-import { normalizeSchemaRecord } from './lib/schema';
-import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
+import { normalizeToolMode } from './assistant/toolMode';
+import { normalizeGeneratePlan, type GeneratePlan } from './blueprints/codegen';
+import { normalizeSchemaLinks, type FunctionSchemaLink } from './schemas/schemaLinks';
+import { normalizeSchemaRecord } from './schemas/schema';
+import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './blueprints/blueprintCheck';
 import {
   normalizeBlueprintInspectAnnotate,
   normalizeBlueprintInspection,
   normalizeBlueprintInspectFix,
-} from './lib/blueprintInspect';
+} from './blueprints/blueprintInspect';
 import {
   normalizeSkill,
   normalizeSkillList,
@@ -104,12 +104,12 @@ import {
   type GoalRevision,
   type GoalState,
   type PlanRecord,
-} from './lib/goals';
+} from './goals/goals';
 import {
   normalizeTypeDefinition,
   normalizeTypeList,
   type TypeDefinition,
-} from './lib/typeDefs';
+} from './types/typeDefs';
 import {
   normalizeAnnotation,
   normalizeAnnotationList,
@@ -117,14 +117,14 @@ import {
   type Annotation,
   type AnnotationListResult,
   type AnnotationReply,
-} from './lib/annotations';
+} from './annotations/annotations';
 import {
   normalizeChangeBlueprint,
   normalizeChangeList,
   type ChangeBlueprint,
   type ChangeListResult,
   type ChangePreviewRequest,
-} from './lib/changeBlueprints';
+} from './blueprints/changeBlueprints';
 
 const SCOPES_URL = '/api/scopes';
 const DEFAULT_GRAPH_URL = '/api/fn-graph.json';

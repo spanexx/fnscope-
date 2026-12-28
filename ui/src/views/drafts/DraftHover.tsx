@@ -1,6 +1,6 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import type { DraftFnRecord, EdgeTargetKind, SchemaRecord } from '../../lib/types';
+import type { DraftFnRecord, EdgeTargetKind, SchemaRecord } from '../../types/index';
 
 interface DraftHoverProps {
   draft: DraftFnRecord;

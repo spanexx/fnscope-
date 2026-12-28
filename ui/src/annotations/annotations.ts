@@ -4,7 +4,7 @@
  * move only their own notes between `open` and `in_progress`. They can never
  * resolve, dismiss or edit annotations.
  */
-import type { AnnotationAnchor, ContextRef } from './types';
+import type { AnnotationAnchor, ContextRef } from '../types/index';
 
 /** One annotation attached to a schema, draft, function, type or project. */
 export interface Annotation {

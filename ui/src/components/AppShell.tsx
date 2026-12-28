@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { setInert } from '../lib/focus';
+import { setInert } from '../state/focus';
 import { useMediaQuery } from '../state/useMediaQuery';
 import { useFocusTrap } from '../state/useFocusTrap';
 import {

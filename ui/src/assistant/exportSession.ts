@@ -12,7 +12,7 @@ import type {
   AssistantContextSummary,
   AssistantMessageStatus,
   ScopeDescriptor,
-} from '../lib/types';
+} from '../types/index';
 import type { Turn } from './AssistantProvider';
 
 /** One resolved tool call in the exported session. */

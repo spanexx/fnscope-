@@ -6,8 +6,8 @@ import {
   linksForFn,
   linksForSchema,
   type FunctionSchemaLink,
-} from '../lib/schemaLinks';
-import type { FnRecord, SchemaRecord } from '../lib/types';
+} from '../schemas/schemaLinks';
+import type { FnRecord, SchemaRecord } from '../types/index';
 
 /** Writes change a row; reads leave it alone. Unknown kinds stay neutral-ish. */
 const WRITE_KINDS = new Set(['writes', 'creates', 'deletes']);

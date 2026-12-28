@@ -15,10 +15,10 @@ import {
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
-import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
-import type { InvocationVisual } from '../lib/invocation';
-import { jsonSummary, parseJsonText } from '../lib/jsonPreview';
-import type { FnRecord, InvokeReceiver, InvokeResponse, ScopeDescriptor } from '../lib/types';
+import { isLiveMode, liveRunnerLabel } from './invokeMode';
+import type { InvocationVisual } from './invocation';
+import { jsonSummary, parseJsonText } from '../json/jsonPreview';
+import type { FnRecord, InvokeReceiver, InvokeResponse, ScopeDescriptor } from '../types/index';
 import RunStatus from '../views/RunStatus';
 import JsonBlock from './JsonBlock';
 import TraceOutput from './TraceOutput';

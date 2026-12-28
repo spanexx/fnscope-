@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Circle, Eye, ListChecks, Loader2, ShieldAlert, Sparkles } from 'lucide-react';
 import { fetchScopeWatchers } from '../api';
-import type { DraftFnRecord, WatcherScopeView } from '../lib/types';
+import type { DraftFnRecord, WatcherScopeView } from '../types/index';
 import { useAssistant } from './AssistantProvider';
 import { latestTasks } from './scopes';
 

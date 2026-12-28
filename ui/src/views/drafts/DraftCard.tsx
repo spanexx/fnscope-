@@ -1,8 +1,8 @@
 import React from 'react';
 import { AnnotateTargetButton } from '../../annotations/AnnotationsContext';
-import { isCompactDraftSize, type DraftBlockPosition } from '../../lib/drafts';
-import type { BlueprintSeverity } from '../../lib/blueprintCheck';
-import type { DraftFnRecord } from '../../lib/types';
+import { isCompactDraftSize, type DraftBlockPosition } from '../../drafts/index';
+import type { BlueprintSeverity } from '../../blueprints/blueprintCheck';
+import type { DraftFnRecord } from '../../types/index';
 
 interface DraftCardProps {
   draft: DraftFnRecord;

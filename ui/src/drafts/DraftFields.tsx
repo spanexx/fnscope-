@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, Link2, Plus, Trash2 } from 'lucide-react';
 import IconButton from '../components/IconButton';
 import { TypeField } from '../components/SelectField';
 import { ADD, CARD, INPUT, LABEL, SMALL_INPUT } from '../components/formStyles';
-import type { DraftFnInput, DraftFnRecord, DraftFnStep, FnSchemaEdge, SchemaRecord } from '../lib/types';
+import type { DraftFnInput, DraftFnRecord, DraftFnStep, FnSchemaEdge, SchemaRecord } from '../types/index';
 
 const FIELD_TYPES = [
   'string',

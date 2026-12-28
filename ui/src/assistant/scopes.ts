@@ -4,7 +4,7 @@
  */
 import type { ActionChip, ActionChipStatus } from './actions';
 import type { Turn } from './AssistantProvider';
-import type { AgentEventView, AssistantMessageStatus } from '../lib/types';
+import type { AgentEventView, AssistantMessageStatus } from '../types/index';
 import {
   hasUnresolvedFailures,
   scopeEventSteps,

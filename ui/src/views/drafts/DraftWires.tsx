@@ -4,14 +4,14 @@ import {
   edgeTargetId,
   edgeTargetKind,
   type DraftBlockPosition,
-} from '../../lib/drafts';
+} from '../../drafts/index';
 import {
   blueprintEdgeClass,
   blueprintEdgeTone,
   edgeLabelRevealed,
-} from '../../lib/blueprintLayout';
-import type { SchemaLayout } from '../../lib/schema';
-import type { DraftFnRecord, FnSchemaEdge } from '../../lib/types';
+} from '../../blueprints/blueprintLayout';
+import type { SchemaLayout } from '../../schemas/schema';
+import type { DraftFnRecord, FnSchemaEdge } from '../../types/index';
 
 interface DraftWiresProps {
   drafts: DraftFnRecord[];

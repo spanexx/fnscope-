@@ -36,12 +36,12 @@ const {
   skillName,
   plainSummary,
   goalMarkdownBody,
-} = await bundle('src/lib/goals.ts', 'goals');
+} = await bundle('src/goals/goals.ts', 'goals');
 const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
-  'src/lib/typeLinks.ts',
+  'src/types/typeLinks.ts',
   'type-links'
 );
-const { entryPointCandidates } = await bundle('src/lib/graph.ts', 'graph');
+const { entryPointCandidates } = await bundle('src/graph/graph.ts', 'graph');
 const { ENTRY_POINT_LIMIT, entryPointPage, searchFunctions } = await bundle(
   'src/explorer/entryPoints.ts',
   'entryPoints'
@@ -53,7 +53,7 @@ const { assistantContextBadge, assistantContextLine, assistantNeighbours } = awa
   'assistant-context'
 );
 const { highlightJson, jsonSummary, parseJsonText } = await bundle(
-  'src/lib/jsonPreview.ts',
+  'src/json/jsonPreview.ts',
   'json-preview'
 );
 const {
@@ -65,9 +65,9 @@ const {
   renameKeyAt,
   setAt,
   treeRowsFor,
-} = await bundle('src/lib/jsonTree.ts', 'json-tree');
+} = await bundle('src/json/jsonTree.ts', 'json-tree');
 const { buildBoundaryView, buildNodeView, canvasGestureFor, globalStepId } = await bundle(
-  'src/lib/nodeView.ts',
+  'src/views/nodeViewModel.ts',
   'node-view'
 );
 const {
@@ -76,7 +76,7 @@ const {
   inputsWithDefaults,
   isEntryDraft,
   resolveDraftEdgeTargets,
-} = await bundle('src/lib/draftStory.ts', 'draft-story');
+} = await bundle('src/drafts/draftStory.ts', 'draft-story');
 const {
   blueprintColumnFor,
   blueprintEdgeClass,
@@ -87,13 +87,13 @@ const {
   layoutBlueprintSwimlanes,
   SWIMLANE_COLUMN_STEP,
   SWIMLANE_ROW_GAP,
-} = await bundle('src/lib/blueprintLayout.ts', 'blueprint-layout');
+} = await bundle('src/blueprints/blueprintLayout.ts', 'blueprint-layout');
 const { normalizeWorkspaceMessage, normalizeWorkspaceSnapshot } = await bundle(
-  'src/lib/panelSync.ts',
+  'src/state/panelSync.ts',
   'panel-sync'
 );
 const { panelIdFromWindowLabel, panelWindowLabel, reconcilePanelModes } = await bundle(
-  'src/lib/panelRecovery.ts',
+  'src/state/panelRecovery.ts',
   'panel-recovery'
 );const {
   boundaryTrail,
@@ -101,7 +101,7 @@ const { panelIdFromWindowLabel, panelWindowLabel, reconcilePanelModes } = await 
   resolveScopeBoundary,
   zoomInBoundary,
   zoomOutBoundary,
-} = await bundle('src/lib/scopeBoundary.ts', 'scope-boundary');
+} = await bundle('src/scope/scopeBoundary.ts', 'scope-boundary');
 const {
   clampZoom,
   fitCanvas,
@@ -110,8 +110,8 @@ const {
   nodeKindLabel,
   placePopover,
   zoomAtPoint,
-} = await bundle('src/lib/nodeView.ts', 'node-view-helpers');
-const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
+} = await bundle('src/views/nodeViewModel.ts', 'node-view-helpers');
+const { runStepState, runStatusText } = await bundle('src/invoke/invocation.ts', 'invocation');
 const {
   ASSISTANT_DEFAULT,
   ASSISTANT_MAX,
@@ -130,7 +130,7 @@ const {
   PANEL_MIN_WIDTH,
 } = await bundle('src/state/uiState.ts', 'ui-state');
 const { isWorkspaceCommand, pathCompletionContext, promptFor, quoteCompletion, shortCwd, suggestCommands, tokenizeCommand } = await bundle(
-  'src/lib/terminal.ts',
+  'src/terminal/terminalInput.ts',
   'terminal'
 );
 const { formatTerminalOutput, stripAnsi } = await bundle(
@@ -167,13 +167,13 @@ const {
   MAX_VISIBLE_BLOCK_IDS,
   buildContextHeader,
   serializeContextHeader,
-} = await bundle('src/lib/contextHeader.ts', 'context-header');
+} = await bundle('src/assistant/contextHeader.ts', 'context-header');
 const {
   UiBridgeClient,
   UI_ACK_EVENT,
   UI_COMMAND_EVENT,
   normalizeUiCommand,
-} = await bundle('src/lib/uiBridge.ts', 'ui-bridge');
+} = await bundle('src/platform/uiBridge.ts', 'ui-bridge');
 const { shouldAttachViewport, VISION_QUESTION } = await bundle('src/vision/gate.ts', 'vision-gate');
 const { imageFromDataUrl } = await bundle('src/vision/capture.ts', 'vision-capture');
 const { chooseVoiceProvider, encodeWav } = await bundle('src/voice/index.ts', 'voice');
@@ -342,7 +342,7 @@ const {
   slashTriggerAt,
   stripSlashCommand,
   viewContextLabel,
-} = await bundle('src/lib/contextRefs.ts', 'context-refs');
+} = await bundle('src/assistant/contextRefs.ts', 'context-refs');
 const {
   matchingSchemaForType,
   normalizeTypeDefinition,
@@ -350,7 +350,7 @@ const {
   parseTypeFields,
   typeFieldsText,
   typeSummary,
-} = await bundle('src/lib/typeDefs.ts', 'type-defs');
+} = await bundle('src/types/typeDefs.ts', 'type-defs');
 const {
   annotationContextRef,
   annotationCountsLine,
@@ -362,7 +362,7 @@ const {
   isAgentAnnotation,
   normalizeAnnotation,
   normalizeAnnotationList,
-} = await bundle('src/lib/annotations.ts', 'annotations');
+} = await bundle('src/annotations/annotations.ts', 'annotations');
 const {
   changeStatusLabel,
   clipHunk,
@@ -370,7 +370,7 @@ const {
   normalizeChangeBlueprint,
   normalizeChangeList,
   patchPreviewLine,
-} = await bundle('src/lib/changeBlueprints.ts', 'change-blueprints');
+} = await bundle('src/blueprints/changeBlueprints.ts', 'change-blueprints');
 const {
   changeBadgeLabel,
   changeBadgeTone,
@@ -380,7 +380,7 @@ const {
   clearJustUpdated,
   fileChangeRollup,
   mergeChangeMarks,
-} = await bundle('src/lib/changeFeed.ts', 'change-feed');
+} = await bundle('src/blueprints/changeFeed.ts', 'change-feed');
 const {
   buildSessionExport,
   collectThinking,
@@ -428,7 +428,7 @@ const {
   toolModeBinaryStatus,
   toolModeEnvOverrideNote,
   toolModeSwitchWarning,
-} = await bundle('src/lib/toolMode.ts', 'tool-mode');
+} = await bundle('src/assistant/toolMode.ts', 'tool-mode');
 const {
   REASONING_NOT_ADVERTISED,
   activeVariantLabel,
@@ -479,7 +479,7 @@ const {
   isSafeProjectName,
   normalizeBlueprintDraft,
   validateBlueprintDraft,
-} = await bundle('src/lib/blueprint.ts', 'blueprint');
+} = await bundle('src/blueprints/blueprint.ts', 'blueprint');
 const {
   buildSchemaPayload,
   checkConnection,
@@ -496,7 +496,7 @@ const {
   schemaFieldPreview,
   schemaListsEqual,
   withConstraint,
-} = await bundle('src/lib/schema.ts', 'schema');
+} = await bundle('src/schemas/schema.ts', 'schema');
 const {
   kindLabel: schemaLinkKindLabel,
   kindRank: schemaLinkKindRank,
@@ -504,7 +504,7 @@ const {
   linksForSchema,
   normalizeSchemaLinks,
   summarizeKinds,
-} = await bundle('src/lib/schemaLinks.ts', 'schema-links');
+} = await bundle('src/schemas/schemaLinks.ts', 'schema-links');
 const {
   normalizeSchemaPositions,
   normalizeSchemaSizes,
@@ -523,7 +523,7 @@ const {
   newDraftInput,
   newDraftStep,
   normalizeDraftRecord,
-} = await bundle('src/lib/drafts.ts', 'drafts');
+} = await bundle('src/drafts/index.ts', 'drafts');
 const { applyBlueprintPatch, cancelAssistantPending, controlScopeWatcherCountdown, enqueueAssistantMessage, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, normalizeSessionPendingInput, normalizeSessionPendingList, postAssistantActivity, runScopeWatcher, saveAiSettings, sendWatcherChat, steerAssistantPending } = await bundle(
   'src/api.ts',
   'api'
@@ -533,7 +533,7 @@ const {
   isBlocked: codegenBlocked,
   normalizeGeneratePlan,
   planSummary: codegenSummary,
-} = await bundle('src/lib/codegen.ts', 'codegen');
+} = await bundle('src/blueprints/codegen.ts', 'codegen');
 
 const {
   findingCardId,
@@ -541,7 +541,7 @@ const {
   normalizeBlueprintCheck,
   severityRank,
   sortFindings,
-} = await bundle('src/lib/blueprintCheck.ts', 'blueprint-check');
+} = await bundle('src/blueprints/blueprintCheck.ts', 'blueprint-check');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -4811,7 +4811,7 @@ const {
   schemaNeighbourhood,
   selectionKey,
   selectionLabel,
-} = await bundle('src/lib/selection.ts', 'selection');
+} = await bundle('src/state/selection.ts', 'selection');
 
 /** Two schemas that point at one target, plus a draft pair with overlapping edges. */
 const SELECTION_SCHEMAS = [
@@ -8191,7 +8191,7 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
 
 const streamFormat = await bundle('src/assistant/streamFormat.ts', 'stream-format');
 const assistantHeader = await bundle('src/assistant/header.ts', 'assistant-header');
-const blueprintInspect = await bundle('src/lib/blueprintInspect.ts', 'blueprint-inspect');
+const blueprintInspect = await bundle('src/blueprints/blueprintInspect.ts', 'blueprint-inspect');
 
 test('assistant stream verbs drop Run, align durations and keep flags dim', () => {
   assert.deepEqual(streamFormat.normalizeToolVerb('Run  read'), {
@@ -8866,7 +8866,7 @@ test('assistant turn ids are normalized and Stop targets the active turn', () =>
   const read = (relative) => readFileSync(join(root, relative), 'utf8');
   const api = read('src/api.ts');
   const provider = read('src/assistant/AssistantProvider.tsx');
-  const types = read('src/lib/types.ts');
+  const types = read('src/types/assistant.ts');
   assert.match(api, /cancelAssistantTurnById/);
   assert.match(api, /\/turns\/\$\{encodeURIComponent\(/);
   assert.match(api, /fetchAssistantTurnStatus/);

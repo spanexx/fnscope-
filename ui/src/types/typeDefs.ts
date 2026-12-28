@@ -3,7 +3,7 @@
  * schemas and cross-linked by normalized name.
  */
 import { typeKey } from './typeLinks';
-import type { SchemaField, SchemaRecord } from './types';
+import type { SchemaField, SchemaRecord } from './index';
 
 /** One project-owned type/model definition. */
 export interface TypeDefinition {

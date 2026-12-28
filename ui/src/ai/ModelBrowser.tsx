@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Search, Settings } from 'lucide-react';
-import type { AgentModelOption, ProviderProfile } from '../lib/types';
+import type { AgentModelOption, ProviderProfile } from '../types/index';
 import { engineDisplayName, normalizeThinking, thinkingOptions } from '../assistant/session';
 import {
   REASONING_NOT_ADVERTISED,

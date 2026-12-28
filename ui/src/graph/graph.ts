@@ -1,5 +1,5 @@
-import type { FnGraph, FnRecord, GraphSummary, ScopeLanguage, ViewId } from './types';
-import { VIEW_IDS } from './types';
+import type { FnGraph, FnRecord, GraphSummary, ScopeLanguage, ViewId } from '../types/index';
+import { VIEW_IDS } from '../types/index';
 
 /** Extension map used only to summarize real manifest files. */
 const LANGUAGE_BY_EXTENSION: Record<string, string> = {

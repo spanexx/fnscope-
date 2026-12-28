@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Clock, Loader2, Search, Shield, Trash2 } from 'lucide-react';
 import Badge from './Badge';
 import { formatCount } from '../lib/format';
-import { formatGeneratedAt } from '../lib/graph';
+import { formatGeneratedAt } from '../graph/graph';
 import { useFocusTrap } from '../state/useFocusTrap';
-import type { ScopeDescriptor } from '../lib/types';
+import type { ScopeDescriptor } from '../types/index';
 
 interface ScopeSwitcherProps {
   scopes: ScopeDescriptor[];

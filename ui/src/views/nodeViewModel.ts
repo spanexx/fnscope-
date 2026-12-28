@@ -1,5 +1,5 @@
-import type { FnGraph, FnRecord } from './types';
-import type { ScopeBoundaryView } from './scopeBoundary';
+import type { FnGraph, FnRecord } from '../types/index';
+import type { ScopeBoundaryView } from '../scope/scopeBoundary';
 
 /** Which way the node canvas walks from the selected function. */
 export type NodeDirection = 'forward' | 'backward';

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Braces, Columns2, Network, Share2 } from 'lucide-react';
 import IconButton from './IconButton';
-import type { ViewId } from '../lib/types';
+import type { ViewId } from '../types/index';
 
 const OPTIONS: { id: ViewId; label: string; Icon: typeof BookOpen }[] = [
   { id: 'story', label: 'Story', Icon: BookOpen },

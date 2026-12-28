@@ -7,12 +7,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Eye, Maximize2, X } from 'lucide-react';
 import { fetchFilePeek } from '../api';
-import type { FilePeekView, ScopeDescriptor } from '../lib/types';
+import type { FilePeekView, ScopeDescriptor } from '../types/index';
 import type {
   BoundaryEdgeView,
   BoundaryGroupView,
   ScopeBoundaryView,
-} from '../lib/scopeBoundary';
+} from '../scope/scopeBoundary';
 
 type Side = 'inbound' | 'outbound';
 

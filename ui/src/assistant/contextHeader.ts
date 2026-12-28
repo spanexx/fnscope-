@@ -1,4 +1,4 @@
-import type { ViewId } from '../lib/types';
+import type { ViewId } from '../types/index';
 
 /** What the assistant needs to know about the current surface, and nothing more. */
 export interface SelectedBlock {

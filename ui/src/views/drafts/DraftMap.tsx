@@ -5,8 +5,8 @@ import {
   incomingDrafts,
   inputsWithDefaults,
   resolveDraftEdgeTargets,
-} from '../../lib/draftStory';
-import type { DraftFnRecord } from '../../lib/types';
+} from '../../drafts/draftStory';
+import type { DraftFnRecord } from '../../types/index';
 import InspectSwitcher from '../InspectSwitcher';
 import type { CanvasViewProps } from '../props';
 

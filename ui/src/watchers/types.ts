@@ -6,7 +6,7 @@ import type {
   AgentSessionView,
   AssistantArchiveMessage,
   AssistantSessionView,
-} from '../lib/types';
+} from '../types/index';
 
 /** How a watcher reacts to a check verdict. */
 export type WatcherMode = 'nudge' | 'auto_continue' | 'audit_only';

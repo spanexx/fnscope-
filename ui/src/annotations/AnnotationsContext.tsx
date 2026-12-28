@@ -24,8 +24,8 @@ import {
   isAgentAnnotation,
   type Annotation,
   type AnnotationCounts,
-} from '../lib/annotations';
-import type { ScopeDescriptor } from '../lib/types';
+} from './annotations';
+import type { ScopeDescriptor } from '../types/index';
 
 /** Kind of element that can carry an annotation directly in a view. */
 export type AnnotationTargetKind = 'schema' | 'draft' | 'function' | 'type';

@@ -3,7 +3,7 @@
  * apply. Patches are targeted span/hunk replacements with base hashes; there is
  * no full-file content field in the preview payload.
  */
-import type { ContextRef } from './types';
+import type { ContextRef } from '../types/index';
 
 /** One targeted replacement inside one project file. */
 export interface ChangePatch {

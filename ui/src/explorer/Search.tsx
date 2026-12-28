@@ -1,6 +1,6 @@
 import React from 'react';
 import { Search as SearchIcon, X } from 'lucide-react';
-import { searchShortcutHint } from '../lib/shortcuts';
+import { searchShortcutHint } from '../state/shortcuts';
 
 interface SearchProps {
   value: string;

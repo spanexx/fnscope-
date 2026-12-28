@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { shortPath } from '../lib/format';
-import type { FnRecord } from '../lib/types';
+import type { FnRecord } from '../types/index';
 
 export interface Crumb {
   id: string;

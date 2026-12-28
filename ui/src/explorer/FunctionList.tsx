@@ -3,7 +3,7 @@ import { CornerDownRight, LogIn } from 'lucide-react';
 import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import { formatCount } from '../lib/format';
-import type { FnGraph, FnRecord } from '../lib/types';
+import type { FnGraph, FnRecord } from '../types/index';
 import { ENTRY_POINT_LIMIT, entryPointPage } from './entryPoints';
 import { basename } from './grouping';
 

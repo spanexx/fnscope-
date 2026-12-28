@@ -25,20 +25,20 @@ import {
   deleteTerminalSession,
   listTerminalSessions,
 } from '../api';
-import { desktopInvoke, isDesktopShell } from '../lib/desktop';
+import { desktopInvoke, isDesktopShell } from '../platform/desktop';
 import {
   pathCompletionContext,
   promptFor,
   quoteCompletion,
   shortCwd,
   suggestCommands,
-} from '../lib/terminal';
+} from './terminalInput';
 import {
   getUiState,
   setUiState,
   subscribeUiState,
 } from '../state/uiState';
-import type { TerminalSessionView, TerminalStatus } from '../lib/types';
+import type { TerminalSessionView, TerminalStatus } from '../types/index';
 import type { TerminalDocument, TerminalTone } from './document';
 import RenderDocument from './RenderDocument';
 import { formatTerminalOutput, stripAnsi } from './registry';

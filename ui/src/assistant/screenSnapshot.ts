@@ -3,8 +3,8 @@
  * The agent sees exactly what the user sees: view, focus, selection, panels,
  * invoke mode and any visible error banner.
  */
-import type { ScreenSnapshot, ScreenSnapshotPanel, ThemeName, ViewId } from '../lib/types';
-import type { ScopeBoundaryView } from '../lib/scopeBoundary';
+import type { ScreenSnapshot, ScreenSnapshotPanel, ThemeName, ViewId } from '../types/index';
+import type { ScopeBoundaryView } from '../scope/scopeBoundary';
 
 /** What the workspace currently has open; raw state, not React nodes. */
 export interface ScreenSnapshotInput {

@@ -4,7 +4,7 @@ import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import { StatusBanners } from '../ai/settingsUi';
-import type { ScopeDescriptor } from '../lib/types';
+import type { ScopeDescriptor } from '../types/index';
 import { useFocusTrap } from '../state/useFocusTrap';
 import WatcherProfileEditor from './WatcherProfileEditor';
 import WatcherSessionTab from './WatcherSessionTab';

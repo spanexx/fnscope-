@@ -2,7 +2,7 @@
  * Pure presentation rules for the AI settings header and key field. Kept DOM-free
  * so the collapsed status pill and the masked placeholder stay unit-testable.
  */
-import type { AiSettings } from '../lib/types';
+import type { AiSettings } from '../types/index';
 
 /** Colour family the compact header pill may use. */
 export type AiStatusTone = 'ok' | 'info' | 'warn';

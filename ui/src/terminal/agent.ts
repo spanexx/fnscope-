@@ -1,4 +1,4 @@
-import type { TerminalOutput, TerminalStatus } from '../lib/types';
+import type { TerminalOutput, TerminalStatus } from '../types/index';
 
 /**
  * Handler logic for the session-aware agent terminal verbs (§27). The App binds

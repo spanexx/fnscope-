@@ -1,6 +1,6 @@
 import { ackUiCommand } from '../api';
 import { isDesktopShell } from './desktop';
-import type { ScopeDescriptor } from './types';
+import type { ScopeDescriptor } from '../types/index';
 
 /** Tauri event emitted by `TauriIpcBridge` for one frontend tool call. */
 export const UI_COMMAND_EVENT = 'fnscope-ui-command';

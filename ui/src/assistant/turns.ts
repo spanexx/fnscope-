@@ -6,7 +6,7 @@ import type {
   AssistantResponse,
   AssistantTurnStatusResponse,
   AssistantTurnView,
-} from '../lib/types';
+} from '../types/index';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

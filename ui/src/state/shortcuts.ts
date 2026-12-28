@@ -1,4 +1,4 @@
-import type { ViewId } from './types';
+import type { ViewId } from '../types/index';
 
 /** True on Apple platforms so hints show Cmd instead of Ctrl. */
 export function isMacPlatform(): boolean {
