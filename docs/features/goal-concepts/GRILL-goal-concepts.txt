@@ -110,6 +110,16 @@ SOURCE: user feedback 2026-12-18 asking for folded goal and skill lists, a share
 preview modal used across the application, an Add Skill (+) creation modal instead of an inline
 form, and keeping Plan by patch unchanged.
 
+[agent decision] Adopt existing `.agents` goal and skill files; never delete or rewrite unowned files
+WHY: Project creation and goal listing previously ignored hand-authored `.agents/goals/GOAL.md`
+and `.agents/skills/*/SKILL.md`, and `list_goals` deleted an existing goal file because the store
+had no goal. Discovery confirmed real data loss and overwrite risk for user skill folders. The
+store now adopts an existing goal file into an active goal and imports hand-authored skill
+folders on create/open/listing; fnscope-written files carry a `.fnscope-owner` content digest and
+only those proven-owned files may be rewritten or removed. Explicit skill/goal mutations may take
+over an adopted file, while clearing/deleting preserves user-authored files.
+SOURCE: user discovery report 2026-12-28 items 1-2 (goals/skills not adopted; GOAL.md deleted).
+
 [agent decision] Clickable input/return types
 WHY: Type badges currently render as inert text; resolving a type name (including arrays,
 generics and unions such as `Foo[]`, `Array<Foo>`, `Promise<Foo>`) to a project schema name and

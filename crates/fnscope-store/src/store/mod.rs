@@ -1,6 +1,7 @@
 //! Domain modules for the local SQLite store.
 
 mod agent_events;
+mod agent_file_ownership;
 mod agent_session_helpers;
 mod agent_sessions;
 mod annotation_helpers;
@@ -17,6 +18,7 @@ mod enrich_cache;
 mod findings;
 mod findings_helpers;
 mod forget;
+mod goal_adoption;
 mod goal_file_helpers;
 mod goal_helpers;
 mod goal_history;
@@ -38,6 +40,7 @@ mod projects;
 mod schema_helpers;
 mod schema_links;
 mod schema_write;
+mod skill_adoption;
 mod skill_helpers;
 mod skills;
 mod turn_helpers;
@@ -47,6 +50,7 @@ mod value_helpers;
 mod watcher_helpers;
 mod watcher_store;
 
+pub(crate) use agent_file_ownership::*;
 pub(crate) use agent_session_helpers::*;
 pub(crate) use annotation_helpers::*;
 pub(crate) use assistant_helpers::*;

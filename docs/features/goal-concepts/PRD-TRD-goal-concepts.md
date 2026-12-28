@@ -44,6 +44,11 @@ Model types (`fnscope-model`): `GoalRecord`, `GoalRevision`, `SkillRecord`, `Goa
   agents discover project skills automatically. `create_skill`, `update_skill`, `delete_skill`
   (built-in is immutable) write or remove the managed skill folder; `create_project` writes the
   builtin skill immediately. Deleting the active skill resets active skill to built-in.
+  Hand-authored `.agents/skills/<slug>/SKILL.md` files are adopted into custom skills on
+  `create_project`, `list_skills` and `create_skill`; builtin/`fnscope-` folder slugs are skipped
+  and existing files are preserved. fnscope-written skill/goal files carry a hidden
+  `.fnscope-owner` digest marker; sync/delete only overwrites or removes a file whose digest
+  still matches, while explicit skill/goal mutations may take over an adopted file.
 - `save_plan`: creates or updates by id; resolves omitted goal from active goal and omitted
   skill from active skill; validates goal/skill existence; validates every patch's
   `schemaIds` and `draftIds` against stored schemas/drafts; validates patch titles, statuses and
@@ -53,7 +58,10 @@ Model types (`fnscope-model`): `GoalRecord`, `GoalRevision`, `SkillRecord`, `Goa
 - Active goal file sync: `create_goal`, `update_goal`, `approve_goal_edit`, `delete_goal`,
   `set_goal_state` and `list_goals` sync the active approved goal to `.agents/goals/GOAL.md`
   (title, Markdown intent with a leading title heading stripped, constraints); no active goal
-  removes a stale file. `propose_goal_edit` and rejection leave the file unchanged.
+  removes a stale file only when fnscope owns it. On `create_project`, `list_goals` and
+  `create_goal`, an existing non-empty `.agents/goals/GOAL.md` is adopted as the active goal
+  (heading title, prose intent, `## Constraints` bullets) without rewriting the user's bytes.
+  `propose_goal_edit` and rejection leave the file unchanged.
 - `forget` deletes new child tables with the project.
 
 ## 4. Server API (`fnscope-server`)
