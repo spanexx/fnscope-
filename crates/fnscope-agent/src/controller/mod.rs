@@ -185,7 +185,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     for step in 1..=config.max_steps.max(1) {
         // A cancel between steps must stop before another model call is paid for.
         if config.cancel.is_cancelled() {
-            return finish(sink, cancelled(transcript, step - 1));
+            return finish(sink, cancelled(transcript, step - 1, last_text.clone()));
         }
         sink.emit(AgentEvent::StepStarted {
             step,
@@ -287,9 +287,18 @@ pub fn run<M: AgentModel, S: EventSink>(
         };
         let reasoning = model.last_reasoning();
         // A stop requested while the model call was in flight must not accept a
-        // late final reply (or dispatch its tool calls) as a completed turn.
+        // late final reply (or dispatch its tool calls) as a completed turn, but
+        // whatever prose already arrived remains the interrupted turn's output.
         if config.cancel.is_cancelled() {
-            return finish(sink, cancelled(transcript, step));
+            let reply_text = match &reply {
+                ModelReply::Final(text) => text.clone(),
+                ModelReply::ToolCalls { text, .. } => text.clone(),
+            };
+            let partial = [reply_text, streamed_thought.clone(), last_text.clone()]
+                .into_iter()
+                .find(|text| !text.trim().is_empty())
+                .unwrap_or_default();
+            return finish(sink, cancelled(transcript, step, partial));
         }
         let (text, calls) = match reply {
             ModelReply::Final(text) => {
@@ -422,7 +431,7 @@ pub fn run<M: AgentModel, S: EventSink>(
         for mut call in calls {
             // Cancellation between calls stops the batch without proposing more work.
             if config.cancel.is_cancelled() {
-                return finish(sink, cancelled(transcript, step));
+                return finish(sink, cancelled(transcript, step, last_text.clone()));
             }
             // Browser-owned actions are validated here so a bad view or block id
             // becomes a repairable failure instead of a post-seal UI error.
@@ -881,10 +890,14 @@ fn finish<S: EventSink>(sink: &mut S, outcome: ControllerOutcome) -> ControllerO
     outcome
 }
 
-/// Seals the turn as cancelled without inventing a final answer.
-fn cancelled(transcript: Vec<TranscriptMessage>, steps: usize) -> ControllerOutcome {
+/// Seals the turn as cancelled with any prose already produced, without a late FinalReply.
+fn cancelled(
+    transcript: Vec<TranscriptMessage>,
+    steps: usize,
+    partial: String,
+) -> ControllerOutcome {
     ControllerOutcome {
-        answer: String::new(),
+        answer: partial,
         reason: SealingReason::Cancelled,
         steps,
         transcript,

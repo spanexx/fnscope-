@@ -75,3 +75,26 @@
 
 `docs/features/turn-cancellation/VERIFY-turn-cancellation.md` records the commands and results;
 `simulate.sh` proves the pure contract with stubs.
+
+## Delivery notes
+
+- **2026-12-27 (D-95):** Stop no longer discards the visible assistant output. The built-in
+  controller's `cancelled` outcome now carries the last available reply/streamed/interim prose, and
+  the OpenCode sidecar's cancelled finalization archives the partial `final_answer()` text while
+  still skipping final reconciliation and `FinalReply`. The interrupted assistant message is
+  therefore non-empty in the session archive and stays visible after the Stop rehydration. In
+  `ui/src/assistant/session.ts`, `hydrateConversation` can retain empty interrupted rows while
+  `fetchHydratedSession` fetches their scope events, and `pruneEmptyInterruptedTurns` drops only
+  rows that still have no prose, actions, child scopes or trace events. Stop rehydration also
+  keeps the live turns visible when the archive is still streaming after its bounded wait instead
+  of replacing them with an empty streaming placeholder. Verified by
+  `a_cancel_during_final_reply_seals_cancelled_and_keeps_partial_output`,
+  `a_cancel_during_the_model_reply_stops_before_the_tool_runs`,
+  `cancelled_turn_skips_finalization_and_final_reply_but_keeps_partial_output`, the hydration test
+  `hydration keeps an in-progress streaming turn so pending approvals survive reload`, and the
+  full `fnscope-agent` / `fnscope-server` / UI suites. Browser lane with a streaming mock LLM:
+  partial output stayed visible while Stop waited for the in-flight model call, the turn-targeted
+  cancel route returned 200, the archived interrupted turn kept the partial text, and console
+  errors stayed empty.
+- **Revert/undo tool writes remains deliberately out of scope.** The locked GRILL says a cancelled
+  turn keeps what it already wrote; adding rollback needs a separate feature pack.

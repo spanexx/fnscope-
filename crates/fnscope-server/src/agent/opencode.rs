@@ -4303,7 +4303,8 @@ fn run_sidecar_turn(
         })),
     );
 
-    let (reason, answer) = finalize_turn_outcome(end_reason, || {
+    let partial_answer = state.final_answer();
+    let (reason, answer) = finalize_turn_outcome(end_reason, &partial_answer, || {
         let final_messages = match client.messages(&session_id) {
             Ok(messages) => messages,
             Err(error) => {
@@ -4343,13 +4344,18 @@ fn run_sidecar_turn(
 
 /// Maps the loop's terminal state to the sealed scope reason.
 ///
-/// A cancelled turn never runs final reconciliation or emits a final reply.
-fn finalize_turn_outcome<F>(end_reason: &'static str, finalize: F) -> (&'static str, String)
+/// A cancelled turn never runs final reconciliation or emits a final reply, but
+/// keeps the answer text already observed so the interrupted message stays visible.
+fn finalize_turn_outcome<F>(
+    end_reason: &'static str,
+    partial_answer: &str,
+    finalize: F,
+) -> (&'static str, String)
 where
     F: FnOnce() -> String,
 {
     if end_reason == "cancelled" {
-        ("cancelled", String::new())
+        ("cancelled", partial_answer.to_owned())
     } else {
         ("final", finalize())
     }
@@ -4857,16 +4863,17 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_turn_skips_finalization_and_final_reply() {
+    fn cancelled_turn_skips_finalization_and_final_reply_but_keeps_partial_output() {
         let mut finalized = false;
-        let (reason, answer) = finalize_turn_outcome("cancelled", || {
+        let (reason, answer) = finalize_turn_outcome("cancelled", "Partial answer.", || {
             finalized = true;
             "unexpected".to_owned()
         });
         assert_eq!(reason, "cancelled");
-        assert!(answer.is_empty());
+        assert_eq!(answer, "Partial answer.");
         assert!(!finalized);
-        let (reason, answer) = finalize_turn_outcome("session_idle", || "done".to_owned());
+        let (reason, answer) =
+            finalize_turn_outcome("session_idle", "partial", || "done".to_owned());
         assert_eq!(reason, "final");
         assert_eq!(answer, "done");
     }

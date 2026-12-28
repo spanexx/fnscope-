@@ -221,6 +221,7 @@ const {
   hydrateWatcherTurns,
   mergeArchiveForExport,
   mergeArchivedTurns,
+  pruneEmptyInterruptedTurns,
   normalizeThinking,
   thinkingOptions,
   insertMessageRef,
@@ -960,6 +961,54 @@ test('hydration keeps an in-progress streaming turn so pending approvals survive
       [5, 'user', 'complete'],
       [6, 'assistant', 'streaming'],
     ]
+  );
+
+  // A stopped turn with no prose still stays visible when its scope trace has events.
+  const stopped = hydrateConversation(
+    {
+      session: view,
+      messages: [
+        { id: 'am8', seq: 8, ref: 'm8', role: 'user', content: 'work', status: 'complete', createdAt: '' },
+        {
+          id: 'am9',
+          seq: 9,
+          ref: 'm9',
+          role: 'assistant',
+          content: '',
+          status: 'interrupted',
+          createdAt: '',
+        },
+      ],
+    },
+    true
+  );
+  assert.deepEqual(
+    stopped.turns.map((turn) => [turn.seq, turn.role, turn.status]),
+    [
+      [8, 'user', 'complete'],
+      [9, 'assistant', 'interrupted'],
+    ]
+  );
+  const empty = stopped.turns.map((turn) =>
+    turn.role === 'assistant' ? { ...turn, events: [] } : turn
+  );
+  assert.deepEqual(
+    pruneEmptyInterruptedTurns(empty).map((turn) => turn.seq),
+    [8],
+    'an interrupted row with no prose, actions or events stays hidden'
+  );
+  const withTrace = stopped.turns.map((turn) =>
+    turn.role === 'assistant'
+      ? {
+          ...turn,
+          events: [{ seq: 1, kind: 'ThoughtCompleted', payload: {}, createdAt: '' }],
+        }
+      : turn
+  );
+  assert.deepEqual(
+    pruneEmptyInterruptedTurns(withTrace).map((turn) => turn.seq),
+    [8, 9],
+    'a stopped turn keeps its visible thought/tool trace'
   );
 });
 

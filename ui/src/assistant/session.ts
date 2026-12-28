@@ -263,7 +263,10 @@ export function mergeArchiveForExport(
  * Maps archived messages to drawer turns. The Clear Working Focus boundary hides
  * older turns from the working view without deleting them from SQLite.
  */
-export function hydrateConversation(response: AssistantSessionResponse): HydratedConversation {
+export function hydrateConversation(
+  response: AssistantSessionResponse,
+  includeEmptyInterrupted = false
+): HydratedConversation {
   const focusSeq = Number.isFinite(response.session.focusSeq)
     ? Math.max(0, Math.trunc(response.session.focusSeq))
     : 0;
@@ -275,18 +278,36 @@ export function hydrateConversation(response: AssistantSessionResponse): Hydrate
     const content =
       message.role === 'user' ? stripActiveContext(message.content) : message.content;
     // Keep an in-progress streaming turn: its scope events may include the
-    // pending approval card. Empty finished/interrupted placeholders stay hidden.
+    // pending approval card. Empty finished/interrupted placeholders stay hidden
+    // unless the caller is about to attach persisted scope events and prune.
     if (
       message.role === 'assistant' &&
       !content.trim() &&
       !message.actions?.length &&
-      message.status !== 'streaming'
+      message.status !== 'streaming' &&
+      !(includeEmptyInterrupted && message.status === 'interrupted')
     ) {
       continue;
     }
     turns.push(archiveMessageToTurn(message, content));
   }
   return { turns, nextId, focusSeq };
+}
+
+/**
+ * Drops empty interrupted assistant rows only after scope events are attached;
+ * an interrupted turn with a visible thought/tool trace must remain renderable.
+ */
+export function pruneEmptyInterruptedTurns(turns: Turn[]): Turn[] {
+  return turns.filter((turn) => {
+    if (turn.role !== 'assistant' || turn.status !== 'interrupted') return true;
+    return Boolean(
+      turn.content.trim() ||
+        turn.actions?.length ||
+        turn.events?.length ||
+        Object.keys(turn.childScopes ?? {}).length
+    );
+  });
 }
 
 /**
