@@ -20,6 +20,7 @@ import {
 import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
 import AssistantComposer from './AssistantComposer';
+import PendingQueue from './PendingQueue';
 import AssistantHeader from './AssistantHeader';
 import AssistantScopeStream from './AssistantStream';
 import AssistantSideRail from './AssistantSideRail';
@@ -1417,6 +1418,7 @@ export default function AssistantPanel({
         ) : null}
 
         <div className="pb-3 pt-3">
+          <PendingQueue />
           {sessionIsReadOnly(viewingSession) ? (
             <div
               data-session-readonly

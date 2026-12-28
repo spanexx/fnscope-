@@ -51,6 +51,7 @@ pub mod env_probe;
 mod goals;
 mod rescan;
 mod runner;
+mod session;
 mod symbols;
 mod terminal;
 mod types;
@@ -135,6 +136,8 @@ pub(crate) struct AppState {
     rescan: Arc<rescan::RescanCoordinator>,
     /// Human presence clock and pending auto-continue countdowns per project.
     watcher_presence: Arc<watchers::WatcherPresence>,
+    /// Server-owned session runtime: durable pending inbox and single-flight pumps.
+    sessions: Arc<session::SessionRuntime>,
     /// Per-project serialization for detached post-seal watcher wake cycles.
     watcher_wakes: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -185,6 +188,7 @@ impl AppState {
             engines,
             rescan,
             watcher_presence: Arc::new(watchers::WatcherPresence::new()),
+            sessions: Arc::new(session::SessionRuntime::new()),
             watcher_wakes: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -240,6 +244,7 @@ pub fn router(config: ServerConfig) -> Router {
 
 /// Builds the shared route table for a workspace-backed state.
 pub(crate) fn build_router(state: Arc<AppState>) -> Router {
+    session::resume_pending_inboxes(&state);
     Router::new()
         .route("/", get(index))
         .route("/theme.js", get(theme_js))
@@ -403,16 +408,32 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             post(scoped_assistant_activity),
         )
         .route(
+            "/api/scopes/{id}/assistant/inbox",
+            get(session::scoped_assistant_inbox_list).post(session::scoped_assistant_inbox),
+        )
+        .route(
+            "/api/scopes/{id}/assistant/inbox/{item_id}/steer",
+            post(session::scoped_assistant_inbox_steer),
+        )
+        .route(
+            "/api/scopes/{id}/assistant/inbox/{item_id}/queue",
+            post(session::scoped_assistant_inbox_queue),
+        )
+        .route(
+            "/api/scopes/{id}/assistant/inbox/{item_id}/cancel",
+            post(session::scoped_assistant_inbox_cancel),
+        )
+        .route(
             "/api/scopes/{id}/assistant/cancel",
-            post(cancel_scoped_assistant),
+            post(session::cancel_scoped_assistant),
         )
         .route(
             "/api/scopes/{id}/assistant/status",
-            get(scoped_assistant_status),
+            get(session::scoped_assistant_status),
         )
         .route(
             "/api/scopes/{id}/turns/{turn_id}/cancel",
-            post(cancel_scoped_turn),
+            post(session::cancel_scoped_turn),
         )
         .route(
             "/api/scopes/{id}/assistant/session",
@@ -2744,73 +2765,6 @@ async fn scoped_agent_mcp_no_stream() -> Response {
     StatusCode::METHOD_NOT_ALLOWED.into_response()
 }
 
-/// Cancels every live turn for one project scope and reports how many were live.
-///
-/// The browser cannot stop the blocking loop by aborting its fetch, so Stop posts
-/// here first; the controller then seals the scope as `interrupted`.
-async fn cancel_scoped_assistant(
-    State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !is_valid_scope_id(&id) {
-        return unknown_scope(&id);
-    }
-    let Some(scope) = state.registry.scope(&id) else {
-        return unknown_scope(&id);
-    };
-    let Ok(root) = fnscope_store::canonical_root(&scope.scan_root) else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "the project root could not be resolved".to_owned(),
-        );
-    };
-    let controller_cancelled = state.turns.cancel_project(&session_scope_key(&scope));
-    let run_cancelled = state.runs.cancel_root(&root);
-    let cancelled = run_cancelled.max(controller_cancelled);
-    Json(json!({ "ok": true, "cancelled": cancelled })).into_response()
-}
-
-/// GET /api/scopes/{id}/assistant/status - active/queued main-conversation turns.
-async fn scoped_assistant_status(
-    State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    if !is_valid_scope_id(&id) {
-        return unknown_scope(&id);
-    }
-    let Some(scope) = state.registry.scope(&id) else {
-        return unknown_scope(&id);
-    };
-    let status = state.turns.status(
-        &session_scope_key(&scope),
-        fnscope_store::MAIN_SESSION_OWNER,
-    );
-    Json(status).into_response()
-}
-
-/// POST /api/scopes/{id}/turns/{turn_id}/cancel - cancel one specific turn.
-async fn cancel_scoped_turn(
-    State(state): State<Arc<AppState>>,
-    AxumPath((id, turn_id)): AxumPath<(String, String)>,
-) -> Response {
-    if !is_valid_scope_id(&id) {
-        return unknown_scope(&id);
-    }
-    let Some(scope) = state.registry.scope(&id) else {
-        return unknown_scope(&id);
-    };
-    let turn_id = turn_id.trim();
-    if turn_id.is_empty() {
-        return error_response(StatusCode::BAD_REQUEST, "turn id is required".to_owned());
-    }
-    let project_key = session_scope_key(&scope);
-    if !state.turns.turn_belongs_to_project(turn_id, &project_key) {
-        return error_response(StatusCode::NOT_FOUND, format!("unknown turn: {turn_id}"));
-    }
-    let cancelled = state.turns.cancel_turn(turn_id);
-    Json(json!({ "ok": true, "cancelled": cancelled })).into_response()
-}
-
 /// Additive route: serves one whitelisted scope's validated graph.
 async fn scoped_fn_graph(
     State(state): State<Arc<AppState>>,
@@ -4487,12 +4441,9 @@ fn normalize_assistant_origin(raw: Option<&str>) -> Option<String> {
     Some(clip_text(text, 80))
 }
 
-/// Session key for one scope: the canonical project root, or the registry id.
-fn session_scope_key(scope: &ScopeConfig) -> String {
-    scope
-        .project_root
-        .clone()
-        .unwrap_or_else(|| scope.id.clone())
+/// Session key for one scope: delegates to the session module's identity seam.
+pub(crate) fn session_scope_key(scope: &ScopeConfig) -> String {
+    session::session_scope_key(scope)
 }
 
 /// Bounds a stored excerpt without splitting a UTF-8 character.
@@ -4619,7 +4570,7 @@ async fn assistant_session(
     let Some(scope) = find_session_scope(&state, requested) else {
         return unknown_scope(requested);
     };
-    session_response(&state, &scope, false).await
+    session::session_response(&state, &scope, false).await
 }
 
 /// POST /api/assistant/session/reset — Clear Working Focus for one scope.
@@ -4634,7 +4585,7 @@ async fn assistant_session_reset(
     let Some(scope) = find_session_scope(&state, requested) else {
         return unknown_scope(requested);
     };
-    session_response(&state, &scope, true).await
+    session::session_response(&state, &scope, true).await
 }
 
 /// GET /api/scopes/{id}/assistant/session — alias using the registry id.
@@ -4648,7 +4599,7 @@ async fn scoped_assistant_session(
     let Some(scope) = state.registry.scope(&id) else {
         return unknown_scope(&id);
     };
-    session_response(&state, &scope, false).await
+    session::session_response(&state, &scope, false).await
 }
 
 /// Query for the per-scope event projection.
@@ -6742,55 +6693,6 @@ async fn scoped_ui_ack(
     }
 }
 
-/// Reads one session and its archive, optionally advancing the focus first.
-async fn session_response(state: &AppState, scope: &ScopeConfig, reset: bool) -> Response {
-    let Some(store) = state.registry.store() else {
-        return unknown_scope(&scope.id);
-    };
-    let (token_ceiling, compaction_mode) = {
-        let ai = state
-            .ai
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (
-            ai.settings.token_ceiling,
-            ai.settings.compaction_mode.clone(),
-        )
-    };
-    let key = session_scope_key(scope);
-    let loaded = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<assistant::AssistantSessionResponse> {
-            let session = store.get_or_create_assistant_session_with_defaults(
-                &key,
-                token_ceiling,
-                &compaction_mode,
-            )?;
-            let session = if reset {
-                store.reset_assistant_focus(&session.id)?
-            } else {
-                session
-            };
-            let messages = store.list_assistant_messages(&session.id, MAX_SESSION_MESSAGES)?;
-            Ok(assistant::AssistantSessionResponse {
-                session: (&session).into(),
-                messages: messages.iter().map(Into::into).collect(),
-            })
-        },
-    )
-    .await;
-    match loaded {
-        Ok(Ok(body)) => Json(body).into_response(),
-        Ok(Err(error)) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("cannot read the assistant archive: {error}"),
-        ),
-        Err(error) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("assistant archive task failed: {error}"),
-        ),
-    }
-}
-
 /// Body of the per-session settings routes.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -6864,9 +6766,11 @@ async fn session_settings_response(
             store.set_assistant_settings(&session.id, token_ceiling, &compaction_mode)?;
             let session = store.get_or_create_assistant_session(&key)?;
             let messages = store.list_assistant_messages(&session.id, MAX_SESSION_MESSAGES)?;
+            let pending = session::pending_views(&store.list_session_inbox(&session.id)?);
             Ok(assistant::AssistantSessionResponse {
                 session: (&session).into(),
                 messages: messages.iter().map(Into::into).collect(),
+                pending,
             })
         },
     )
@@ -8325,6 +8229,27 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&graph).expect("graph serializes"))
             .expect("temp manifest must be writable");
         path
+    }
+
+    /// Posts one agent-loop assistant turn (optionally carrying an inbox delivery).
+    fn assistant_loop_request(uri: &str, question: &str, delivery: Option<&str>) -> Request<Body> {
+        let mut body = json!({
+            "fnId": "target",
+            "question": question,
+            "include": [],
+            "agentLoop": true,
+            "mode": "build",
+            "access": "full",
+        });
+        if let Some(delivery) = delivery {
+            body["delivery"] = json!(delivery);
+        }
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("valid assistant loop request")
     }
 
     /// Posts one assistant question to a route.
@@ -10830,7 +10755,7 @@ mod tests {
         let token = state.runs.begin(&root, "s1");
 
         let response =
-            cancel_scoped_assistant(State(Arc::clone(&state)), AxumPath(id.clone())).await;
+            session::cancel_scoped_assistant(State(Arc::clone(&state)), AxumPath(id.clone())).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_json(response).await;
         assert_eq!(body["ok"], true);
@@ -10838,7 +10763,8 @@ mod tests {
         assert!(token.is_cancelled());
 
         state.runs.end(&root, "s1", &token);
-        let response = cancel_scoped_assistant(State(Arc::clone(&state)), AxumPath(id)).await;
+        let response =
+            session::cancel_scoped_assistant(State(Arc::clone(&state)), AxumPath(id)).await;
         let body = body_json(response).await;
         assert_eq!(body["cancelled"], 0);
 
@@ -12103,6 +12029,42 @@ mod tests {
         assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Blocks the first main call until released, then answers follow-up calls.
+    struct GatedAssistant {
+        calls: std::sync::Arc<std::sync::Mutex<usize>>,
+        entered: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl assistant::AssistantBackend for GatedAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            let call = {
+                let mut calls = self.calls.lock().expect("call count");
+                let current = *calls;
+                *calls += 1;
+                current
+            };
+            if call == 0 {
+                let (entered, entered_ready) = &*self.entered;
+                *entered.lock().expect("entered flag") = true;
+                entered_ready.notify_all();
+                let (release, released) = &*self.release;
+                let mut done = release.lock().expect("release flag");
+                while !*done {
+                    done = released.wait(done).expect("release wait");
+                }
+                return Ok("Initial partial output.".to_owned());
+            }
+            Ok("Steered answer.".to_owned())
+        }
     }
 
     /// Deterministic backend returning queued replies and recording every prompt.
@@ -14559,6 +14521,302 @@ printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\
         assert_eq!(status, StatusCode::OK);
         assert_eq!(latest_after_run["scopeId"], "s6");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn queued_human_inputs_wait_for_active_turn_then_run_fifo_and_hydrate_pending() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
+            Ok("Queued one done.".to_owned()),
+            Ok("Queued two done.".to_owned()),
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let project_key = session_scope_key(&scope);
+        let store = state.registry.store().expect("store");
+        let busy = state
+            .turns
+            .start_human(&project_key, "main", None)
+            .await
+            .expect("hold main conversation");
+
+        let mut ids = Vec::new();
+        for text in ["Queued one", "Queued two"] {
+            let response = call(
+                app.clone(),
+                assistant_loop_request(
+                    &format!("/api/scopes/{scope_id}/assistant/inbox"),
+                    text,
+                    Some("queue"),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = body_json(response).await;
+            assert_eq!(body["ok"], true);
+            ids.push(
+                body["pending"]["id"]
+                    .as_str()
+                    .expect("pending id")
+                    .to_owned(),
+            );
+        }
+        let (status, snapshot) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/assistant/session"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let pending = snapshot["pending"].as_array().expect("pending array");
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0]["text"], "Queued one");
+        assert_eq!(pending[1]["text"], "Queued two");
+        assert_eq!(pending[0]["delivery"], "queue");
+        assert_ne!(ids[0], ids[1]);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            calls.lock().expect("calls").is_empty(),
+            "queued inputs must not start while the active turn holds the lease"
+        );
+
+        busy.finish("completed", None);
+        drop(busy);
+        let session = store
+            .get_or_create_assistant_session(&project_key)
+            .expect("session");
+        let mut messages = Vec::new();
+        for _ in 0..300 {
+            messages = store
+                .list_assistant_messages(&session.id, 20)
+                .expect("messages");
+            if messages.len() == 4
+                && messages
+                    .iter()
+                    .filter(|message| message.role == "assistant" && message.status == "complete")
+                    .count()
+                    == 2
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(messages.len(), 4, "both queued prompts archive turns");
+        assert_eq!(messages[0].content, "Queued one");
+        assert_eq!(messages[1].content, "Queued one done.");
+        assert_eq!(messages[2].content, "Queued two");
+        assert_eq!(messages[3].content, "Queued two done.");
+        assert_eq!(calls.lock().expect("calls").len(), 2);
+        let (_, after) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/assistant/session"),
+        )
+        .await;
+        assert!(
+            after.get("pending").is_none()
+                || after["pending"]
+                    .as_array()
+                    .is_some_and(|items| items.is_empty())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pending_inbox_can_be_cancelled_without_calling_the_model() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(Vec::new());
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let project_key = session_scope_key(&scope);
+        let busy = state
+            .turns
+            .start_human(&project_key, "main", None)
+            .await
+            .expect("hold main conversation");
+        let response = call(
+            app.clone(),
+            assistant_loop_request(
+                &format!("/api/scopes/{scope_id}/assistant/inbox"),
+                "Cancel this prompt",
+                Some("queue"),
+            ),
+        )
+        .await;
+        let body = body_json(response).await;
+        let item_id = body["pending"]["id"].as_str().expect("pending id");
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/assistant/inbox/{item_id}/cancel"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["cancelled"], true);
+        busy.finish("completed", None);
+        drop(busy);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(calls.lock().expect("calls").is_empty());
+        let (_, snapshot) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/assistant/session"),
+        )
+        .await;
+        assert!(
+            snapshot.get("pending").is_none()
+                || snapshot["pending"]
+                    .as_array()
+                    .is_some_and(|items| items.is_empty())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn steering_pending_input_cancels_active_human_turn_and_runs_next_with_partial_output() {
+        let entered = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let calls = Arc::new(std::sync::Mutex::new(0usize));
+        let backend = Arc::new(GatedAssistant {
+            calls: Arc::clone(&calls),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let (state, _root, dir) = assistant_store_state(Some(backend));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let project_key = session_scope_key(&scope);
+        let store = state.registry.store().expect("store");
+
+        let first_app = app.clone();
+        let first_scope = scope_id.clone();
+        let first = tokio::spawn(async move {
+            call(
+                first_app,
+                assistant_loop_request(
+                    &format!("/api/scopes/{first_scope}/assistant"),
+                    "Initial long work",
+                    None,
+                ),
+            )
+            .await
+        });
+        for _ in 0..200 {
+            let started = *entered.0.lock().expect("entered flag");
+            if started
+                && state
+                    .turns
+                    .status(&project_key, "main")
+                    .active_turn
+                    .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            *entered.0.lock().expect("entered flag"),
+            "first turn blocked in model"
+        );
+
+        let response = call(
+            app.clone(),
+            assistant_loop_request(
+                &format!("/api/scopes/{scope_id}/assistant/inbox"),
+                "Change direction now",
+                Some("steer"),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        {
+            let (flag, ready) = &*release;
+            *flag.lock().expect("release flag") = true;
+            ready.notify_all();
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("first turn finishes")
+            .expect("first join");
+        let session = store
+            .get_or_create_assistant_session(&project_key)
+            .expect("session");
+        let mut messages = Vec::new();
+        for _ in 0..300 {
+            messages = store
+                .list_assistant_messages(&session.id, 20)
+                .expect("messages");
+            if messages.len() == 4
+                && messages[1].status == "interrupted"
+                && messages[3].status == "complete"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(messages.len(), 4, "steer delivered as the next turn");
+        assert_eq!(messages[0].content, "Initial long work");
+        assert_eq!(messages[1].status, "interrupted");
+        assert_eq!(messages[1].content, "Initial partial output.");
+        assert_eq!(messages[2].content, "Change direction now");
+        assert_eq!(messages[3].status, "complete");
+        assert_eq!(messages[3].content, "Steered answer.");
+        assert_eq!(*calls.lock().expect("calls"), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pending_inbox_resumes_on_router_build() {
+        let (assistant, _replies, calls) =
+            ScriptedAssistant::new(vec![Ok("Resumed answer.".to_owned())]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let project_key = session_scope_key(&scope);
+        let store = state.registry.store().expect("store");
+        let session = store
+            .get_or_create_assistant_session(&project_key)
+            .expect("session");
+        let request = assistant::AssistantRequest {
+            fn_id: "target".to_owned(),
+            question: "Resume me".to_owned(),
+            include: Vec::new(),
+            agent_loop: true,
+            mode: "build".to_owned(),
+            access: "full".to_owned(),
+            ..Default::default()
+        };
+        store
+            .admit_session_inbox(
+                &session.id,
+                &project_key,
+                "main",
+                "queue",
+                "Resume me",
+                &serde_json::to_string(&request).expect("request json"),
+            )
+            .expect("seed pending");
+        let _app = build_router(Arc::clone(&state));
+        let mut messages = Vec::new();
+        for _ in 0..300 {
+            messages = store
+                .list_assistant_messages(&session.id, 20)
+                .expect("messages");
+            if messages.len() == 2 && messages[1].status == "complete" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "Resume me");
+        assert_eq!(messages[1].content, "Resumed answer.");
+        assert_eq!(calls.lock().expect("calls").len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

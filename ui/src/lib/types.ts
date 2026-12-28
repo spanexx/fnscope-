@@ -693,10 +693,22 @@ export interface AssistantArchiveMessage {
   createdAt: string;
 }
 
+/** One pending human prompt waiting in the server-owned session inbox. */
+export interface SessionPendingInput {
+  id: string;
+  seq: number;
+  /** `queue` waits for idle; `steer` is delivered at the next safe boundary. */
+  delivery: 'queue' | 'steer';
+  text: string;
+  createdAt: string;
+}
+
 /** Body of the session GET, reset and settings routes. */
 export interface AssistantSessionResponse {
   session: AssistantSessionView;
   messages: AssistantArchiveMessage[];
+  /** Pending prompts outside visible history until delivered. */
+  pending?: SessionPendingInput[];
 }
 
 /** Provider-reported token counts for one assistant turn. */

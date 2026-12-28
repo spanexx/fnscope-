@@ -520,7 +520,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, controlScopeWatcherCountdown, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, postAssistantActivity, runScopeWatcher, saveAiSettings, sendWatcherChat } = await bundle(
+const { applyBlueprintPatch, cancelAssistantPending, controlScopeWatcherCountdown, enqueueAssistantMessage, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, normalizeSessionPendingInput, normalizeSessionPendingList, postAssistantActivity, runScopeWatcher, saveAiSettings, sendWatcherChat, steerAssistantPending } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -8816,4 +8816,95 @@ test('assistant turn ids are normalized and Stop targets the active turn', () =>
   assert.match(provider, /responseTurnId\(response\)/);
   assert.match(provider, /streamTurnId\(frame\)/);
   assert.match(types, /turnId\?: string/);
+});
+
+test('session inbox normalizes pending rows and calls admission, steer and cancel routes', async () => {
+  assert.deepEqual(
+    normalizeSessionPendingInput({
+      id: ' inb_1 ',
+      seq: 2,
+      delivery: 'steer',
+      text: ' guide the next step ',
+      createdAt: 't',
+    }),
+    { id: 'inb_1', seq: 2, delivery: 'steer', text: 'guide the next step', createdAt: 't' }
+  );
+  assert.equal(
+    normalizeSessionPendingInput({ id: 'inb_2', seq: 1, delivery: 'mystery', text: 'x' }).delivery,
+    'queue'
+  );
+  assert.equal(normalizeSessionPendingInput({ id: '', seq: 1, text: 'x' }), null);
+  assert.equal(normalizeSessionPendingInput({ id: 'inb_3', seq: 1, text: '' }), null);
+  assert.deepEqual(
+    normalizeSessionPendingList([
+      { id: 'b', seq: 2, delivery: 'queue', text: 'second' },
+      { id: 'bad', seq: 9, text: '' },
+      { id: 'a', seq: 1, delivery: 'steer', text: 'first' },
+    ]).map((item) => item.id),
+    ['a', 'b']
+  );
+
+  const calls = [];
+  const bodies = [];
+  const payloads = [
+    {
+      ok: true,
+      sessionId: 'as1',
+      pending: { id: 'inb_1', seq: 1, delivery: 'queue', text: 'queued prompt', createdAt: 't' },
+    },
+    {
+      ok: true,
+      pending: { id: 'inb_1', seq: 1, delivery: 'steer', text: 'queued prompt', createdAt: 't' },
+    },
+    { ok: true, cancelled: true, id: 'inb_1' },
+  ];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push([String(url), init?.method ?? 'GET']);
+    bodies.push(init?.body ? JSON.parse(String(init.body)) : undefined);
+    return new Response(JSON.stringify(payloads.shift()), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const scope = { id: 'project-1', compatibility: false };
+    const admitted = await enqueueAssistantMessage(
+      scope,
+      { fnId: 'target', question: 'queued prompt', history: [], include: [], agentLoop: true },
+      'queue'
+    );
+    assert.equal(admitted.sessionId, 'as1');
+    assert.equal(admitted.pending.delivery, 'queue');
+    const steered = await steerAssistantPending(scope, 'inb_1');
+    assert.equal(steered.delivery, 'steer');
+    assert.equal(await cancelAssistantPending(scope, 'inb_1'), true);
+    assert.deepEqual(calls, [
+      ['/api/scopes/project-1/assistant/inbox', 'POST'],
+      ['/api/scopes/project-1/assistant/inbox/inb_1/steer', 'POST'],
+      ['/api/scopes/project-1/assistant/inbox/inb_1/cancel', 'POST'],
+    ]);
+    assert.equal(bodies[0].delivery, 'queue');
+    assert.equal(bodies[0].question, 'queued prompt');
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const api = read('src/api.ts');
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  const composer = read('src/assistant/AssistantComposer.tsx');
+  const queue = read('src/assistant/PendingQueue.tsx');
+  assert.match(api, /enqueueAssistantMessage/);
+  assert.match(api, /normalizeSessionPendingList/);
+  assert.match(provider, /enqueueAssistantMessage\(scope, requestPayload, 'queue'\)/);
+  assert.match(provider, /InboxChanged/);
+  assert.match(provider, /steerAssistantPending\(scope, id\)/);
+  assert.match(provider, /cancelAssistantPending\(scope, id\)/);
+  assert.match(composer, /busy \? 'Queue message'/);
+  assert.match(composer, /aria-label="Stop assistant"/);
+  assert.match(queue, /data-pending-queue/);
+  assert.match(queue, /data-pending-input=\{item\.id\}/);
+  assert.match(queue, /Steer queued message/);
+  assert.match(queue, /Remove queued message/);
 });

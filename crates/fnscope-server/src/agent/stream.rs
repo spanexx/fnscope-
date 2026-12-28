@@ -182,6 +182,20 @@ pub fn publish_transient(session_id: &str, scope_id: &str, event: &LiveAgentEven
     let _ = bus().send(StreamEvent::transient(session_id, scope_id, event));
 }
 
+/// Tells attached tabs that a session's pending-input inbox changed.
+pub fn publish_inbox_changed(session_id: &str, pending: usize) {
+    let _ = bus().send(StreamEvent {
+        session_id: session_id.to_owned(),
+        scope_id: String::new(),
+        turn_id: None,
+        seq: 0,
+        kind: "InboxChanged".to_owned(),
+        call_id: None,
+        payload: serde_json::json!({ "pending": pending }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+    });
+}
+
 /// Subscribes to the live event feed.
 pub fn subscribe() -> broadcast::Receiver<StreamEvent> {
     bus().subscribe()

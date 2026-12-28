@@ -485,7 +485,7 @@ export default function AssistantComposer({
   };
 
   const canSend =
-    !disabled && configured !== false && !busy && value.trim().length > 0;
+    !disabled && configured !== false && value.trim().length > 0;
   const counter = questionCounterLabel(value.length);
   const pickerNode =
     picker && pickerBox && typeof document !== 'undefined'
@@ -651,7 +651,7 @@ export default function AssistantComposer({
               type="button"
               aria-label="Add context"
               title="Mention context with @"
-              disabled={disabled || busy || configured === false}
+              disabled={disabled || configured === false}
               onClick={openMentionPickerFromButton}
               className="grid h-5 w-5 shrink-0 place-items-center rounded-md border border-transparent text-muted transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
             >
@@ -705,7 +705,7 @@ export default function AssistantComposer({
             }
           }}
           rows={1}
-          disabled={disabled || busy || configured === false}
+          disabled={disabled || configured === false}
           placeholder={placeholder}
           aria-label={ariaLabel}
           aria-expanded={picker ? true : undefined}
@@ -748,25 +748,28 @@ export default function AssistantComposer({
               >
                 <Square className="h-3 w-3 fill-current" aria-hidden="true" />
               </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!canSend}
-                aria-label={sendLabel}
-                title={'Enter to send \u00b7 Shift+Enter for newline'}
-                className={`grid h-7 w-7 place-items-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed motion-reduce:transition-none ${
-                  canSend
-                    ? 'border-accent/80 bg-accent/90 text-accent-ink shadow-[inset_0_1px_0_rgb(255_255_255/0.12)] hover:bg-accent'
-                    : 'border-line bg-raised text-faint disabled:opacity-45'
-                }`}
-              >
-                {sendIcon === 'send' ? (
-                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
-                )}
-              </button>
-            )}
+            ) : null}
+            <button
+              type="submit"
+              disabled={!canSend}
+              aria-label={busy ? 'Queue message' : sendLabel}
+              title={
+                busy
+                  ? 'Queue this message for after the current turn · Shift+Enter for newline'
+                  : 'Enter to send \u00b7 Shift+Enter for newline'
+              }
+              className={`grid h-7 w-7 place-items-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed motion-reduce:transition-none ${
+                canSend
+                  ? 'border-accent/80 bg-accent/90 text-accent-ink shadow-[inset_0_1px_0_rgb(255_255_255/0.12)] hover:bg-accent'
+                  : 'border-line bg-raised text-faint disabled:opacity-45'
+              }`}
+            >
+              {sendIcon === 'send' ? (
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ArrowUp className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
           </div>
         </div>
 

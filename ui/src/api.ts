@@ -46,6 +46,7 @@ import type {
   ProjectBlueprint,
   ScopeDescriptor,
   ScopeEventsResponse,
+  SessionPendingInput,
   ScopeLanguage,
   ScopeList,
   ScopeListResult,
@@ -1217,6 +1218,112 @@ export async function cancelAssistantTurnById(
   return isRecord(raw) && raw.cancelled === true;
 }
 
+function sessionInboxUrl(scope: ScopeDescriptor): string {
+  if (scope.compatibility) {
+    throw new Error('assistant inbox is unavailable in compatibility mode');
+  }
+  return `${assistantUrl(scope)}/inbox`;
+}
+
+/** Validates one pending inbox row from the session snapshot or inbox route. */
+export function normalizeSessionPendingInput(raw: unknown): SessionPendingInput | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id).trim();
+  const seq = asNumber(raw.seq, 0);
+  const textValue = asString(raw.text).trim();
+  if (!id || !textValue) return null;
+  const delivery = raw.delivery === 'steer' ? 'steer' : 'queue';
+  return {
+    id,
+    seq,
+    delivery,
+    text: textValue,
+    createdAt: asString(raw.createdAt),
+  };
+}
+
+/** Validates and orders pending inbox rows oldest-first. */
+export function normalizeSessionPendingList(raw: unknown): SessionPendingInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map(normalizeSessionPendingInput)
+    .filter((item): item is SessionPendingInput => item !== null)
+    .sort((left, right) => left.seq - right.seq);
+}
+
+/** Admits a human prompt while a turn is active. */
+export async function enqueueAssistantMessage(
+  scope: ScopeDescriptor,
+  request: AssistantRequest,
+  delivery: 'queue' | 'steer' = 'queue',
+  signal?: AbortSignal
+): Promise<{ sessionId: string; pending: SessionPendingInput }> {
+  const url = sessionInboxUrl(scope);
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...request, delivery }),
+    signal,
+  });
+  if (!isRecord(raw) || raw.ok !== true) {
+    throw new SyntaxError('assistant inbox did not accept the prompt');
+  }
+  const pending = normalizeSessionPendingInput(raw.pending);
+  if (!pending) throw new SyntaxError('assistant inbox returned no pending row');
+  return { sessionId: asString(raw.sessionId), pending };
+}
+
+/** Lists the pending prompts for one scope's main session. */
+export async function fetchAssistantInbox(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<SessionPendingInput[]> {
+  const raw = await requestJson(sessionInboxUrl(scope), { signal });
+  if (!isRecord(raw)) throw new SyntaxError('assistant inbox response is malformed');
+  return normalizeSessionPendingList(raw.pending);
+}
+
+/** Changes one pending prompt to steer delivery and wakes its session boundary. */
+export async function steerAssistantPending(
+  scope: ScopeDescriptor,
+  itemId: string,
+  signal?: AbortSignal
+): Promise<SessionPendingInput> {
+  const url = `${sessionInboxUrl(scope)}/${encodeURIComponent(itemId)}/steer`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  const pending = isRecord(raw) ? normalizeSessionPendingInput(raw.pending) : null;
+  if (!isRecord(raw) || raw.ok !== true || !pending) {
+    throw new SyntaxError('assistant inbox did not steer the prompt');
+  }
+  return pending;
+}
+
+/** Changes one pending prompt back to queue delivery. */
+export async function queueAssistantPending(
+  scope: ScopeDescriptor,
+  itemId: string,
+  signal?: AbortSignal
+): Promise<SessionPendingInput> {
+  const url = `${sessionInboxUrl(scope)}/${encodeURIComponent(itemId)}/queue`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  const pending = isRecord(raw) ? normalizeSessionPendingInput(raw.pending) : null;
+  if (!isRecord(raw) || raw.ok !== true || !pending) {
+    throw new SyntaxError('assistant inbox did not queue the prompt');
+  }
+  return pending;
+}
+
+/** Removes one pending prompt without calling the model. */
+export async function cancelAssistantPending(
+  scope: ScopeDescriptor,
+  itemId: string,
+  signal?: AbortSignal
+): Promise<boolean> {
+  const url = `${sessionInboxUrl(scope)}/${encodeURIComponent(itemId)}/cancel`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return isRecord(raw) && raw.cancelled === true;
+}
+
 /** Reads the active/queued turns for one scope's main conversation. */
 export async function fetchAssistantTurnStatus(
   scope: ScopeDescriptor,
@@ -2068,7 +2175,8 @@ function normalizeAssistantSession(raw: unknown, url: string): AssistantSessionR
     .map(normalizeAssistantArchiveMessage)
     .filter((message): message is AssistantArchiveMessage => message !== null)
     .sort((left, right) => left.seq - right.seq);
-  return { session, messages };
+  const pending = normalizeSessionPendingList(raw.pending);
+  return { session, messages, ...(pending.length ? { pending } : {}) };
 }
 
 /** Load one scope's archived conversation for drawer hydration. */
