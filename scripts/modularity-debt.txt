@@ -76,7 +76,7 @@ crates/fnscope-server/src/runner/rust.rs	1021	size
 crates/fnscope-server/src/runner/sandbox.rs	516	size
 crates/fnscope-server/src/terminal/session.rs	705	size
 crates/fnscope-server/src/workspace.rs	2090	size
-crates/fnscope-store/src/lib.rs	5183	size
+crates/fnscope-store/src/lib.rs	4670	size
 ui/src/ai/AiSettingsDialog.tsx	1133	size
 ui/src/ai/ProviderProfilesPanel.tsx	817	size
 ui/src/annotations/AnnotationsContext.tsx	574	size
