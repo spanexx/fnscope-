@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 //! PHP adapter.
 //!
 //! All PHP grammar knowledge lives in this module. The shared type-name
@@ -7,6 +8,9 @@
 
 mod body;
 mod discover;
+mod operators;
+
+use operators::is_comparison_operator;
 
 use std::collections::BTreeMap;
 
@@ -15,28 +19,6 @@ use fnscope_model::ReturnShape;
 use crate::adapter::LanguageAdapter;
 use crate::resolve::resolve_fields;
 use crate::types::{BodyAnalysis, DiscoveredFn};
-
-/// Whether a PHP binary operator yields a boolean rather than a numeric/string value.
-fn is_comparison_operator(operator: &str) -> bool {
-    matches!(
-        operator,
-        "==" | "==="
-            | "!="
-            | "!=="
-            | "<>"
-            | "<"
-            | ">"
-            | "<="
-            | ">="
-            | "<=>"
-            | "&&"
-            | "||"
-            | "and"
-            | "or"
-            | "xor"
-            | "instanceof"
-    )
-}
 
 /// Stateless adapter for `.php` sources, held by the registry without global state.
 pub struct PhpAdapter;
