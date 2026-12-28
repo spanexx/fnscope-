@@ -87,6 +87,11 @@ impl Store {
 
     /// Materializes the active approved goal at `.agents/goals/GOAL.md` for agents to read.
     pub fn sync_goal_file(&self, root: &Path) -> Result<()> {
+        self.sync_goal_file_with(root, true)
+    }
+
+    /// Syncs the goal file, optionally allowing an explicit mutation to adopt an unmarked file.
+    pub(crate) fn sync_goal_file_with(&self, root: &Path, takeover: bool) -> Result<()> {
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         let state = Self::load_goal_state(&connection, project_id)?;
@@ -95,7 +100,7 @@ impl Store {
             None => None,
         };
         drop(connection);
-        write_goal_file(Path::new(&canonical_root(root)?), goal.as_ref())
+        write_goal_file(Path::new(&canonical_root(root)?), goal.as_ref(), takeover)
     }
 
     /// Assembles the active goal, skill, latest plan and proposals for prompt injection.

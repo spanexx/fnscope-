@@ -155,7 +155,11 @@ impl Store {
             ],
         )?;
         transaction.commit()?;
-        write_skill_file(Path::new(&root), &default_skill())?;
+        drop(connection);
+        let root_path = Path::new(&root);
+        let _ = self.adopt_goal_file(root_path)?;
+        let _ = self.adopt_skill_files(root_path)?;
+        write_skill_file(root_path, &default_skill())?;
 
         Ok(summary)
     }

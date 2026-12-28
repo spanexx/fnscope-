@@ -2655,8 +2655,13 @@ a skill file is written.
 The active approved goal is materialized at `.agents/goals/GOAL.md` (heading title, Markdown
 intent with a duplicate leading title heading stripped, then `## Constraints` bullets when
 present). Creation, update, approval, deletion, active-goal changes and goal listing sync the
-file; having no active goal removes a stale file. Goal proposals and rejections never change the
-file. Agents read the file when needed and never edit it directly.
+file; having no active goal removes a stale file only when fnscope owns it. Existing hand-authored
+`.agents/goals/GOAL.md` and `.agents/skills/<slug>/SKILL.md` files are adopted into the store on
+`create_project`, goal/skill listing and explicit creation, without rewriting the user's bytes.
+fnscope-written files carry a hidden `.fnscope-owner` content digest beside them; sync/delete
+only rewrites or removes a file whose digest still matches, while explicit mutations may take
+over an adopted file. Goal proposals and rejections never change the file. Agents read the file
+when needed and never edit it directly.
 
 Model types (`fnscope-model`) and constants:
 
@@ -2692,8 +2697,11 @@ Model types (`fnscope-model`) and constants:
 Store API (`fnscope_store::Store`): `list_goals`, `get_goal`, `create_goal`, `update_goal`,
 `propose_goal_edit`, `approve_goal_edit`, `reject_goal_edit`, `goal_revisions`, `delete_goal`,
 `list_skills`, `get_skill`, `create_skill`, `update_skill`, `delete_skill`,
-`goal_state`, `set_goal_state`, `sync_goal_file`, `goal_context`, `list_plans`,
-`plans_for_goal`, `get_plan`, `save_plan`, `delete_plan`. `update_goal` appends an `approved`
+`goal_state`, `set_goal_state`, `sync_goal_file`, `adopt_goal_file`, `adopt_skill_files`,
+`goal_context`, `list_plans`, `plans_for_goal`, `get_plan`, `save_plan`, `delete_plan`.
+`adopt_goal_file` imports an existing `.agents/goals/GOAL.md` when the project has no goals;
+`adopt_skill_files` imports hand-authored `.agents/skills/<slug>/SKILL.md` folders while
+skipping builtin/reserved slugs and existing names. `update_goal` appends an `approved`
 revision authored by the caller; `propose_goal_edit` appends a `proposed` revision authored by
 `agent` and never changes the live goal; approval copies that revision onto the goal, rejection
 leaves the goal unchanged. The builtin skill cannot be updated or deleted; deleting the active

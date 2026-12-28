@@ -25,8 +25,9 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 impl Store {
-    /// Lists the builtin skills followed by project custom skills.
+    /// Lists the builtin skills followed by project custom skills, adopting disk skills first.
     pub fn list_skills(&self, root: &Path) -> Result<Vec<SkillRecord>> {
+        let _ = self.adopt_skill_files(root)?;
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         let mut skills = builtin_skills();
@@ -116,6 +117,7 @@ impl Store {
         if name.is_empty() || instructions.is_empty() {
             bail!("skill name and instructions are required");
         }
+        let _ = self.adopt_skill_files(root)?;
         let id = new_assistant_id("skill");
         let now = Utc::now().to_rfc3339();
         let connection = self.lock();
@@ -167,7 +169,7 @@ impl Store {
             created_at: now.clone(),
             updated_at: now,
         };
-        write_skill_file(Path::new(&canonical_root(root)?), &skill)?;
+        write_skill_file_with(Path::new(&canonical_root(root)?), &skill, true)?;
         Ok(skill)
     }
 
@@ -264,7 +266,7 @@ impl Store {
         };
         let canonical = canonical_root(root)?;
         let root_path = Path::new(&canonical);
-        write_skill_file(root_path, &skill)?;
+        write_skill_file_with(root_path, &skill, true)?;
         if let Some(previous_name) = previous_name {
             let previous = SkillRecord {
                 id: skill_id.to_owned(),
@@ -274,7 +276,7 @@ impl Store {
             };
             let previous_slug = skill_folder_slug(&previous);
             if previous_slug != slug {
-                remove_skill_folder(root_path, &previous_slug);
+                remove_owned_skill_folder(root_path, &previous_slug);
             }
         }
         let legacy_slug = skill_slug(skill_id);
@@ -325,7 +327,7 @@ impl Store {
                     builtin: false,
                     ..SkillRecord::default()
                 };
-                remove_skill_folder(root_path, &skill_folder_slug(&skill));
+                remove_owned_skill_folder(root_path, &skill_folder_slug(&skill));
             }
             remove_skill_folder(root_path, &skill_slug(skill_id));
         }

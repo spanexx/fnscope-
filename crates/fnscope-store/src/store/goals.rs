@@ -25,8 +25,9 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 impl Store {
-    /// Lists every goal in creation order.
+    /// Lists every goal in creation order, adopting an existing goal file first.
     pub fn list_goals(&self, root: &Path) -> Result<Vec<GoalRecord>> {
+        let _ = self.adopt_goal_file(root)?;
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         let mut statement = connection.prepare(
@@ -59,7 +60,7 @@ impl Store {
         }
         drop(statement);
         drop(connection);
-        self.sync_goal_file(root)?;
+        self.sync_goal_file_with(root, false)?;
         Ok(goals)
     }
 
@@ -84,6 +85,7 @@ impl Store {
         if title.is_empty() || intent.is_empty() {
             bail!("goal title and intent are required");
         }
+        let _ = self.adopt_goal_file(root)?;
         let constraints = normalize_string_list(constraints);
         let constraints_json = serde_json::to_string(&constraints)?;
         let mut connection = self.lock();
@@ -120,7 +122,7 @@ impl Store {
         Self::write_goal_state(&tx, project_id, &state, &now)?;
         tx.commit()?;
         drop(connection);
-        self.sync_goal_file(root)?;
+        self.sync_goal_file_with(root, false)?;
         Ok(GoalRecord {
             id,
             title: title.to_owned(),
