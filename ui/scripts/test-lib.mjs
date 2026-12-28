@@ -316,9 +316,15 @@ const { initialWatcherSelection, watcherErrorMessage } = await bundle(
   'src/watchers/workspace.ts',
   'watcher-workspace'
 );
-const { stickerPlacementLayout } = await bundle(
-  'src/assistant/stickerPlacement.ts',
-  'sticker-placement'
+const {
+  clampStickerOpenRight,
+  clampStickerTop,
+  normalizeStickerPosition,
+  stickerPlacementLayout,
+} = await bundle('src/assistant/stickerPlacement.ts', 'sticker-placement');
+const { isMarkdownPath } = await bundle(
+  'src/components/fileEditorModel.ts',
+  'file-editor-model'
 );
 const {
   normalizeTurnId,
@@ -8018,19 +8024,68 @@ test('sticker placement keeps edge geometry outside and inline geometry inside p
   assert.match(inline.panelClass, /absolute left-0 top-full/);
   assert.match(inline.buttonClass, /rounded-r-md/);
   assert.equal(inline.style, undefined);
+  assert.equal(inline.draggable, false);
 
-  const docked = stickerPlacementLayout({ inline: false, panelOpen: true, panelWidth: 320 });
+  const docked = stickerPlacementLayout({
+    inline: false,
+    panelOpen: true,
+    panelWidth: 320,
+    defaultTop: 96,
+  });
   assert.equal(docked.placement, 'edge');
-  assert.deepEqual(docked.style, { right: 320 });
+  assert.deepEqual(docked.style, { top: 96, right: 320 });
   assert.equal(docked.panelClass, 'mr-1');
   assert.equal(docked.rootClass.includes('right-0'), false);
   assert.match(docked.buttonClass, /rounded-l-md/);
+  assert.equal(docked.draggable, true);
 
-  const closed = stickerPlacementLayout({ inline: false, panelOpen: false, panelWidth: 320 });
+  const closed = stickerPlacementLayout({
+    inline: false,
+    panelOpen: false,
+    panelWidth: 320,
+    defaultTop: 132,
+    position: { top: 240, openRight: 500 },
+  });
   assert.equal(closed.placement, 'edge');
-  assert.equal(closed.style, undefined);
+  assert.deepEqual(closed.style, { top: 240 });
   assert.match(closed.rootClass, /right-0/);
   assert.match(closed.buttonClass, /rounded-l-md/);
+  assert.equal(closed.draggable, true);
+
+  const movedOpen = stickerPlacementLayout({
+    inline: false,
+    panelOpen: true,
+    panelWidth: 320,
+    defaultTop: 132,
+    position: { top: 240, openRight: 500 },
+  });
+  assert.deepEqual(movedOpen.style, { top: 240, right: 500 });
+
+  assert.deepEqual(normalizeStickerPosition(null), { top: null, openRight: null });
+  assert.deepEqual(normalizeStickerPosition({ top: 12.6, openRight: 'bad' }), {
+    top: 13,
+    openRight: null,
+  });
+  assert.equal(clampStickerTop(-20, 800), 8);
+  assert.equal(clampStickerTop(900, 800), 764);
+  assert.equal(clampStickerOpenRight(2000, 1000), 952);
+});
+
+test('markdown preview toggler renders inside markdown file editors', () => {
+  assert.equal(isMarkdownPath('README.md'), true);
+  assert.equal(isMarkdownPath('docs/PLAN.MARKDOWN'), true);
+  assert.equal(isMarkdownPath('src/main.ts'), false);
+  const editor = readFileSync(join(root, 'src/components/FileEditor.tsx'), 'utf8');
+  const header = readFileSync(join(root, 'src/components/FileEditorHeader.tsx'), 'utf8');
+  const preview = readFileSync(join(root, 'src/components/FileMarkdownPreview.tsx'), 'utf8');
+  assert.match(header, /data-file-markdown-toggle/);
+  assert.match(header, /aria-pressed=\{markdownPreview\}/);
+  assert.match(header, /markdownPreview \? 'Edit' : 'Preview'/);
+  assert.match(editor, /isMarkdownPath\(path\)/);
+  assert.match(editor, /<FileMarkdownPreview path=\{path\} markdown=\{previewText\}/);
+  assert.match(editor, /<FileEditorHeader/);
+  assert.match(preview, /ReactMarkdown remarkPlugins=\{\[remarkGfm\]\}/);
+  assert.match(preview, /data-file-markdown-preview=\{path\}/);
 });
 
 test('watcher session and chat API validate payloads and trim requests', async () => {
@@ -8305,7 +8360,8 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(panel, /sessionIsTerminal\(viewingSession\.status\)/);
 
   // Both compact stickers share placement geometry and docks forward inline mode.
-  assert.match(sticker, /stickerPlacementLayout/);
+  const drag = read('src/assistant/stickerDrag.ts');
+  assert.match(sticker, /useStickerDrag/);
   assert.match(sticker, /summary\.alert/);
   assert.match(sticker, /summary\.running/);
   assert.match(sticker, /summary\.paused/);
@@ -8317,10 +8373,13 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.equal(sticker.includes('WatcherSettings'), false);
   assert.match(watcherDock, /<WatcherSticker/);
   assert.match(watcherDock, /inline=\{inline\}/);
-  assert.match(tasks, /stickerPlacementLayout/);
+  assert.match(tasks, /useStickerDrag/);
   assert.match(tasks, /data-tasks-sticker-placement=\{layout\.placement\}/);
   assert.match(tasksDock, /<TasksSticker/);
   assert.match(tasksDock, /inline=\{inline\}/);
+  assert.match(drag, /stickerPlacementLayout/);
+  assert.match(drag, /fnscope-sticker-position:/);
+  assert.match(drag, /onClickCapture/);
 });
 
 // --- assistant UI upgrade: pure stream formatting, header, inspection, modal ---

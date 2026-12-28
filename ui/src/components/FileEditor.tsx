@@ -1,24 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import {
-  AlertTriangle,
-  Check,
-  ExternalLink,
-  FileCode,
-  Loader2,
-  Network,
-  PanelBottom,
-  X,
-} from 'lucide-react';
-import Badge from './Badge';
+import { AlertTriangle } from 'lucide-react';
 import Button from './Button';
-import IconButton from './IconButton';
+import FileEditorHeader from './FileEditorHeader';
+import FileMarkdownPreview from './FileMarkdownPreview';
 import { ErrorState, LoadingState } from './StatusState';
 import { fileEditorExtensions } from './fileEditorSupport';
 import {
   conflictFromError,
   errorText,
+  isMarkdownPath,
   normalizeFilePath,
   type FileConflict,
 } from './fileEditorModel';
@@ -73,6 +65,7 @@ export default function FileEditor({
   const [conflict, setConflict] = useState<FileConflict | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editTick, setEditTick] = useState(0);
+  const [markdownPreview, setMarkdownPreview] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const snapshotRef = useRef<FileContentResponse | null>(null);
@@ -178,6 +171,10 @@ export default function FileEditor({
       viewRef.current = null;
     };
   }, [ready, path, updateDirty]);
+
+  useEffect(() => {
+    if (!markdownPreview) viewRef.current?.requestMeasure();
+  }, [markdownPreview]);
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty);
@@ -322,6 +319,10 @@ export default function FileEditor({
   };
 
   const language = languageForPath(path);
+  const markdown = isMarkdownPath(path);
+  const previewText = markdownPreview
+    ? viewRef.current?.state.doc.toString() ?? snapshot?.content ?? ''
+    : '';
   const overwrite = () => {
     const base = conflict?.currentHash || snapshotRef.current?.hash || '';
     void performSave(base);
@@ -333,62 +334,21 @@ export default function FileEditor({
       onKeyDown={onKeyDown}
       data-file-editor={path}
     >
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-3 py-2">
-        <FileCode className="h-3.5 w-3.5 shrink-0 text-info" aria-hidden="true" />
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink"
-          title={path}
-        >
-          {path}
-        </span>
-        <Badge tone="neutral">{language}</Badge>
-        {saving ? (
-          <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11.5px] text-muted">
-            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-            Saving…
-          </span>
-        ) : dirty ? (
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11.5px] text-muted">
-            <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
-            Unsaved changes
-          </span>
-        ) : notice ? (
-          <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-faint">
-            <Check className="h-3 w-3 text-ok" aria-hidden="true" />
-            {notice}
-          </span>
-        ) : null}
-        <IconButton
-          label="Focus on Node canvas"
-          size="sm"
-          disabled={!hasFunctions}
-          title={
-            hasFunctions
-              ? 'Focus on Node canvas'
-              : 'This file has no parsed functions'
-          }
-          onClick={onFocusNode}
-        >
-          <Network className="h-3.5 w-3.5" aria-hidden="true" />
-        </IconButton>
-        {onToggleDetach ? (
-          <IconButton
-            label={detached ? 'Dock file editor' : 'Detach file editor'}
-            size="sm"
-            title={detached ? 'Dock file editor' : 'Detach file editor'}
-            onClick={onToggleDetach}
-          >
-            {detached ? (
-              <PanelBottom className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </IconButton>
-        ) : null}
-        <IconButton label="Close file editor" size="sm" onClick={onClose}>
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </IconButton>
-      </div>
+      <FileEditorHeader
+        path={path}
+        language={language}
+        saving={saving}
+        dirty={dirty}
+        notice={notice}
+        hasFunctions={hasFunctions}
+        detached={detached}
+        markdown={markdown}
+        markdownPreview={markdownPreview}
+        onToggleMarkdownPreview={() => setMarkdownPreview((current) => !current)}
+        onToggleDetach={onToggleDetach}
+        onClose={onClose}
+        onFocusNode={onFocusNode}
+      />
 
       {conflict ? (
         <div
@@ -430,7 +390,17 @@ export default function FileEditor({
             onRetry={() => void loadFromDisk()}
           />
         ) : (
-          <div ref={hostRef} className="fnscope-file-editor h-full min-h-0" />
+          <div className="relative h-full min-h-0">
+            <div
+              ref={hostRef}
+              className={`fnscope-file-editor h-full min-h-0 ${markdownPreview ? 'hidden' : ''}`}
+            />
+            {markdownPreview ? (
+              <div className="absolute inset-0 overflow-hidden">
+                <FileMarkdownPreview path={path} markdown={previewText} />
+              </div>
+            ) : null}
+          </div>
         )}
       </div>
     </div>
