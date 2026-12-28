@@ -1,0 +1,232 @@
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use crate::*;
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use base64::Engine as _;
+use fnscope_model::{
+    DraftFnRecord, FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint,
+    SchemaRecord, TraceEntry,
+};
+use fnscope_store::{
+    CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
+use tokio_stream::StreamExt as _;
+
+/// Maps an engine message status onto the durable turn lifecycle.
+pub(crate) fn finish_turn_status(lease: &agent::turns::TurnLease, status: &str) {
+    let terminal = match status {
+        "complete" | "completed" => "completed",
+        "failed" => "failed",
+        _ => "interrupted",
+    };
+    lease.finish(terminal, None);
+}
+
+/// One ask's persisted identity so the response can echo its `m<N>` refs.
+pub(crate) struct ArchivedAsk {
+    /// Session that owns both turns.
+    pub(crate) session_id: String,
+    /// Seq of the user turn.
+    pub(crate) user_seq: i64,
+    /// Seq of the streaming assistant placeholder.
+    pub(crate) assistant_seq: i64,
+    /// Session settings and culture loaded before the model call.
+    pub(crate) session: fnscope_store::AssistantSession,
+    /// Archive snapshot including the user turn and the streaming placeholder.
+    pub(crate) messages: Vec<fnscope_store::AssistantMessage>,
+}
+
+/// Builds the cache-ordered layers for an archived ask, with recalled turns in their slot.
+///
+/// `question` is the full prompt tail (hidden focus and context plus the typed text);
+/// `hint_question` is the typed text alone, so Memory Hints scan what the user asked
+/// rather than the serialized context header.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_archived_layers(
+    archived: &ArchivedAsk,
+    context: &str,
+    question: &str,
+    hint_question: &str,
+    terminal_digest: Option<&str>,
+    active_ids: &[String],
+    file_paths: &[String],
+    recall: &[fnscope_store::AssistantMessage],
+) -> (String, Vec<assistant::AssistantMessage>, String) {
+    let session = &archived.session;
+    let ceiling = session.token_ceiling.max(1) as usize;
+    // First pass finds the exact hot-window boundary without hints.
+    let probe = assistant_memory::build_layers(
+        session,
+        &archived.messages,
+        &session.culture_notes,
+        &[],
+        context,
+        &[],
+        terminal_digest,
+        question,
+        archived.user_seq,
+        ceiling,
+    );
+    let hints = assistant_memory::scan_memory_hints(
+        &archived.messages,
+        probe.stats.hot_window_start,
+        hint_question,
+        active_ids,
+        file_paths,
+        assistant_memory::MAX_HINTS,
+    );
+    let layers = assistant_memory::build_layers(
+        session,
+        &archived.messages,
+        &session.culture_notes,
+        recall,
+        context,
+        &hints,
+        terminal_digest,
+        question,
+        archived.user_seq,
+        ceiling,
+    );
+    (layers.system, layers.history, layers.prompt)
+}
+
+/// Trims browser history for the stateless path; the archive path uses `build_layers`.
+pub(crate) fn legacy_history(
+    history: &[assistant::AssistantMessage],
+) -> Vec<assistant::AssistantMessage> {
+    history
+        .iter()
+        .rev()
+        .take(assistant::MAX_HISTORY)
+        .rev()
+        .map(|message| assistant::AssistantMessage {
+            role: message.role.clone(),
+            content: message.content.chars().take(4_000).collect(),
+        })
+        .collect()
+}
+
+/// Trims and bounds an optional non-human author stamp (`watcher:<id>`).
+pub(crate) fn normalize_assistant_origin(raw: Option<&str>) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(clip_text(text, 80))
+}
+
+/// Session key for one scope: delegates to the session module's identity seam.
+pub(crate) fn session_scope_key(scope: &ScopeConfig) -> String {
+    session::session_scope_key(scope)
+}
+
+/// Bounds a stored excerpt without splitting a UTF-8 character.
+pub(crate) fn clip_text(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    text.chars()
+        .take(limit.saturating_sub(1))
+        .collect::<String>()
+        + "…"
+}
+
+/// Persists the user turn and the streaming placeholder before the model call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn persist_ask_start(
+    store: &fnscope_store::Store,
+    scope_key: &str,
+    token_ceiling: i64,
+    compaction_mode: &str,
+    history: &[(String, String)],
+    question: &str,
+    reply_to_seq: Option<i64>,
+    reply_snippet: Option<&str>,
+    origin: Option<&str>,
+) -> anyhow::Result<ArchivedAsk> {
+    let session = store.get_or_create_assistant_session_with_defaults(
+        scope_key,
+        token_ceiling,
+        compaction_mode,
+    )?;
+    // Seed the browser's in-memory turns exactly once, when the archive is empty.
+    if store.list_assistant_messages(&session.id, 1)?.is_empty() {
+        for (role, content) in history {
+            if content.trim().is_empty() {
+                continue;
+            }
+            let role = if role == "assistant" {
+                "assistant"
+            } else {
+                "user"
+            };
+            store.append_assistant_message(&session.id, role, content, "complete", None, None)?;
+        }
+    }
+    let user =
+        store.append_assistant_message(&session.id, "user", question, "complete", None, None)?;
+    if reply_to_seq.is_some() || reply_snippet.is_some() {
+        store.set_assistant_reply(&session.id, user.seq, reply_to_seq, reply_snippet)?;
+    }
+    let assistant = store.append_assistant_message(
+        &session.id,
+        "assistant",
+        "",
+        "streaming",
+        None,
+        Some(&user.id),
+    )?;
+    if let Some(origin) = origin {
+        // Stamp both halves of the turn so the archive and UI can mark it as
+        // watcher-authored even after a reload.
+        store.set_assistant_origin(&session.id, user.seq, Some(origin))?;
+        store.set_assistant_origin(&session.id, assistant.seq, Some(origin))?;
+    }
+    // One navigable tree row per project: the orchestrator row follows the newest
+    // turn's scope, so the drawer can always open the live session.
+    let now = chrono::Utc::now().to_rfc3339();
+    store.register_agent_session(&fnscope_store::AgentSession {
+        id: String::new(),
+        project_scope_id: session.scope_id.clone(),
+        session_kind: "main".to_owned(),
+        parent_session_id: None,
+        parent_action_id: None,
+        owner_key: Some("main".to_owned()),
+        engine_id: String::new(),
+        external_session_id: None,
+        event_scope_id: format!("s{}", assistant.seq),
+        label: "Orchestrator".to_owned(),
+        interaction_mode: "interactive".to_owned(),
+        model: None,
+        thinking: None,
+        status: "idle".to_owned(),
+        created_at: now.clone(),
+        updated_at: now,
+    })?;
+    let session_id = session.id.clone();
+    let messages = store.list_assistant_messages(&session_id, MAX_SESSION_MESSAGES)?;
+    Ok(ArchivedAsk {
+        session_id,
+        user_seq: user.seq,
+        assistant_seq: assistant.seq,
+        session,
+        messages,
+    })
+}
