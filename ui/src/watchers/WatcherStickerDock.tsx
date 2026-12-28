@@ -13,11 +13,14 @@ import { watcherStickerTargetId } from './presentation';
 export default function WatcherStickerDock({
   panelOpen,
   panelWidth,
+  rightClearance = 0,
   inline = false,
   onOpenWatchers,
 }: {
   panelOpen: boolean;
   panelWidth: number;
+  /** Right-side space reserved for an open inspector/file-editor drawer. */
+  rightClearance?: number;
   /** Render inside a floating or pop-out assistant panel. */
   inline?: boolean;
   /** Opens the watcher workspace, preferably on the target profile. */
@@ -69,6 +72,7 @@ export default function WatcherStickerDock({
       rows={rows}
       panelOpen={panelOpen}
       panelWidth={panelWidth}
+      rightClearance={rightClearance}
       inline={inline}
       onOpen={() => onOpenWatchers?.(targetId)}
     />

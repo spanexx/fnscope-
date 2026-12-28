@@ -11,12 +11,15 @@ export default function WatcherSticker({
   rows,
   panelOpen,
   panelWidth = 0,
+  rightClearance = 0,
   inline = false,
   onOpen,
 }: {
   rows: readonly WatcherScopeView[];
   panelOpen: boolean;
   panelWidth?: number;
+  /** Right-side space reserved for an open inspector/file-editor drawer. */
+  rightClearance?: number;
   inline?: boolean;
   onOpen: () => void;
 }) {
@@ -26,6 +29,7 @@ export default function WatcherSticker({
     panelOpen,
     panelWidth,
     defaultTop: 168,
+    rightClearance,
   });
   const summary = watcherStickerSummary(rows);
   if (!rows.length) return null;

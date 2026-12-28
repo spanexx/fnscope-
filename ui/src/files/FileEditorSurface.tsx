@@ -1,6 +1,7 @@
 import React from 'react';
 import FileEditor, { type FileChangeSignal } from '../components/FileEditor';
 import { normalizePath } from '../explorer';
+import type { EditorReveal } from './editorReveal';
 import type { FnGraph, ScopeDescriptor, ScopeFileEntry } from '../types/index';
 import FileWorkspacePanel from './FileWorkspacePanel';
 
@@ -11,6 +12,7 @@ interface FileEditorSurfaceProps {
   files: ScopeFileEntry[];
   filesTruncated: boolean;
   selectedId: string | null;
+  reveal?: EditorReveal | null;
   changeSignal: FileChangeSignal;
   detached: boolean;
   canDetach: boolean;
@@ -18,6 +20,7 @@ interface FileEditorSurfaceProps {
   onClose: () => void;
   onFocusNode: (level: 'function' | 'class' | 'file' | 'module' | 'project', id: string) => void;
   onSelect: (id: string) => void;
+  onOpenFunction: (id: string) => void;
   onOpenFile: (path: string) => void;
   onDirtyChange: (dirty: boolean) => void;
 }
@@ -33,6 +36,7 @@ export default function FileEditorSurface({
   files,
   filesTruncated,
   selectedId,
+  reveal = null,
   changeSignal,
   detached,
   canDetach,
@@ -40,6 +44,7 @@ export default function FileEditorSurface({
   onClose,
   onFocusNode,
   onSelect,
+  onOpenFunction,
   onOpenFile,
   onDirtyChange,
 }: FileEditorSurfaceProps) {
@@ -52,6 +57,7 @@ export default function FileEditorSurface({
       scopeId={scope.id}
       path={openFile}
       hasFunctions={hasFunctions}
+      reveal={reveal}
       changeSignal={changeSignal}
       detached={detached}
       onToggleDetach={canDetach ? onToggleDetach : undefined}
@@ -70,6 +76,7 @@ export default function FileEditorSurface({
       selectedId={selectedId}
       openFile={openFile}
       onSelect={onSelect}
+      onOpenFunction={onOpenFunction}
       onOpenFile={onOpenFile}
     >
       {editor}

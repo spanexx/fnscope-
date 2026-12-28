@@ -15,11 +15,14 @@ export default function TasksSticker({
   tasks,
   panelOpen,
   panelWidth = 0,
+  rightClearance = 0,
   inline = false,
 }: {
   tasks: readonly ScopeTask[];
   panelOpen: boolean;
   panelWidth?: number;
+  /** Right-side space reserved for an open inspector/file-editor drawer. */
+  rightClearance?: number;
   /** Render inside a floating or pop-out assistant panel. */
   inline?: boolean;
 }) {
@@ -31,6 +34,7 @@ export default function TasksSticker({
     panelOpen,
     panelWidth,
     defaultTop: 128,
+    rightClearance,
   });
   const done = tasks.filter((task) => task.status === 'completed').length;
   const working = tasks.some((task) => task.status === 'in_progress');

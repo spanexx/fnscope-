@@ -25,6 +25,7 @@ export interface ExplorerProps {
   selectedId: string | null;
   openFile?: string | null;
   onSelect: (id: string) => void;
+  onOpenFunction?: (id: string) => void;
   onOpenFile?: (path: string) => void;
   search: string;
   onSearchChange: (value: string) => void;
@@ -50,6 +51,7 @@ export default function Explorer({
   selectedId,
   openFile = null,
   onSelect,
+  onOpenFunction,
   onOpenFile,
   search,
   onSearchChange,
@@ -200,6 +202,7 @@ export default function Explorer({
                 fn={fn}
                 selected={fn.id === selectedId}
                 onSelect={onSelect}
+                onOpen={onOpenFunction}
                 query={query}
               />
             ))}
@@ -226,6 +229,7 @@ export default function Explorer({
             selectedId={selectedId}
             openFile={openFile}
             onSelect={onSelect}
+            onOpenFunction={onOpenFunction}
             onOpenFile={onOpenFile}
           />
         ) : (
@@ -233,6 +237,7 @@ export default function Explorer({
             graph={graph}
             selectedId={selectedId}
             onSelect={onSelect}
+            onOpenFunction={onOpenFunction}
             showAll={showAll}
             onToggleShowAll={() => setShowAll((value) => !value)}
           />

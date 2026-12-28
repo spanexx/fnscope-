@@ -11,6 +11,8 @@ interface FunctionRowProps {
   fn: FnRecord;
   selected: boolean;
   onSelect: (id: string) => void;
+  /** Double-click opens the parent file and reveals this function's lines. */
+  onOpen?: (id: string) => void;
   query?: string;
   indent?: boolean;
   entry?: boolean;
@@ -21,6 +23,7 @@ export function FunctionRow({
   fn,
   selected,
   onSelect,
+  onOpen,
   query = '',
   indent = false,
   entry = false,
@@ -43,7 +46,8 @@ export function FunctionRow({
       data-fn={fn.id}
       aria-current={selected ? 'true' : undefined}
       onClick={() => onSelect(fn.id)}
-      title={fn.filePath}
+      onDoubleClick={() => onOpen?.(fn.id)}
+      title={`${fn.filePath} \u00b7 double-click to open in editor`}
       className={`group flex w-full items-start gap-2 border-l-2 py-2 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 ${
         indent ? 'pl-10 pr-3' : 'px-3'
       } ${selected ? 'border-accent bg-accent/[0.09]' : 'border-transparent hover:bg-wash'}`}
@@ -99,6 +103,7 @@ interface FunctionListProps {
   graph: FnGraph;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onOpenFunction?: (id: string) => void;
   showAll: boolean;
   onToggleShowAll: () => void;
   query?: string;
@@ -109,6 +114,7 @@ export default function FunctionList({
   graph,
   selectedId,
   onSelect,
+  onOpenFunction,
   showAll,
   onToggleShowAll,
   query = '',
@@ -133,6 +139,7 @@ export default function FunctionList({
           fn={fn}
           selected={fn.id === selectedId}
           onSelect={onSelect}
+          onOpen={onOpenFunction}
           query={query}
           entry
         />

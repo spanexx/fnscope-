@@ -10,6 +10,7 @@ interface FileWorkspacePanelProps {
   selectedId: string | null;
   openFile: string | null;
   onSelect: (id: string) => void;
+  onOpenFunction: (id: string) => void;
   onOpenFile: (path: string) => void;
   children: React.ReactNode;
 }
@@ -23,6 +24,7 @@ export default function FileWorkspacePanel({
   selectedId,
   openFile,
   onSelect,
+  onOpenFunction,
   onOpenFile,
   children,
 }: FileWorkspacePanelProps) {
@@ -41,6 +43,7 @@ export default function FileWorkspacePanel({
           selectedId={selectedId}
           openFile={openFile}
           onSelect={onSelect}
+          onOpenFunction={onOpenFunction}
           onOpenFile={onOpenFile}
           search={search}
           onSearchChange={setSearch}

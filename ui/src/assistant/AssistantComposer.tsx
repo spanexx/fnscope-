@@ -32,6 +32,7 @@ import {
   viewContextLabel,
 } from './contextRefs';
 import type { ContextRef } from '../types/index';
+import ComposerContextChips from './ComposerContextChips';
 import {
   clampAssistantComposerHeight,
   getUiState,
@@ -120,6 +121,8 @@ export default function AssistantComposer({
     focusCandidates,
     addContextRef,
     removeContextRef,
+    quotedRanges,
+    removeQuotedRange,
     dismissAutoContext,
     focusContextRef,
     runSlashCommand,
@@ -624,29 +627,13 @@ export default function AssistantComposer({
                 </button>
               </span>
             ) : null}
-            {contextRefs.map((ref) => {
-              const key = contextRefKey(ref);
-              return (
-                <span
-                  key={key}
-                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent"
-                >
-                  <span className="inline-flex max-w-[220px] min-w-0 items-center gap-1 truncate">
-                    <span className="shrink-0 text-accent/65">{contextKindLabel(ref.kind)}</span>
-                    <span className="truncate">{refLabel(ref)}</span>
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Remove context ${refLabel(ref)}`}
-                    title={`Remove ${refLabel(ref)}`}
-                    onClick={() => removeChip(ref)}
-                    className="rounded p-0.5 text-accent/70 hover:text-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-                  >
-                    <X className="h-2.5 w-2.5" aria-hidden="true" />
-                  </button>
-                </span>
-              );
-            })}
+            <ComposerContextChips
+              refs={contextRefs}
+              refLabel={refLabel}
+              onRemoveRef={removeChip}
+              quotedRanges={quotedRanges}
+              onRemoveQuote={removeQuotedRange}
+            />
             <button
               type="button"
               aria-label="Add context"

@@ -15,6 +15,7 @@ interface StickerDragInput {
   panelOpen: boolean;
   panelWidth: number;
   defaultTop: number;
+  rightClearance?: number;
 }
 
 interface DragState {
@@ -56,6 +57,7 @@ export function useStickerDrag({
   panelOpen,
   panelWidth,
   defaultTop,
+  rightClearance = 0,
 }: StickerDragInput) {
   const [position, setPosition] = useState<StickerPosition>(() => readStoredPosition(storageKey));
   const positionRef = useRef(position);
@@ -68,6 +70,7 @@ export function useStickerDrag({
     panelWidth,
     defaultTop,
     position,
+    rightClearance,
   });
   const currentTop = layout.style?.top ?? defaultTop;
   const currentRight = layout.style?.right ?? 0;

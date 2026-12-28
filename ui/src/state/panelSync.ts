@@ -2,9 +2,12 @@
  * Cross-window workspace sync.
  *
  * The pop-out panel is a second webview on the same loopback server, so it has
- * its own React tree. A BroadcastChannel carries the six pieces of workspace
- * identity the panel needs; malformed messages are ignored rather than trusted.
+ * its own React tree. A BroadcastChannel carries the workspace identity and
+ * open-file target both windows need; malformed messages are ignored rather
+ * than trusted, and stamps reject stale snapshots so selections cannot roll back.
  */
+import type { EditorReveal } from '../files/editorReveal';
+import { normalizeQuotedRange, type QuotedFileRange } from '../assistant/quotedRanges';
 
 /** One channel name shared by the main window and every panel window. */
 export const WORKSPACE_SYNC_CHANNEL = 'fnscope-workspace-sync';
@@ -17,19 +20,37 @@ export interface WorkspaceSnapshot {
   schemaSelectedIds: string[];
   view: string;
   theme: string;
+  /** File open in the docked or detached editor; null when no file is open. */
+  openFile: string | null;
+  /** Function span to scroll to and highlight inside that file. */
+  reveal: EditorReveal | null;
+  /** Monotonic sender stamp used to reject stale broadcasts. */
+  stamp: number;
 }
 
 /** Messages understood on the channel. */
 export type WorkspaceMessage =
-  | { type: 'state'; state: WorkspaceSnapshot }
+  | { type: 'state'; state: WorkspaceSnapshot; reply?: boolean }
   | { type: 'hello' }
   | { type: 'panel-closed'; panel: string }
-  | { type: 'open-session'; sessionId: string };
+  | { type: 'open-session'; sessionId: string }
+  | { type: 'quote-range'; range: QuotedFileRange };
 
 function stringArray(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
   const entries = value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
   return entries.length === value.length ? entries : null;
+}
+
+function normalizeReveal(value: unknown): EditorReveal | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const fnId = typeof record.fnId === 'string' ? record.fnId.trim() : '';
+  const start = Math.floor(Number(record.startLine));
+  const end = Math.floor(Number(record.endLine));
+  if (!fnId || !Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const startLine = Math.max(1, start);
+  return { fnId, startLine, endLine: Math.max(startLine, end) };
 }
 
 /** Accept only a complete, typed snapshot; one bad field drops the message. */
@@ -47,7 +68,38 @@ export function normalizeWorkspaceSnapshot(value: unknown): WorkspaceSnapshot | 
     typeof record.selectedId === 'string' && record.selectedId.trim()
       ? record.selectedId.trim()
       : null;
-  return { scopeId, selectedId, draftSelectedIds: draftIds, schemaSelectedIds: schemaIds, view: record.view, theme: record.theme };
+  const openFile =
+    typeof record.openFile === 'string' && record.openFile.trim()
+      ? record.openFile.trim()
+      : null;
+  const stamp =
+    typeof record.stamp === 'number' && Number.isFinite(record.stamp) && record.stamp >= 0
+      ? Math.floor(record.stamp)
+      : 0;
+  return {
+    scopeId,
+    selectedId,
+    draftSelectedIds: draftIds,
+    schemaSelectedIds: schemaIds,
+    view: record.view,
+    theme: record.theme,
+    openFile,
+    reveal: normalizeReveal(record.reveal),
+    stamp,
+  };
+}
+
+/** A newer stamp wins; equal stamps are accepted once for idempotent echoes. */
+export function shouldAcceptWorkspaceStamp(
+  currentStamp: number,
+  incomingStamp: number
+): boolean {
+  return incomingStamp >= currentStamp;
+}
+
+/** Monotonic clock per window even when two local changes share a millisecond. */
+export function nextWorkspaceStamp(currentStamp: number, now = Date.now()): number {
+  return Math.max(Math.floor(currentStamp) + 1, Math.floor(now));
 }
 
 /** Parse one channel payload; unknown message kinds are ignored. */
@@ -62,9 +114,16 @@ export function normalizeWorkspaceMessage(value: unknown): WorkspaceMessage | nu
     const sessionId = record.sessionId.trim();
     return sessionId ? { type: 'open-session', sessionId } : null;
   }
+  if (record.type === 'quote-range') {
+    const range = normalizeQuotedRange(record.range);
+    return range ? { type: 'quote-range', range } : null;
+  }
   if (record.type === 'state') {
     const state = normalizeWorkspaceSnapshot(record.state);
-    return state ? { type: 'state', state } : null;
+    if (!state) return null;
+    return record.reply === true
+      ? { type: 'state', state, reply: true }
+      : { type: 'state', state };
   }
   return null;
 }

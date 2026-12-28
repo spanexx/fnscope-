@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { AlertTriangle } from 'lucide-react';
-import Button from './Button';
+import FileEditorBanners from './FileEditorBanners';
 import FileEditorHeader from './FileEditorHeader';
+import FileEditorQuoteAction from './FileEditorQuoteAction';
 import FileMarkdownPreview from './FileMarkdownPreview';
 import { ErrorState, LoadingState } from './StatusState';
+import { revealEditorRange } from './fileEditorDecorations';
 import { fileEditorExtensions } from './fileEditorSupport';
 import {
   conflictFromError,
@@ -14,7 +15,10 @@ import {
   normalizeFilePath,
   type FileConflict,
 } from './fileEditorModel';
+import { quoteRangeFromSelection, type QuotedFileRange } from '../assistant/quotedRanges';
+import { useAssistant } from '../assistant/AssistantProvider';
 import { ApiError, fetchFileContent, saveFileContent } from '../api';
+import type { EditorReveal } from '../files/editorReveal';
 import { languageForPath } from '../graph/graph';
 import type { FileContentResponse, FileSaveResponse } from '../types/index';
 
@@ -29,6 +33,8 @@ interface FileEditorProps {
   path: string;
   /** True when the manifest has at least one parsed function in this file. */
   hasFunctions: boolean;
+  /** Function span to scroll to and highlight after a double-click open. */
+  reveal?: EditorReveal | null;
   changeSignal: FileChangeSignal;
   /** True while the editor lives in a floating or native detached surface. */
   detached?: boolean;
@@ -48,6 +54,7 @@ export default function FileEditor({
   scopeId,
   path,
   hasFunctions,
+  reveal = null,
   changeSignal,
   detached = false,
   onToggleDetach,
@@ -66,6 +73,9 @@ export default function FileEditor({
   const [notice, setNotice] = useState<string | null>(null);
   const [editTick, setEditTick] = useState(0);
   const [markdownPreview, setMarkdownPreview] = useState(false);
+  const [quoteRange, setQuoteRange] = useState<QuotedFileRange | null>(null);
+  const assistant = useAssistant();
+  const quoteSelectionRef = useRef<() => void>(() => {});
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const snapshotRef = useRef<FileContentResponse | null>(null);
@@ -149,17 +159,31 @@ export default function FileEditor({
       state: EditorState.create({
         doc: initial.content,
         extensions: [
-          fileEditorExtensions(path, () => saveRef.current()),
+          fileEditorExtensions(path, () => saveRef.current(), () => quoteSelectionRef.current()),
           EditorView.updateListener.of((update) => {
-            if (!update.docChanged || applyingRef.current) return;
-            const doc = update.state.doc;
-            // Length check first avoids copying the whole file on every keystroke.
-            const nextDirty =
-              doc.length !== savedRef.current.length
-                ? true
-                : doc.toString() !== savedRef.current;
-            updateDirty(nextDirty);
-            setEditTick((tick) => tick + 1);
+            if (update.docChanged && !applyingRef.current) {
+              const doc = update.state.doc;
+              // Length check first avoids copying the whole file on every keystroke.
+              const nextDirty =
+                doc.length !== savedRef.current.length
+                  ? true
+                  : doc.toString() !== savedRef.current;
+              updateDirty(nextDirty);
+              setEditTick((tick) => tick + 1);
+            }
+            if (update.docChanged || update.selectionSet) {
+              const main = update.state.selection.main;
+              setQuoteRange(
+                main.empty
+                  ? null
+                  : quoteRangeFromSelection(
+                      path,
+                      update.state.doc.toString(),
+                      main.from,
+                      main.to
+                    )
+              );
+            }
           }),
         ],
       }),
@@ -172,9 +196,25 @@ export default function FileEditor({
     };
   }, [ready, path, updateDirty]);
 
+  quoteSelectionRef.current = () => {
+    const view = viewRef.current;
+    if (!view) return;
+    const main = view.state.selection.main;
+    const quote = main.empty
+      ? null
+      : quoteRangeFromSelection(path, view.state.doc.toString(), main.from, main.to);
+    if (quote) assistant.addQuotedRange(quote);
+  };
+
   useEffect(() => {
     if (!markdownPreview) viewRef.current?.requestMeasure();
   }, [markdownPreview]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !ready) return;
+    revealEditorRange(view, reveal);
+  }, [ready, path, reveal?.fnId, reveal?.startLine, reveal?.endLine]);
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty);
@@ -350,34 +390,13 @@ export default function FileEditor({
         onFocusNode={onFocusNode}
       />
 
-      {conflict ? (
-        <div
-          role="alert"
-          data-file-conflict
-          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-2 text-[12px] leading-5 text-ink"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" aria-hidden="true" />
-          <span className="min-w-0 flex-1">
-            <strong className="font-semibold">File changed on disk.</strong> Reload to discard
-            local edits, or overwrite with the editor buffer.
-          </span>
-          <Button size="sm" variant="secondary" onClick={() => void reloadLatest()}>
-            Reload
-          </Button>
-          <Button size="sm" variant="primary" onClick={overwrite} disabled={saving}>
-            Overwrite
-          </Button>
-        </div>
-      ) : null}
-
-      {error ? (
-        <div
-          role="alert"
-          className="shrink-0 border-b border-err/35 bg-err/10 px-3 py-2 text-[12px] leading-5 text-err"
-        >
-          {error}
-        </div>
-      ) : null}
+      <FileEditorBanners
+        conflict={conflict}
+        error={error}
+        saving={saving}
+        onReload={() => void reloadLatest()}
+        onOverwrite={overwrite}
+      />
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {loading ? (
@@ -395,6 +414,12 @@ export default function FileEditor({
               ref={hostRef}
               className={`fnscope-file-editor h-full min-h-0 ${markdownPreview ? 'hidden' : ''}`}
             />
+            {quoteRange && !markdownPreview ? (
+              <FileEditorQuoteAction
+                quote={quoteRange}
+                onQuote={() => assistant.addQuotedRange(quoteRange)}
+              />
+            ) : null}
             {markdownPreview ? (
               <div className="absolute inset-0 overflow-hidden">
                 <FileMarkdownPreview path={path} markdown={previewText} />

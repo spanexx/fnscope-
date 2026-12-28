@@ -53,7 +53,14 @@ import {
   stripActiveContext,
 } from './session';
 import { responseTurnId, streamTurnId } from './turns';
+import {
+  fetchChildScopes,
+  fetchHydratedSession,
+  type HydratedScopeSession,
+} from './sessionHydration';
+export { fetchChildScopes } from './sessionHydration';
 import { getUiState } from '../state/uiState';
+import { broadcastWorkspaceMessage } from '../state/panelSync';
 import { createVoicePlugin, probeVoiceStatus, type VoicePlugin } from '../voice';
 import {
   sortFindings,
@@ -102,6 +109,13 @@ import {
   viewContextLabel,
 } from './contextRefs';
 import { assistantNeighbours } from './context';
+import {
+  mergeQuotedRange,
+  normalizeQuotedRange,
+  quotedRangesPrompt,
+  removeQuotedRange as removeQuotedRangeById,
+  type QuotedFileRange,
+} from './quotedRanges';
 import { mergeEventLists, scopeFocus } from './agentEvents';
 import { replySnippet } from './composer';
 import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
@@ -136,95 +150,6 @@ export interface Turn {
   viewport?: boolean;
   /** Message this user turn replies to, with its frozen excerpt. */
   replyTo?: { seq: number; snippet: string };
-}
-
-/** Fetches the events of every child scope referenced by a parent event list. */
-export async function fetchChildScopes(
-  scope: ScopeDescriptor,
-  events: AgentEventView[],
-  signal?: AbortSignal
-): Promise<Record<string, AgentEventView[]>> {
-  const ids = [
-    ...new Set(
-      events
-        .map((event) =>
-          typeof event.payload?.childScopeId === 'string' ? event.payload.childScopeId : ''
-        )
-        .filter((id) => id.length > 0)
-    ),
-  ];
-  const out: Record<string, AgentEventView[]> = {};
-  await Promise.all(
-    ids.map(async (id) => {
-      try {
-        const child = await fetchScopeEvents(scope, id, signal);
-        out[id] = child.events;
-      } catch {
-        // A child scope is additive; losing it must not hide the parent.
-      }
-    })
-  );
-  return out;
-}
-
-/** One hydrated session together with the durable events of its scopes. */
-interface HydratedScopeSession {
-  sessionId: string;
-  turns: Turn[];
-  pending: SessionPendingInput[];
-  nextId: number;
-}
-
-/**
- * Loads the durable conversation archive plus every archived scope's events.
- * Shared by initial hydration, missed-SSE discovery and post-cancel recovery.
- */
-async function fetchHydratedSession(
-  scope: ScopeDescriptor,
-  signal?: AbortSignal
-): Promise<HydratedScopeSession> {
-  const session = await fetchAssistantSession(scope, signal);
-  const hydrated = hydrateConversation(session, true);
-  const archived = hydrated.turns.filter(
-    (turn) => turn.role === 'assistant' && typeof turn.seq === 'number'
-  );
-  const entries = await Promise.all(
-    archived.map(async (turn) => {
-      const seq = turn.seq as number;
-      try {
-        const events = await fetchScopeEvents(scope, `s${seq}`, signal);
-        const childScopes = await fetchChildScopes(scope, events.events, signal);
-        return [seq, events.events, childScopes] as const;
-      } catch {
-        return null;
-      }
-    })
-  );
-  const bySeq = new Map<
-    number,
-    readonly [number, AgentEventView[], Record<string, AgentEventView[]>]
-  >();
-  for (const entry of entries) {
-    if (entry) bySeq.set(entry[0], entry);
-  }
-  const turns = pruneEmptyInterruptedTurns(
-    hydrated.turns.map((turn) => {
-      if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
-      const entry = bySeq.get(turn.seq);
-      if (!entry) return turn;
-      return {
-        ...turn,
-        events: Array.isArray(entry[1]) ? entry[1] : [],
-        ...(Object.keys(entry[2]).length ? { childScopes: entry[2] } : {}),
-      };
-    })
-  );
-  return {
-    sessionId: session.session.id,
-    turns,
-    pending: session.pending ?? [],
-    nextId: hydrated.nextId,
-  };
 }
 
 /**
@@ -345,6 +270,12 @@ export interface AssistantRuntime {
   focusContextRef(ref: ContextRef): void;
   /** Run a local slash command (`plan`, `build`, `goal`, `skill`, `clear`, `clear-focus`). */
   runSlashCommand(command: string): void;
+  /** Quoted editor file ranges shared by the docked composer and Live Operator. */
+  quotedRanges: QuotedFileRange[];
+  /** Attaches one selected file range, replacing the same path/line chip. */
+  addQuotedRange(range: QuotedFileRange): boolean;
+  /** Removes one quoted range chip by its stable id. */
+  removeQuotedRange(id: string): void;
   /** Message the next question replies to, when the user clicked Reply. */
   replyTo: { seq: number; content: string } | null;
   /** Sets or clears the reply target shown above the composer. */
@@ -364,6 +295,8 @@ export interface AssistantProviderProps {
   onShowTerminal?: (sessionId: string) => void;
   /** Reveals the full assistant drawer when an annotation is sent to it. */
   onOpenAssistant?: () => void;
+  /** Reveals the assistant without closing an open file editor (quote flow). */
+  onRevealAssistant?: () => void;
   /** Compact description of the active screen attached to every ask. */
   screenSnapshot?: ScreenSnapshot | null;
   /** Compact surface header describing scope, view, selection and open drawer. */
@@ -420,6 +353,7 @@ export function AssistantProvider({
   onFindingsChange,
   onShowTerminal,
   onOpenAssistant,
+  onRevealAssistant,
   screenSnapshot,
   contextHeader,
   view,
@@ -444,6 +378,7 @@ export function AssistantProvider({
   const [mentions, setMentions] = useState<AssistantMention[]>([]);
   const [include, setInclude] = useState<string[]>([]);
   const [contextRefs, setContextRefs] = useState<ContextRef[]>([]);
+  const [quotedRanges, setQuotedRanges] = useState<QuotedFileRange[]>([]);
   const [contextGoals, setContextGoals] = useState<GoalRecord[]>([]);
   const [contextActiveGoalId, setContextActiveGoalId] = useState<string | null>(null);
   const [contextSkills, setContextSkills] = useState<SkillRecord[]>([]);
@@ -706,6 +641,8 @@ export function AssistantProvider({
     setQuestion('');
     setMentions([]);
     setInclude([]);
+    setContextRefs([]);
+    setQuotedRanges([]);
     setError(null);
     setBusy(false);
     setAttachViewportState(false);
@@ -1419,6 +1356,39 @@ export function AssistantProvider({
 
   const clearContextRefs = useCallback(() => setContextRefs([]), []);
 
+  const attachQuotedRange = useCallback(
+    (range: QuotedFileRange, share: boolean): boolean => {
+      const normalized = normalizeQuotedRange(range);
+      if (!normalized) return false;
+      setQuotedRanges((previous) => mergeQuotedRange(previous, normalized));
+      setError(null);
+      if (share) broadcastWorkspaceMessage({ type: 'quote-range', range: normalized });
+      if (share) onRevealAssistant?.();
+      return true;
+    },
+    [onRevealAssistant]
+  );
+
+  const addQuotedRange = useCallback(
+    (range: QuotedFileRange): boolean => attachQuotedRange(range, true),
+    [attachQuotedRange]
+  );
+
+  const removeQuotedRange = useCallback((id: string) => {
+    setQuotedRanges((previous) => removeQuotedRangeById(previous, id));
+  }, []);
+
+  // Cross-window quote delivery lands here after the workspace sync listener.
+  useEffect(() => {
+    const onQuote = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      const normalized = normalizeQuotedRange(detail);
+      if (normalized) attachQuotedRange(normalized, false);
+    };
+    window.addEventListener('fnscope:quote-range', onQuote);
+    return () => window.removeEventListener('fnscope:quote-range', onQuote);
+  }, [attachQuotedRange]);
+
   const dismissAutoContext = useCallback(() => {
     if (autoContextKey) setDismissedAutoKey(autoContextKey);
   }, [autoContextKey]);
@@ -1491,6 +1461,7 @@ export function AssistantProvider({
       const trimmed = text.trim();
       if (!trimmed || configured === false || !scope) return;
       const activeMentions = mentions;
+      const activeQuotes = quotedRanges;
       const focusParts: string[] = [];
       if (activeMentions.length) {
         focusParts.push(
@@ -1499,6 +1470,8 @@ export function AssistantProvider({
             .join('; ')}. Treat these as the focus of the question.`
         );
       }
+      const quotePrompt = quotedRangesPrompt(activeQuotes);
+      if (quotePrompt) focusParts.push(quotePrompt);
       if (agentFocus) {
         focusParts.push(
           `The user's active workspace focus is ${agentFocus.kind} "${agentFocus.name}" (${agentFocus.id}). Treat it as the subject unless the question says otherwise.`
@@ -1568,6 +1541,7 @@ export function AssistantProvider({
         setQuestion('');
         setMentions([]);
         setContextRefs([]);
+        setQuotedRanges([]);
         setReplyToState(null);
         setError(null);
         try {
@@ -1582,6 +1556,7 @@ export function AssistantProvider({
         } catch (caught) {
           setQuestion((current) => (current.trim() ? current : trimmed));
           setContextRefs((current) => (current.length ? current : explicitRefs));
+          setQuotedRanges((current) => (current.length ? current : activeQuotes));
           setError(caught instanceof Error ? caught.message : String(caught));
         }
         return;
@@ -1611,6 +1586,7 @@ export function AssistantProvider({
       setQuestion('');
       setMentions([]);
       setContextRefs([]);
+      setQuotedRanges([]);
       setReplyToState(null);
       setBusy(true);
       setError(null);
@@ -1717,11 +1693,13 @@ export function AssistantProvider({
             setTurns((previous) => previous.filter((turn) => turn.id !== userTurnId));
             setQuestion((current) => (current.trim() ? current : trimmed));
             setContextRefs((current) => (current.length ? current : explicitRefs));
+            setQuotedRanges((current) => (current.length ? current : activeQuotes));
           } else if (/question is too long/i.test(message)) {
             // The rejected prompt was never archived; keep it in the composer so the
             // user can trim it instead of losing a long paste.
             setQuestion((current) => (current.trim() ? current : trimmed));
             setContextRefs((current) => (current.length ? current : explicitRefs));
+            setQuotedRanges((current) => (current.length ? current : activeQuotes));
           }
           setError(message);
         }
@@ -1766,6 +1744,7 @@ export function AssistantProvider({
       include,
       mentions,
       contextRefs,
+      quotedRanges,
       activeAutoContextRef,
       scope,
       turns,
@@ -2015,6 +1994,7 @@ export function AssistantProvider({
     setQuestion('');
     setMentions([]);
     setContextRefs([]);
+    setQuotedRanges([]);
     setAgentFocus(null);
     setReplyToState(null);
     try {
@@ -2103,6 +2083,9 @@ export function AssistantProvider({
       dismissAutoContext,
       focusContextRef,
       runSlashCommand,
+      quotedRanges,
+      addQuotedRange,
+      removeQuotedRange,
       replyTo,
       setReplyTo: setReplyToState,
     }),
@@ -2179,6 +2162,9 @@ export function AssistantProvider({
       dismissAutoContext,
       focusContextRef,
       runSlashCommand,
+      quotedRanges,
+      addQuotedRange,
+      removeQuotedRange,
       replyTo,
     ]
   );
