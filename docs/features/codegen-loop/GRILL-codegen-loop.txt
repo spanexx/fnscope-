@@ -79,5 +79,13 @@ the generated code without the existing invoke path.
 WHY: Preserves "no auto-installs" and the existing runner contract.
 SOURCE: user brief §1; unified-runners contract.
 
+[agent decision] Generation stays framework-neutral; Prisma preset detection matches containing text
+WHY: Discovery confirmed `framework` is saved metadata never read by codegen and the UI implied a
+scaffolded app. Generation remains a schema-file + per-draft function emitter with no package
+manifests or bootstrap; New project and Generate Code now state that explicitly. Prisma detection
+matches any database string containing `prisma` case-insensitively, so the shipped
+"PostgreSQL + Prisma" preset emits `prisma/schema.prisma` instead of falling back to `src/models.ts`.
+SOURCE: user discovery report 2026-12-28 item 4; locked Q "Which stacks are supported in v1?".
+
 LOCKED. No open questions. Any change to these answers is a new decision recorded in
 docs/drift.md before code moves.

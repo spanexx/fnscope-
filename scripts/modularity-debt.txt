@@ -15,7 +15,7 @@ crates/fnscope-cli/src/workspace.rs	922	size
 crates/fnscope-core/src/blueprint_check.rs	803	size
 crates/fnscope-core/src/blueprint_inspect.rs	515	size
 crates/fnscope-core/src/breadcrumbs.rs	754	size
-crates/fnscope-core/src/codegen.rs	1575	size
+crates/fnscope-core/src/codegen.rs	1567	size
 crates/fnscope-core/src/scan.rs	1278	size
 crates/fnscope-core/src/scope_boundary.rs	600	size
 crates/fnscope-enrich/src/lib.rs	1307	size

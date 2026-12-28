@@ -21,8 +21,11 @@ scan them automatically so the existing canvas, Invoke Drawer and runners can us
    unless `overwrite` is true, and blocked targets are never written.
 4. **Atomic apply** — an apply writes created/updated files through temp+rename, leaves
    unchanged files untouched, and reports `applied: true`.
-5. **Framework mapping** — TypeScript/Prisma, Python, Rust, Go and the fallback produce the
-   paths in §21; the schema file is generated from schemas, the function file from drafts.
+5. **Stack mapping** — framework is saved metadata; language and database drive the paths in
+   §21. TypeScript emits `prisma/schema.prisma` when the database text contains `prisma`
+   case-insensitively (including the "PostgreSQL + Prisma" preset), otherwise Python, Rust, Go
+   and the fallback produce their §21 paths; schemas feed the schema file, drafts the function
+   files. No app scaffold, package manifest or bootstrap is generated.
 6. **Stable continuity** — every draft file contains `fnscope:fn=<fnId>` and the plan returns a
    link with the deterministic symbol; the scanned `FnRecord` matches by file and symbol.
 7. **Auto-scan** — an HTTP apply re-scans the project and refreshes the registry; a newly
@@ -34,8 +37,9 @@ scan them automatically so the existing canvas, Invoke Drawer and runners can us
 10. **CLI** — `fnscope generate` prints the plan, `--dry-run` never writes, `--json` prints the
     HTTP shape, and a running server is used first.
 11. **MCP** — `generate_code` returns the same JSON and honours `dryRun`/`overwrite`.
-12. **UI** — **Generate Code** shows summary + per-file diffs + blocked warnings, Confirm
-    applies and refreshes, and linked drafts show `GENERATED`.
+12. **UI** — **Generate Code** shows summary + per-file diffs + blocked warnings, states that
+    output is framework-neutral with no app scaffold or package manifest, Confirm applies and
+    refreshes, and linked drafts show `GENERATED`.
 13. **No auto-install** — nothing runs `npm`, `pip`, `cargo` or `go`; the plan and CLI print a
     setup hint only.
 

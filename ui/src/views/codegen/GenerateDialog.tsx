@@ -86,7 +86,10 @@ export default function GenerateDialog({ plan, onConfirm, onCancel, overwrite, o
           <div className="min-w-0">
             <h2 className="text-[15px] font-medium text-ink">Generate code</h2>
             <p className="mt-0.5 font-mono text-[11.5px] leading-4 text-muted">
-              {stack || 'typescript'} · nothing is written until you confirm
+              {stack || 'typescript'} · framework-neutral files · nothing is written until you confirm
+            </p>
+            <p className="mt-1 text-[11.5px] leading-4 text-muted">
+              Emits schema and function files only; no app scaffold, package manifest or dependency install.
             </p>
           </div>
           <IconButton label="Close generate code" size="sm" onClick={requestClose} disabled={busy}>

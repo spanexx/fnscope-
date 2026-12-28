@@ -33,6 +33,16 @@ empty graph. It does not run templates, package managers or installers.
 WHY: The brief forbids auto-install and defers code generation to a later feature.
 SOURCE: user brief §1, §4, §7.
 
+[agent decision] Framework and database presets are blueprint metadata, not app scaffolding
+WHY: User discovery confirmed that `framework` is not consumed by codegen, creation emits no
+manifests/bootstrap/tests, and the UI implied framework projects were being built. fnscope keeps
+its framework-neutral schema/function emitter (locked no-scaffold decision) and makes the copy
+explicit: New project and Generate Code state that stack values are metadata and no app scaffold,
+package manifest or dependency install is created. The TypeScript Prisma preset now matches
+codegen case-insensitively when the database text contains `prisma` (so `PostgreSQL + Prisma`
+emits `prisma/schema.prisma`), fixing the silent preset mismatch.
+SOURCE: user discovery report 2026-12-28 item 4; existing blueprint-project GRILL no-scaffold answer.
+
 Q: Where is the blueprint stored?
 A: In the existing SQLite store as a new additive `blueprints` table keyed by `project_id`,
 with `ON DELETE CASCADE`. The store schema version becomes 4. The `FnGraph` JSON schema stays
