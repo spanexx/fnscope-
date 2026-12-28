@@ -1,4 +1,4 @@
-//! Path-safe, framework-aware source generation for the blueprint.
+//! Path-safe, framework-neutral source generation for the blueprint.
 //!
 //! The planner and the apply step share one renderer, so a dry run and a real
 //! write can never disagree about a file's bytes. Only slug-built relative paths
@@ -313,15 +313,16 @@ fn draft_symbol(stack: Stack, draft: &DraftFnRecord) -> String {
     }
 }
 
+/// True when the blueprint database text names Prisma (presets include PostgreSQL + Prisma).
+fn is_prisma_database(database: Option<&str>) -> bool {
+    database.is_some_and(|value| value.to_ascii_lowercase().contains("prisma"))
+}
+
 /// Project-relative path of the shared schema file for one stack.
 fn schema_path(stack: Stack, database: Option<&str>) -> String {
     match stack {
         Stack::TypeScript => {
-            if database
-                .map(|value| value.trim().to_ascii_lowercase())
-                .as_deref()
-                == Some("prisma")
-            {
+            if is_prisma_database(database) {
                 "prisma/schema.prisma".to_owned()
             } else {
                 "src/models.ts".to_owned()
@@ -793,11 +794,7 @@ fn render_files(input: &GenerateInput<'_>) -> Result<Vec<RenderedFile>> {
     let database = input
         .blueprint
         .and_then(|blueprint| blueprint.database.as_deref());
-    let prisma = stack == Stack::TypeScript
-        && database
-            .map(|value| value.trim().to_ascii_lowercase())
-            .as_deref()
-            == Some("prisma");
+    let prisma = stack == Stack::TypeScript && is_prisma_database(database);
 
     let mut out = Vec::new();
     let schema_rel = if prisma {
@@ -1080,12 +1077,7 @@ pub fn schema_file_path(input: &GenerateInput<'_>) -> String {
     let database = input
         .blueprint
         .and_then(|blueprint| blueprint.database.as_deref());
-    if stack == Stack::TypeScript
-        && database
-            .map(|value| value.trim().to_ascii_lowercase())
-            .as_deref()
-            == Some("prisma")
-    {
+    if stack == Stack::TypeScript && is_prisma_database(database) {
         "prisma/schema.prisma".to_owned()
     } else if stack == Stack::Other {
         format!("models.{}", fallback_ext(&language))

@@ -820,9 +820,10 @@ JSON is `-32700`, unknown method `-32601`, bad params `-32602`; tool failures re
 UI contract: a **New project** action in the top bar, the empty canvas and the zero-scope
 welcome state. The dialog offers freeform language/framework/database inputs with
 `datalist` presets and four preset cards, a native folder picker on desktop plus a typed
-path in the browser, optional notes, and non-blocking probe badges. On success the new
-scope is selected and the empty-project state is shown. An empty scope list is a welcome
-state, never a fallback to `/api/fn-graph.json`.
+path in the browser, optional notes, and non-blocking probe badges. Stack values are labelled
+as blueprint metadata: fnscope generates framework-neutral files and does not scaffold an app
+or install dependencies. On success the new scope is selected and the empty-project state is
+shown. An empty scope list is a welcome state, never a fallback to `/api/fn-graph.json`.
 
 ## 18. Schema model and storage (2026-12-08, additive to 0.12.0)
 
@@ -1197,7 +1198,8 @@ the result carries the HTTP body as a text content block and failures are `isErr
 ## 21. Path-safe code generation (2026-12-09, additive to 0.12.0)
 
 The blueprint can be turned into real source files and immediately scanned back. Generation
-is framework-aware, never installs packages, and can only write inside the project root.
+is framework-neutral (the framework string is blueprint metadata; language and database drive
+templates), never scaffolds an app or installs packages, and can only write inside the project root.
 
 ```rust
 #[serde(rename_all = "camelCase")]
@@ -1272,7 +1274,7 @@ Framework mapping (v1, freeform strings; unknown values fall back to the languag
 | Blueprint | Schema file | Draft file |
 |---|---|---|
 | TypeScript | `src/models.ts` | `src/<module>/<slug>.ts` |
-| TypeScript + prisma database | `prisma/schema.prisma` | `src/<module>/<slug>.ts` |
+| TypeScript + database containing `prisma` (case-insensitive, e.g. `PostgreSQL + Prisma`) | `prisma/schema.prisma` | `src/<module>/<slug>.ts` |
 | Python | `app/models.py` | `app/<module>/<slug>.py` |
 | Rust | `src/generated/models.rs` | `src/generated/<module>/<slug>.rs` |
 | Go | `internal/models/models.go` | `internal/<module>/<slug>.go` |

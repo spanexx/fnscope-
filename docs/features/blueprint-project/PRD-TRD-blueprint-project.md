@@ -243,7 +243,9 @@ backdrop, labelled inputs, inline errors. It uses:
 - a path input plus **Browse** (desktop only, `pick_folder`);
 - name, language, framework, database inputs with `datalist` presets;
 - four preset cards (TypeScript + NestJS + Prisma, Python + FastAPI + SQLAlchemy,
-  Go + Gin, Rust + Axum);
+  Go + Gin, Rust + Axum) that fill blueprint metadata only;
+- copy stating that stack values are metadata, codegen is framework-neutral, and no app
+  scaffold or dependency install is created;
 - architecture notes;
 - environment badges from `/api/env/probe`, loaded when the dialog opens.
 

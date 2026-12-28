@@ -185,7 +185,7 @@ export default function NewProjectDialog({ open, onClose, onCreated, initialDraf
                 New project
               </h2>
               <p className="mt-0.5 text-[12px] leading-4 text-muted">
-                Save the intended stack before any code exists. Nothing is installed or scaffolded.
+                Stack values are blueprint metadata only. fnscope generates framework-neutral files and never scaffolds an app or installs dependencies.
               </p>
             </div>
           </div>

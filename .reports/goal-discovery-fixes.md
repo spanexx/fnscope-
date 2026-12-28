@@ -15,4 +15,5 @@ Stack items:
 1. `fix/adopt-agent-files` — store adoption and ownership markers for goals/skills (D-98).
 2. `fix/watcher-loop-guard` — break watcher chains, gate info-only findings, fingerprint brake
    (D-99).
-3. `fix/codegen-preset-truthfulness` — Prisma preset detection and framework-neutral UI copy.
+3. `fix/codegen-preset-truthfulness` — Prisma preset detection and framework-neutral UI copy
+   (D-100).
