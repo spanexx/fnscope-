@@ -3,7 +3,7 @@
 use super::checks::verdict_for;
 use super::types::{
     finding, WatcherFinding, WatcherVerdict, MALFORMED_VERDICT_KEY, MAX_LLM_FINDINGS,
-    REPEATED_PROMPT_KEY,
+    NO_PROGRESS_KEY, REPEATED_PROMPT_KEY,
 };
 use super::util::clip_chars;
 use fnscope_store::{AssistantMessage as StoredMessage, WatcherProfile};
@@ -71,6 +71,53 @@ pub(super) fn stop_repeated_prompt(
         "Watcher repeated the same next prompt; halted for human review.".to_owned()
     } else {
         format!("Watcher repeated the same next prompt; halted for human review. {base}")
+    };
+    verdict
+}
+
+/// Sorted `(key, severity)` pairs that identify one run's unresolved findings.
+fn findings_signature(findings: &[WatcherFinding]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = findings
+        .iter()
+        .map(|item| (item.key.clone(), item.severity.clone()))
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    pairs
+}
+
+/// Stops automatic continuation when a run reports the same unresolved findings again.
+///
+/// Comparing the finding set catches reworded prompts and alternating watcher
+/// profiles that the exact-prompt guard misses.
+pub(super) fn stop_unchanged_findings(
+    mut verdict: WatcherVerdict,
+    previous: &[WatcherFinding],
+    automatic: bool,
+) -> WatcherVerdict {
+    if !automatic
+        || !matches!(verdict.verdict.as_str(), "continue" | "nudge")
+        || verdict.findings.is_empty()
+        || previous.is_empty()
+    {
+        return verdict;
+    }
+    if findings_signature(&verdict.findings) != findings_signature(previous) {
+        return verdict;
+    }
+    verdict.findings.push(finding(
+        "error",
+        NO_PROGRESS_KEY.to_owned(),
+        "Watcher found no progress".to_owned(),
+        "The same findings remained since the previous automatic run; automatic continuation stopped for human review.".to_owned(),
+    ));
+    verdict.verdict = "halt".to_owned();
+    verdict.next_prompt = None;
+    let base = verdict.rationale.trim();
+    verdict.rationale = if base.is_empty() {
+        "The same findings remained since the last run; halted for human review.".to_owned()
+    } else {
+        format!("The same findings remained since the last run; halted for human review. {base}")
     };
     verdict
 }

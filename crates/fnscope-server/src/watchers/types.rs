@@ -27,6 +27,8 @@ pub const MODEL_UNAVAILABLE_KEY: &str = "watcher-model-unavailable";
 pub const DISPATCH_FAILED_KEY: &str = "watcher-auto-continue-failed";
 /// Stable key for a watcher that repeated the exact same automatic next prompt.
 pub const REPEATED_PROMPT_KEY: &str = "watcher-repeated-prompt";
+/// Stable key for a watcher whose findings did not change since the last automatic run.
+pub const NO_PROGRESS_KEY: &str = "watcher-no-progress";
 
 /// Read-only tools a watcher may use by default.
 pub const DEFAULT_WATCHER_TOOLS: [&str; 18] = [

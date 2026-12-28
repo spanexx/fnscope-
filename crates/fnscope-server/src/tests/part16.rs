@@ -85,7 +85,7 @@ async fn watcher_auto_continues_queue_fifo_while_main_conversation_is_busy() {
     for _ in 0..250 {
         let watcher_a = state.turns.status(&project_key, "watcher:wat_a");
         let watcher_b = state.turns.status(&project_key, "watcher:wat_b");
-        if calls.lock().expect("calls").len() >= 6
+        if calls.lock().expect("calls").len() >= 2
             && watcher_a.active_turn.is_none()
             && watcher_a.queued.is_empty()
             && watcher_b.active_turn.is_none()
@@ -97,8 +97,8 @@ async fn watcher_auto_continues_queue_fifo_while_main_conversation_is_busy() {
     }
     assert_eq!(
         calls.lock().expect("calls").len(),
-        6,
-        "two auto-continues plus the follow-up watcher verdict wakes"
+        2,
+        "two watcher auto-continues and no follow-up watcher wakes from watcher-origin finals"
     );
     let (_, status) = get_json(
         build_router(Arc::clone(&state)),

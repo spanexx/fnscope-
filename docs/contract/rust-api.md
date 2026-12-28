@@ -3252,9 +3252,10 @@ pub struct StopView { reason, message, at }
   wake fails closed as `halt` with a `watcher-model-unavailable` /
   `watcher-engine-blocked` finding and no model call. Verdict is `halt` with any error
   finding (or a malformed model reply,
-  recorded as `watcher-malformed-verdict`), `nudge` with any other finding, else `complete`; `nextPrompt`
-  is staged for the composer and is suppressed for `audit_only` mode. Nothing is ever
-  sent automatically.
+  recorded as `watcher-malformed-verdict`), `nudge` with any warning finding, else `complete`;
+  info-only notes never escalate into a nudge or stage a prompt; `nextPrompt` is staged for
+  the composer and is suppressed for `audit_only` mode and `complete`. Nothing is ever sent
+  automatically by the manual route.
 - A manual `POST .../run` check is allowed whether or not the watcher is enabled for the
   project. It must not change project `enabled` (an absent state row is created disabled),
   must not increment `consecutive_turns`, cancels that watcher's pending countdown before
@@ -3296,9 +3297,11 @@ pub struct StopView { reason, message, at }
   accept `?watcher=<id>`; when present the bridge context is forced to that profile's
   `plan`/`limited`, hard read-only and resolved allowlist policy (and the watcher's assistant
   session) regardless of the request body's mode/access.
-- A watcher is woken automatically only after a main turn seals clean with
-  `ScopeSealed { reason: "final" }`; cancellation, error, step limit and `session.idle`
-  never wake it. `maxConsecutiveTurns` bounds automatic wakes (a blocked wake records
+- A watcher is woken automatically only after a non-watcher-origin main turn seals clean
+  with `ScopeSealed { reason: "final" }`; cancellation, error, step limit and `session.idle`
+  never wake it, and a watcher-origin auto-continue final (`origin: "watcher:<id>"`) never
+  wakes watchers again, so one human turn starts at most one watcher round.
+  `maxConsecutiveTurns` bounds automatic wakes (a blocked wake records
   `watcher-turn-limit` without calling the model and without counting a turn); human activity
   resets the streak. Built-in, OpenCode and compliant external adapters run in order.
   Multi-watcher cycles are sequential and
@@ -3332,6 +3335,9 @@ pub struct StopView { reason, message, at }
   Countdowns are ephemeral: a server restart leaves no automatic turn behind. An automatic
   `auto_continue` wake whose parsed `nextPrompt` equals the previous automatic watcher verdict's
   prompt halts with a `watcher-repeated-prompt` error finding instead of scheduling another turn.
+  An automatic wake that reports the same unresolved `(key, severity)` finding set as the
+  previous open findings halts with a `watcher-no-progress` error finding and clears
+  `nextPrompt`, catching reworded prompts and alternating profiles; manual runs never self-brake.
   Watcher model history excludes the watcher's own earlier automatic verdict turns, and the latest
   reply excerpt keeps both its opening and conclusion.
 - UI: the dedicated `WatchersDialog` workspace modal is the full manager, opened from

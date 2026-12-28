@@ -51,6 +51,10 @@ pub fn run_checks(
 }
 
 /// Turns findings into a verdict; audit-only watchers never stage a prompt.
+///
+/// Info-only notes are informational and never escalate into a prompt: the
+/// orchestrator cannot act on items such as unreviewed ledger rows or active
+/// user annotations, so a nudge for them would loop forever.
 pub fn verdict_for(profile: &WatcherProfile, findings: &[WatcherFinding]) -> WatcherVerdict {
     let errors = findings
         .iter()
@@ -60,19 +64,18 @@ pub fn verdict_for(profile: &WatcherProfile, findings: &[WatcherFinding]) -> Wat
         .iter()
         .filter(|finding| finding.severity == "warn")
         .count();
+    let notes = findings.len().saturating_sub(errors + warnings);
     let verdict = if errors > 0 {
         "halt"
-    } else if !findings.is_empty() {
+    } else if warnings > 0 {
         "nudge"
     } else {
         "complete"
     };
     let rationale = match verdict {
         "halt" => format!("{errors} blocking finding(s); fix them before continuing."),
-        "nudge" => format!(
-            "{warnings} warning(s) and {} note(s) worth a look.",
-            findings.len().saturating_sub(warnings)
-        ),
+        "nudge" => format!("{warnings} warning(s) and {notes} note(s) worth a look."),
+        _ if notes > 0 => format!("No actionable findings; {notes} note(s) worth a look."),
         _ => "No structural findings; the project looks consistent.".to_owned(),
     };
     let next_prompt = if verdict != "complete" && profile.mode != "audit_only" {

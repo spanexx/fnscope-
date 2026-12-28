@@ -39,7 +39,7 @@ pub use presence::{
 pub use types::{
     WatcherEngine, WatcherFinding, WatcherRun, WatcherTrigger, WatcherVerdict, WatcherWakeDeps,
     DEFAULT_WATCHER_TOOLS, DISPATCH_FAILED_KEY, ENGINE_BLOCKED_KEY, MALFORMED_VERDICT_KEY,
-    MODEL_UNAVAILABLE_KEY, REPEATED_PROMPT_KEY, TURN_FAILED_KEY, TURN_LIMIT_KEY,
+    MODEL_UNAVAILABLE_KEY, NO_PROGRESS_KEY, REPEATED_PROMPT_KEY, TURN_FAILED_KEY, TURN_LIMIT_KEY,
 };
 #[allow(unused_imports)]
 pub use verdict::{combine_verdict, merge_findings, parse_verdict};

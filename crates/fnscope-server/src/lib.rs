@@ -669,7 +669,7 @@ async fn answer_in_scope_with_turn(
                         finish_turn_status(&lease, &result.status);
                         let turn_id = lease.id().to_owned();
                         drop(lease);
-                        if result.reason == "final" {
+                        if result.reason == "final" && !watcher_origin {
                             spawn_wake_watchers_after_final(state, &scope, &result.answer);
                         }
                         Json(assistant::AssistantResponse {
@@ -780,7 +780,7 @@ async fn answer_in_scope_with_turn(
                         finish_turn_status(&lease, &result.status);
                         let turn_id = lease.id().to_owned();
                         drop(lease);
-                        if result.reason == "final" {
+                        if result.reason == "final" && !watcher_origin {
                             spawn_wake_watchers_after_final(state, &scope, &result.answer);
                         }
                         Json(assistant::AssistantResponse {
@@ -858,7 +858,7 @@ async fn answer_in_scope_with_turn(
                     finish_turn_status(&lease, &result.status);
                     let turn_id = lease.id().to_owned();
                     drop(lease);
-                    if result.reason == "final" {
+                    if result.reason == "final" && !watcher_origin {
                         spawn_wake_watchers_after_final(state, &scope, &result.answer);
                     }
                     Json(assistant::AssistantResponse {
@@ -1025,9 +1025,9 @@ async fn answer_in_scope_with_turn(
     finish_turn_status(&lease, status);
     let turn_id = lease.id().to_owned();
     drop(lease);
-    // The plain answer path is a clean final turn too; wake watchers after
-    // releasing this conversation so a slow watcher cannot block the next ask.
-    if let Some(answer) = answer.as_deref() {
+    // The plain answer path is a clean final turn too; watcher-originated
+    // finals never wake watchers again.
+    if let Some(answer) = answer.as_deref().filter(|_| !watcher_origin) {
         spawn_wake_watchers_after_final(state, &scope, answer);
     }
     Json(assistant::AssistantResponse {

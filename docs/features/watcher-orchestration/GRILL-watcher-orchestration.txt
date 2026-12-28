@@ -81,6 +81,18 @@ WHY: The UI needs one project-scoped read route with an optional watcher filter;
 stay behind watcher runs and finding upsert/resolve store helpers.
 SOURCE: user decision 2026-12-24.
 
+[agent decision] Watcher loop breaker: no watcher-origin re-wake, actionable verdicts, fingerprint brake
+WHY: Watchers woke after every clean final including watcher-origin auto-continue finals, creating
+a closed feedback loop; info-only deterministic notes (`graph-unreviewed`, `annotations-active`)
+escalated into nudge prompts the orchestrator cannot resolve; and the repeated-prompt guard only
+matched identical text. Automatic wakes now run only after non-watcher-origin finals, `verdict_for`
+treats info-only findings as complete with no staged prompt (warnings still nudge, errors halt),
+and an automatic run whose unresolved `(key, severity)` finding set matches the previous open
+findings halts with `watcher-no-progress` while manual runs never self-brake. Human turns still
+reset the watcher streak, and each human seal now starts at most one watcher round.
+SOURCE: user discovery report 2026-12-28 item 3 (watcher weak and loops; info-only findings always
+nudge; no fingerprint; no origin check).
+
 Non-goals here: no countdown timer, no auto-continue dispatch, no multi-watcher veto, no
 watcher engine different from the active engine in this item.
 

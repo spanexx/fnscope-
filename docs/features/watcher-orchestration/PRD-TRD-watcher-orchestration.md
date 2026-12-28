@@ -22,9 +22,20 @@ next prompt for review.
   empty schemas (`schema-empty:*`, warn), dangling schema relations
   (`schema-relation-dangling:*`, error), dangling draft edges (`draft-edge-dangling:*`,
   error), unreviewed graph changes (`graph-unreviewed`, info) and active annotations
-  (`annotations-active`, info). A recent-failures check is not part of v1. It stores any
-  findings and returns a verdict plus a staged digest prompt. It never sends a turn.
+  (`annotations-active`, info). Info-only findings never escalate to a nudge or a staged
+  prompt; warnings nudge and errors halt. A recent-failures check is not part of v1. It stores
+  any findings and returns a verdict plus a staged digest prompt. It never sends a turn.
   Waking an LLM watcher session and the countdown are the next item (`WATCHERS-PLAN.md`).
+
+## Loop breaker (discovery fix, 2026-12-28)
+
+- Automatic watcher wakes run only after a non-watcher-origin final seal; a watcher-origin
+  auto-continue final never wakes watchers again, so one human turn starts at most one round.
+- `verdict_for` treats info-only findings as `complete` (no prompt), warnings as `nudge` and
+  errors as `halt`.
+- Before persisting an automatic verdict, the combined unresolved `(key, severity)` finding set
+  is compared with the watcher's previous open findings; an identical non-empty set halts with
+  `watcher-no-progress` and clears `nextPrompt`. Manual runs never self-brake.
 
 ## Store (schema 27)
 
