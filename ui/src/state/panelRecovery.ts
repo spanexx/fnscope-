@@ -10,6 +10,34 @@ import type { PanelId, PanelStates } from './uiState';
 /** Stable native window label prefix shared with the Tauri desktop shell. */
 export const PANEL_WINDOW_PREFIX = 'fnscope-panel-';
 
+/** The panel a native pop-out window was asked to show; null in the main window. */
+export function readPanelWindow(): PanelId | null {
+  if (typeof window === 'undefined') return null;
+  const value = new URLSearchParams(window.location.search).get('panel');
+  return value === 'assistant' || value === 'terminal' || value === 'inspector' ? value : null;
+}
+
+/** The selected block or file encoded for a pop-out URL. */
+export function readPanelSelection(): { kind: string; id: string } | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const kind = params.get('kind');
+  const id = params.get('id');
+  return kind && id ? { kind, id } : null;
+}
+
+/** Panel window id for this document; null in the main workspace window. */
+export const PANEL_WINDOW = readPanelWindow();
+
+/** Pop-out target encoded in the URL query, when this is a panel window. */
+export const PANEL_SELECTION = PANEL_WINDOW ? readPanelSelection() : null;
+
+/** Scope id requested by a pop-out window. */
+export const PANEL_SCOPE =
+  PANEL_WINDOW && typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search).get('scope')
+    : null;
+
 /** All detachable panel ids handled by reconciliation. */
 export const DETACHABLE_PANEL_IDS: readonly PanelId[] = ['assistant', 'terminal', 'inspector'];
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { setInert } from '../state/focus';
 import { useMediaQuery } from '../state/useMediaQuery';
 import { useFocusTrap } from '../state/useFocusTrap';
@@ -63,6 +63,8 @@ export default function AppShell({
   const mainRef = useRef<HTMLElement>(null);
   const resizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const assistantResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const drawerResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [drawerWidth, setDrawerWidth] = useState<number | null>(null);
 
   useFocusTrap(drawerRef, drawerOpen && overlayDrawer, onCloseDrawer, {
     initialFocus: true,
@@ -141,6 +143,39 @@ export default function AppShell({
   };
 
   const resetAssistantWidth = () => onAssistantWidthChange(ASSISTANT_DEFAULT);
+
+  const clampDrawer = (value: number) => {
+    const max = Math.min(1100, Math.max(320, window.innerWidth - 360));
+    return Math.min(max, Math.max(280, Math.round(value)));
+  };
+
+  const startDrawerResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const width = drawerRef.current?.getBoundingClientRect().width ?? 320;
+    drawerResizeRef.current = { startX: event.clientX, startWidth: width };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+
+  const moveDrawerResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    const resize = drawerResizeRef.current;
+    if (!resize) return;
+    setDrawerWidth(clampDrawer(resize.startWidth + resize.startX - event.clientX));
+  };
+
+  const endDrawerResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    drawerResizeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const keyDrawerResize = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const current = drawerWidth ?? drawerRef.current?.getBoundingClientRect().width ?? 320;
+    setDrawerWidth(clampDrawer(current + (event.key === 'ArrowLeft' ? 24 : -24)));
+  };
 
   return (
     <div className="ws-shell">
@@ -232,6 +267,25 @@ export default function AppShell({
           />
         ) : null}
 
+        {drawerOpen && !overlayDrawer ? (
+          <div
+            className="ws-drawer-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize inspector"
+            aria-valuemin={280}
+            aria-valuemax={1100}
+            aria-valuenow={drawerWidth ?? undefined}
+            tabIndex={0}
+            onPointerDown={startDrawerResize}
+            onPointerMove={moveDrawerResize}
+            onPointerUp={endDrawerResize}
+            onPointerCancel={endDrawerResize}
+            onDoubleClick={() => setDrawerWidth(null)}
+            onKeyDown={keyDrawerResize}
+          />
+        ) : null}
+
         <aside
           id="fnscope-drawer"
           ref={drawerRef}
@@ -240,6 +294,7 @@ export default function AppShell({
           data-open={drawerOpen ? 'true' : 'false'}
           data-expanded={drawerExpanded ? 'true' : 'false'}
           aria-hidden={!drawerOpen}
+          style={drawerWidth !== null && !overlayDrawer ? { width: drawerWidth, flexBasis: drawerWidth } : undefined}
         >
           <div className="ws-drawer-inner">{drawerActions}{drawer}</div>
         </aside>

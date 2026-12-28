@@ -1,0 +1,57 @@
+import React, { useRef, useState } from 'react';
+import { Explorer } from '../explorer';
+import type { FnGraph, ScopeDescriptor, ScopeFileEntry } from '../types/index';
+
+interface FileWorkspacePanelProps {
+  scope: ScopeDescriptor;
+  graph: FnGraph | null;
+  files: ScopeFileEntry[];
+  filesTruncated: boolean;
+  selectedId: string | null;
+  openFile: string | null;
+  onSelect: (id: string) => void;
+  onOpenFile: (path: string) => void;
+  children: React.ReactNode;
+}
+
+/** Detached file editor surface: its own explorer sidebar beside the editor. */
+export default function FileWorkspacePanel({
+  scope,
+  graph,
+  files,
+  filesTruncated,
+  selectedId,
+  openFile,
+  onSelect,
+  onOpenFile,
+  children,
+}: FileWorkspacePanelProps) {
+  const [search, setSearch] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  return (
+    <div className="flex h-full min-h-0 w-full" data-detached-file-workspace>
+      <aside
+        aria-label="Explorer"
+        className="flex w-[250px] shrink-0 flex-col border-r border-line bg-surface"
+      >
+        <Explorer
+          graph={graph}
+          files={files}
+          filesTruncated={filesTruncated}
+          selectedId={selectedId}
+          openFile={openFile}
+          onSelect={onSelect}
+          onOpenFile={onOpenFile}
+          search={search}
+          onSearchChange={setSearch}
+          searchRef={searchRef}
+          status={graph ? 'ready' : 'loading'}
+          scope={scope}
+          error={null}
+          onRetry={() => undefined}
+        />
+      </aside>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}

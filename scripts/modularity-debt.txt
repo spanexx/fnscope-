@@ -25,8 +25,8 @@ ui/src/ai/ProviderProfilesPanel.tsx	817	size
 ui/src/annotations/AnnotationsContext.tsx	574	size
 ui/src/annotations/AnnotationsPanel.tsx	609	size
 ui/src/annotations/ChangeBlueprintsPanel.tsx	464	size
-ui/src/api.ts	3146	size
-ui/src/App.tsx	3526	size
+ui/src/api.ts	3091	size
+ui/src/App.tsx	3518	size
 ui/src/assistant/agentEvents.ts	719	size
 ui/src/assistant/AssistantComposer.tsx	781	size
 ui/src/assistant/AssistantHeader.tsx	580	size

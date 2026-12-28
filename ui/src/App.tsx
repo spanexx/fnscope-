@@ -15,6 +15,7 @@ import AppShell from './components/AppShell';
 import DetachablePanel from './components/DetachablePanel';
 import Button from './components/Button';
 import ConfirmDialog from './components/ConfirmDialog';
+import FileEditor from './components/FileEditor';
 import type { Crumb } from './components/BreadcrumbBar';
 import EmptyState from './components/EmptyState';
 import ProvenanceStrip, { type ActivityState } from './components/ProvenanceStrip';
@@ -44,6 +45,8 @@ import {
 } from './scope/scopeBoundary';
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
+import { useFileWorkspace } from './files/useFileWorkspace';
+import FileEditorSurface from './files/FileEditorSurface';
 import { NewProjectDialog } from './projects';
 import { GoalDialog } from './goals';
 import type { BlueprintDraft } from './blueprints/blueprint';
@@ -95,17 +98,21 @@ import {
   listPanelWindows,
 } from './platform/desktop';
 import {
+  PANEL_SCOPE,
+  PANEL_SELECTION,
+  PANEL_WINDOW,
   panelIdFromWindowLabel,
   panelWindowLabel,
   reconcilePanelModes,
 } from './state/panelRecovery';
 import { indexFunctions, resolveDefaultFunctionId } from './graph/graph';
 import {
-  changeMarkFromRow,
   changeMarksFromEvent,
   changeSourceLabel,
   clearJustUpdated,
+  marksFromChanges,
   mergeChangeMarks,
+  parseGraphChanged,
   type ChangeMark,
 } from './blueprints/changeFeed';
 import type { NodeDirection } from './views/nodeViewModel';
@@ -121,8 +128,6 @@ import type {
   FnGraph,
   FnRecord,
   FnSchemaEdge,
-  GraphChanged,
-  GraphChangesResponse,
   SchemaRecord,
   SchemaRelation,
   ScopeDescriptor,
@@ -158,29 +163,6 @@ import {
   type TerminalAgentApi,
 } from './terminal/agent';
 import CanvasViews from './views';
-
-/** The panel a native pop-out window was asked to show; null in the main window. */
-function readPanelWindow(): PanelId | null {
-  if (typeof window === 'undefined') return null;
-  const value = new URLSearchParams(window.location.search).get('panel');
-  return value === 'assistant' || value === 'terminal' || value === 'inspector' ? value : null;
-}
-
-/** The selected block encoded for a pop-out URL, so an inspector opens on the same target. */
-function readPanelSelection(): { kind: string; id: string } | null {
-  if (typeof window === 'undefined') return null;
-  const params = new URLSearchParams(window.location.search);
-  const kind = params.get('kind');
-  const id = params.get('id');
-  return kind && id ? { kind, id } : null;
-}
-
-const PANEL_WINDOW = readPanelWindow();
-const PANEL_SELECTION = PANEL_WINDOW ? readPanelSelection() : null;
-const PANEL_SCOPE =
-  PANEL_WINDOW && typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('scope')
-    : null;
 
 type Boot =
   | { status: 'loading' }
@@ -220,53 +202,6 @@ function scopeIdKey(scopes: { id: string }[]): string {
 
 /** How long a changed node keeps its pulse before settling into a calm badge. */
 const CHANGE_PULSE_MS = 3000;
-
-/**
- * Parse one SSE `graph` frame. The event is advisory: a malformed payload is
- * dropped, never thrown inside an EventSource listener.
- */
-function parseGraphChanged(data: string): GraphChanged | null {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return null;
-  }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  const list = (value: unknown): string[] =>
-    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
-  return {
-    revision:
-      typeof record.revision === 'number' && Number.isFinite(record.revision) ? record.revision : 0,
-    source: typeof record.source === 'string' && record.source ? record.source : 'watcher',
-    changedPaths: list(record.changedPaths ?? record.changed_paths),
-    addedFnIds: list(record.addedFnIds ?? record.added_fn_ids),
-    modifiedFnIds: list(record.modifiedFnIds ?? record.modified_fn_ids),
-    removedFnIds: list(record.removedFnIds ?? record.removed_fn_ids),
-    movedFnIds: list(record.movedFnIds ?? record.moved_fn_ids),
-    formattedFnIds: list(record.formattedFnIds ?? record.formatted_fn_ids),
-  };
-}
-
-/**
- * Ledger rows keyed by function id. A row has no source of its own, so the
- * owning event's source is attached when the response still carries it.
- */
-function marksFromChanges(response: GraphChangesResponse): Map<string, ChangeMark> {
-  const sourceByEvent = new Map<string, string>();
-  for (const event of response.events) sourceByEvent.set(event.id, event.source);
-  const marks = new Map<string, ChangeMark>();
-  for (const row of response.changes) {
-    const mark = changeMarkFromRow(row);
-    const source = sourceByEvent.get(row.eventId);
-    const next = source ? { ...mark, source } : mark;
-    // The route may return newest-first; an older row must never win the badge.
-    const previous = marks.get(row.functionId);
-    if (!previous || next.revision >= previous.revision) marks.set(row.functionId, next);
-  }
-  return marks;
-}
 
 /** Binds the agent verb helpers to the same HTTP API the terminal panel uses. */
 const terminalAgentApi: TerminalAgentApi = {
@@ -393,6 +328,17 @@ function WorkspaceApp() {
   const graphIndexRef = useRef<Map<string, FnRecord> | null>(null);
   const selectFunctionRef = useRef<(id: string) => void>(() => {});
   const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { files: workspaceFiles, filesTruncated, openFile, changeSignal: fileChangeSignal, openFileAt, closeFile, confirmDiscard: confirmFileDiscard, setFileDirty, notifyWorkspacePaths } = useFileWorkspace({
+    scopeId,
+    onOpenFile: () => {
+      setAssistantOpen(false);
+      if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
+      setSchemaEditor(null); setSchemaSelectedId(null); setSchemaSelectedIds([]);
+      if (draftEditor) setDraftRefreshKey((key) => key + 1);
+      setDraftEditor(null); setDraftSelectedIds([]);
+      setDrawerOpen(true); setDrawerExpanded(true);
+    },
+  });
 
   const panels = ui.panels;
   const canPopOut = isDesktopShell();
@@ -447,7 +393,10 @@ function WorkspaceApp() {
       url.searchParams.set('panel', panelId);
       if (scopeId) url.searchParams.set('scope', scopeId);
       if (panelId === 'inspector') {
-        if (draftSelectedIds[0]) {
+        if (openFile) {
+          url.searchParams.set('kind', 'file');
+          url.searchParams.set('id', openFile);
+        } else if (draftSelectedIds[0]) {
           url.searchParams.set('kind', 'draft');
           url.searchParams.set('id', draftSelectedIds[0]);
         } else if (schemaSelectedIds[0]) {
@@ -465,7 +414,7 @@ function WorkspaceApp() {
       );
       if (opened) updatePanel(panelId, { mode: 'window' });
     },
-    [canPopOut, scopeId, draftSelectedIds, schemaSelectedIds, selectedId, updatePanel]
+    [canPopOut, scopeId, draftSelectedIds, schemaSelectedIds, selectedId, openFile, updatePanel]
   );
 
   // A pop-out window renders one panel only; the data hooks still run.
@@ -534,6 +483,11 @@ function WorkspaceApp() {
 
   // Re-apply the pop-out target once the scope data arrives; boot may clear an
   // editor that was requested before the schema/draft list existed.
+  useEffect(() => {
+    if (PANEL_WINDOW !== 'inspector' || PANEL_SELECTION?.kind !== 'file' || !scopeId) return;
+    openFileAt(PANEL_SELECTION.id);
+  }, [scopeId, openFileAt]);
+
   useEffect(() => {
     if (!PANEL_WINDOW || !PANEL_SELECTION) return;
     if (PANEL_SELECTION.kind === 'schema' && schemas.some((schema) => schema.id === PANEL_SELECTION.id)) {
@@ -754,6 +708,7 @@ function WorkspaceApp() {
         return { ...current, list: result.list, compatibility: result.compatibility };
       });
       if (!selected || result.list.scopes.some((entry) => entry.id === selected)) return;
+      if (!confirmFileDiscard()) return;
       const next = pickInitialScopeId(result.list.scopes, result.list.defaultScope, '');
       if (next) rememberScopeId(next);
       setScopeId(next);
@@ -805,7 +760,7 @@ function WorkspaceApp() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       stop();
     };
-  }, [boot.status, boot.compatibility]);
+  }, [boot.status, boot.compatibility, confirmFileDiscard]);
 
   // Narrow deps on purpose: a background list refresh must not refetch the loaded graph.
   const bootPrefetched = boot.status === 'ready' ? boot.prefetched : undefined;
@@ -865,7 +820,7 @@ function WorkspaceApp() {
   }, [focusSearchRequested]);
 
   const focusSearch = useCallback(() => setFocusSearchRequested(true), []);
-  const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
+  const requestReload = useCallback(() => { if (!confirmFileDiscard()) return; setReloadKey((key) => key + 1); }, [confirmFileDiscard]);
 
   /**
    * Re-read the active manifest without a loading state, so an apply that adds
@@ -895,6 +850,7 @@ function WorkspaceApp() {
   /** Native picker, server-side scan, then select the newly registered scope. */
   const openFolder = useCallback(async () => {
     if (!isDesktopShell() || openingFolder) return;
+    if (!closeFile()) return;
     setOpeningFolder(true);
     try {
       const path = await desktopInvoke<string | null>('pick_folder');
@@ -919,7 +875,7 @@ function WorkspaceApp() {
       setScanActivity(null);
       setOpeningFolder(false);
     }
-  }, [openingFolder, push, requestReload]);
+  }, [openingFolder, push, requestReload, closeFile]);
 
   /** Mirror the terminal's running command into the status bar. */
   const handleTerminalActivity = useCallback(
@@ -958,6 +914,7 @@ function WorkspaceApp() {
   /** A created project is selected at once; the reload then shows its empty canvas. */
   const newProjectCreated = useCallback(
     (createdId: string) => {
+      if (!closeFile()) return;
       rememberScopeId(createdId);
       setUiState({ scopeId: createdId, selectedFnId: null });
       setNewProjectOpen(false);
@@ -967,9 +924,10 @@ function WorkspaceApp() {
       push('Project created. Its blueprint is saved.', 'info');
       requestReload();
     },
-    [push, requestReload]
+    [push, requestReload, closeFile]
   );
   const closeDrawer = useCallback(() => {
+    if (!closeFile()) return;
     setDrawerOpen(false);
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setSchemaEditor(null);
@@ -980,8 +938,9 @@ function WorkspaceApp() {
     setDraftSelectedIds([]);
     // A finished run stays on the canvas; an in-flight one is cancelled and cleared.
     if (runVisual?.phase === 'running' || runVisual?.phase === 'revealing') resetRun();
-  }, [schemaEditor, draftEditor, runVisual, resetRun]);
+  }, [closeFile, schemaEditor, draftEditor, runVisual, resetRun]);
   const mention = useCallback((id: string, label: string, detail: string) => {
+    if (!closeFile()) return;
     assistantSeq.current += 1;
     setAssistantMention({ seq: assistantSeq.current, id, label, detail });
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
@@ -992,8 +951,9 @@ function WorkspaceApp() {
     void ensurePanelReachable('assistant').then((outcome) => {
       if (outcome === 'docked') setAssistantOpen(true);
     });
-  }, [schemaEditor, draftEditor, ensurePanelReachable]);
+  }, [schemaEditor, draftEditor, ensurePanelReachable, closeFile]);
   const openAssistantAt = useCallback((seq: number | null) => {
+    if (!closeFile()) return;
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setDrawerOpen(false);
     setSchemaEditor(null);
@@ -1008,7 +968,7 @@ function WorkspaceApp() {
     void ensurePanelReachable('assistant').then((outcome) => {
       if (outcome === 'docked') setAssistantOpen(true);
     });
-  }, [schemaEditor, draftEditor, ensurePanelReachable]);
+  }, [schemaEditor, draftEditor, ensurePanelReachable, closeFile]);
   const openAssistant = useCallback(() => openAssistantAt(null), [openAssistantAt]);
   /** Watchers workspace hand-off: close the dialog, then reveal the assistant. */
   const openAssistantFromWatchers = useCallback(() => {
@@ -1023,6 +983,7 @@ function WorkspaceApp() {
       });
       return;
     }
+    if (!assistantOpen && !closeFile()) return;
     setAssistantOpen((current) => {
       if (!current) {
         if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
@@ -1033,7 +994,7 @@ function WorkspaceApp() {
       }
       return !current;
     });
-  }, [schemaEditor, draftEditor, ensurePanelReachable]);
+  }, [schemaEditor, draftEditor, ensurePanelReachable, assistantOpen, closeFile]);
   /** The status-bar pill owns the persisted on/off switch for the HUD. */
   const toggleLiveOperator = useCallback(() => {
     setUiState({ liveOperatorEnabled: !getUiState().liveOperatorEnabled });
@@ -1055,7 +1016,7 @@ function WorkspaceApp() {
   }, [removingScopeId]);
   const confirmRemoveScope = useCallback(async () => {
     const target = removeTarget;
-    if (!target || removingScopeId) return;
+    if (!target || removingScopeId || !closeFile()) return;
     setRemovingScopeId(target.id);
     try {
       await removeScopeRequest(target.id);
@@ -1067,7 +1028,7 @@ function WorkspaceApp() {
       setRemovingScopeId(null);
       setRemoveTarget(null);
     }
-  }, [push, removeTarget, removingScopeId, requestReload]);
+  }, [push, removeTarget, removingScopeId, requestReload, closeFile]);
 
   const scopes = boot.status === 'ready' ? boot.list.scopes : [];
   const scope = scopes.find((entry) => entry.id === scopeId) || null;
@@ -1104,15 +1065,20 @@ function WorkspaceApp() {
 
   /** A server-owned write in #sN changed files; reload the graph and keyed views. */
   useEffect(() => {
-    const handler = () => {
+    const handler = (event: Event) => {
       if (!scope) return;
+      const detail = (event as CustomEvent<{ paths?: unknown }>).detail;
+      const paths = Array.isArray(detail?.paths)
+        ? detail.paths.filter((value): value is string => typeof value === 'string')
+        : [];
       setDraftRefreshKey((key) => key + 1);
       setSchemaRefreshKey((key) => key + 1);
+      notifyWorkspacePaths(paths);
       void refreshGraph(scope);
     };
     window.addEventListener('fnscope:workspace-changed', handler);
     return () => window.removeEventListener('fnscope:workspace-changed', handler);
-  }, [scope, refreshGraph]);
+  }, [scope, refreshGraph, notifyWorkspacePaths]);
 
   /** Hydrate the unreviewed change badges from the durable ledger on scope load. */
   useEffect(() => {
@@ -1158,6 +1124,7 @@ function WorkspaceApp() {
     const onGraph = (data: string) => {
       const changed = parseGraphChanged(data);
       if (!changed) return;
+      notifyWorkspacePaths(changed.changedPaths);
       const marks = changeMarksFromEvent(changed);
       setRecentChanges((current) => mergeChangeMarks(current, marks, true));
       void refreshGraph(scope);
@@ -1193,7 +1160,7 @@ function WorkspaceApp() {
         pulseTimer.current = null;
       }
     };
-  }, [scope, refreshGraph, push]);
+  }, [scope, refreshGraph, push, notifyWorkspacePaths]);
 
   /** Drop one reviewed badge locally once the server marked its rows. */
   const reviewChange = useCallback(
@@ -1497,8 +1464,8 @@ function WorkspaceApp() {
 
   useEffect(() => {
     // An inspector with no record left must not fall through to the invoke empty state.
-    if (!schemaEditor && !draftEditor && drawerOpen && !selectedFn) setDrawerOpen(false);
-  }, [schemaEditor, draftEditor, drawerOpen, selectedFn]);
+    if (!schemaEditor && !draftEditor && !openFile && drawerOpen && !selectedFn) setDrawerOpen(false);
+  }, [schemaEditor, draftEditor, openFile, drawerOpen, selectedFn]);
 
   // The visual replay belongs to the function that was run; a new selection
   // owns a fresh canvas.
@@ -1764,15 +1731,17 @@ function WorkspaceApp() {
       push('Select a function in the explorer, then open the invoke sandbox.', 'info');
       return;
     }
+    if (!closeFile()) return;
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setAssistantOpen(false);
     setSchemaEditor(null);
     if (draftEditor) setDraftRefreshKey((key) => key + 1);
     setDraftEditor(null);
     setDrawerOpen(true);
-  }, [selectedFn, schemaEditor, draftEditor, push]);
+  }, [selectedFn, schemaEditor, draftEditor, push, closeFile]);
 
   const openSchemaEditor = useCallback((schemaId: string) => {
+    if (!closeFile()) return;
     setSelectedId(null);
     setTrail([]);
     setSchemaSelectedId(schemaId);
@@ -1784,7 +1753,7 @@ function WorkspaceApp() {
     setAssistantOpen(false);
     setDrawerOpen(true);
     setDrawerExpanded(true);
-  }, [draftEditor]);
+  }, [draftEditor, closeFile]);
 
   const focusSchema = useCallback((schemaId: string) => {
     setSelectedId(null);
@@ -1855,6 +1824,7 @@ function WorkspaceApp() {
 
   const addSchema = useCallback(() => {
     if (!scope || scope.compatibility) return;
+    if (!closeFile()) return;
     setSelectedId(null);
     setTrail([]);
     setSchemaSelectedId(null);
@@ -1866,7 +1836,7 @@ function WorkspaceApp() {
     setAssistantOpen(false);
     setDrawerOpen(true);
     setDrawerExpanded(true);
-  }, [scope, draftEditor]);
+  }, [scope, draftEditor, closeFile]);
 
   const closeSchemaEditor = useCallback(() => {
     setSchemaEditor(null);
@@ -2024,6 +1994,7 @@ function WorkspaceApp() {
 
   const openDraftEditor = useCallback(
     (draftId: string) => {
+      if (!closeFile()) return;
       setSelectedId(null);
       setTrail([]);
       setDraftSelectedIds([draftId]);
@@ -2036,7 +2007,7 @@ function WorkspaceApp() {
       setDrawerOpen(true);
       setDrawerExpanded(true);
     },
-    [schemaEditor]
+    [schemaEditor, closeFile]
   );
 
   const focusContextRef = useCallback(
@@ -2112,6 +2083,7 @@ function WorkspaceApp() {
 
   const addDraft = useCallback(() => {
     if (!scope || scope.compatibility) return;
+    if (!closeFile()) return;
     setSelectedId(null);
     setTrail([]);
     setDraftSelectedIds([]);
@@ -2123,7 +2095,7 @@ function WorkspaceApp() {
     setAssistantOpen(false);
     setDrawerOpen(true);
     setDrawerExpanded(true);
-  }, [scope, schemaEditor]);
+  }, [scope, schemaEditor, closeFile]);
 
   const closeDraftEditor = useCallback(() => {
     setDraftEditor(null);
@@ -2367,6 +2339,7 @@ function WorkspaceApp() {
         return;
       }
       if (nextId === scopeId) return;
+      if (!confirmFileDiscard()) return;
       rememberScopeId(nextId);
       setScopeId(nextId);
       setView('story');
@@ -2375,7 +2348,7 @@ function WorkspaceApp() {
       setTrail([]);
       push(`Switched to ${next.label}`, 'info');
     },
-    [boot, scopeId, push]
+    [boot, scopeId, push, confirmFileDiscard]
   );
 
   // The bus resolves handlers through a ref, so its identity never changes while
@@ -2909,8 +2882,23 @@ function WorkspaceApp() {
       />
     ) : null;
 
+  const detachedFile = Boolean(openFile && (panels.inspector.mode === 'floating' || PANEL_WINDOW === 'inspector'));
+  const toggleFileDetach = useCallback(() => {
+    const current = getUiState().panels.inspector;
+    if (current.mode === 'floating') { setPanelMode('inspector', 'docked'); return; }
+    if (canPopOut) { void popOutPanel('inspector'); return; }
+    if (current.bounds.width < 760 || current.bounds.height < 520) setPanelBounds('inspector', { ...current.bounds, width: Math.max(current.bounds.width, 760), height: Math.max(current.bounds.height, 520) });
+    setPanelMode('inspector', 'floating');
+  }, [canPopOut, popOutPanel, setPanelMode, setPanelBounds]);
   const drawerContent =
-    draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
+    openFile && scope ? (
+      <FileEditorSurface
+        scope={scope} openFile={openFile} graph={graph} files={workspaceFiles} filesTruncated={filesTruncated}
+        selectedId={selectedId} changeSignal={fileChangeSignal} detached={detachedFile} canDetach={!PANEL_WINDOW}
+        onToggleDetach={toggleFileDetach} onClose={closeDrawer} onFocusNode={applyScopeFocus}
+        onSelect={selectFunction} onOpenFile={openFileAt} onDirtyChange={setFileDirty}
+      />
+    ) : draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
       <DraftInspector
         key={`draft:${draftEditor.mode}:${draftEditor.fnId ?? 'new'}`}
         scope={scope}
@@ -3051,8 +3039,12 @@ function WorkspaceApp() {
       sidebar={
         <Explorer
           graph={graph}
+          files={workspaceFiles}
+          filesTruncated={filesTruncated}
           selectedId={selectedId}
+          openFile={openFile}
           onSelect={selectFunction}
+          onOpenFile={openFileAt}
           search={search}
           onSearchChange={setSearch}
           searchRef={searchRef}

@@ -98,18 +98,8 @@ impl RescanCoordinator {
         )
     }
 
-    /// Announces one committed revision; no receivers is not an error.
-    fn publish(&self, scope_id: &str, summary: &GraphChangeSummary, source: &str) {
-        let event = GraphChanged {
-            revision: summary.revision,
-            source: source.to_owned(),
-            changed_paths: summary.changed_paths.clone(),
-            added_fn_ids: summary.added_ids.clone(),
-            modified_fn_ids: summary.modified_ids.clone(),
-            removed_fn_ids: summary.removed_ids.clone(),
-            moved_fn_ids: summary.moved_ids.clone(),
-            formatted_fn_ids: summary.formatted_ids.clone(),
-        };
+    /// Sends one event on a scope's lazy broadcast channel; no receivers is fine.
+    fn send(&self, scope_id: &str, event: GraphChanged) {
         let sender = {
             let mut channels = self
                 .channels
@@ -123,6 +113,38 @@ impl RescanCoordinator {
         let _ = sender.send(event);
     }
 
+    /// Announces one committed revision; no receivers is not an error.
+    fn publish(&self, scope_id: &str, summary: &GraphChangeSummary, source: &str) {
+        self.publish_saved(scope_id, summary, source, None);
+    }
+
+    /// Builds one event, guaranteeing a saved path is named exactly once.
+    fn publish_saved(
+        &self,
+        scope_id: &str,
+        summary: &GraphChangeSummary,
+        source: &str,
+        saved_path: Option<&str>,
+    ) {
+        let mut event = GraphChanged {
+            revision: summary.revision,
+            source: source.to_owned(),
+            changed_paths: summary.changed_paths.clone(),
+            added_fn_ids: summary.added_ids.clone(),
+            modified_fn_ids: summary.modified_ids.clone(),
+            removed_fn_ids: summary.removed_ids.clone(),
+            moved_fn_ids: summary.moved_ids.clone(),
+            formatted_fn_ids: summary.formatted_ids.clone(),
+        };
+        if let Some(path) = saved_path {
+            let normalized = path.replace('\\', "/");
+            if !event.changed_paths.iter().any(|entry| entry == &normalized) {
+                event.changed_paths.push(normalized);
+            }
+        }
+        self.send(scope_id, event);
+    }
+
     /// Runs the full pipeline for one scope unless its tree is unchanged.
     ///
     /// Blocks while another trigger scans the same scope, so callers that must
@@ -133,7 +155,17 @@ impl RescanCoordinator {
         scope_id: &str,
         source: &str,
     ) -> Result<GraphChangeSummary, String> {
-        self.rescan_scope(scope_id, source, false)
+        self.rescan_scope(scope_id, source, false, None)
+    }
+
+    /// Rescans for a saved file and publishes exactly one event naming its path.
+    pub(crate) fn rescan_file(
+        &self,
+        scope_id: &str,
+        source: &str,
+        path: &str,
+    ) -> Result<GraphChangeSummary, String> {
+        self.rescan_scope(scope_id, source, true, Some(path))
     }
 
     /// Code Mode's one final pass: the same pipeline, but always one announcement.
@@ -146,7 +178,7 @@ impl RescanCoordinator {
         scope_id: &str,
         source: &str,
     ) -> Result<GraphChangeSummary, String> {
-        self.rescan_scope(scope_id, source, true)
+        self.rescan_scope(scope_id, source, true, None)
     }
 
     /// Shared pipeline; `announce` forces exactly one publish even on a no-op.
@@ -155,6 +187,7 @@ impl RescanCoordinator {
         scope_id: &str,
         source: &str,
         announce: bool,
+        saved_path: Option<&str>,
     ) -> Result<GraphChangeSummary, String> {
         let Some(store) = self.store.as_ref() else {
             return Err("the system store is unavailable".to_owned());
@@ -171,9 +204,19 @@ impl RescanCoordinator {
         let fingerprint = scan_fingerprint(&root)?;
         if guard.last_fingerprint.as_deref() == Some(fingerprint.as_str()) {
             if let Some(previous) = guard.last_summary.clone() {
-                // A Code Mode batch still announces its one event for a tree
-                // another nested tool already committed.
-                if announce {
+                if let Some(path) = saved_path {
+                    self.send(
+                        &scope.id,
+                        GraphChanged {
+                            revision: previous.revision,
+                            source: source.to_owned(),
+                            changed_paths: vec![path.replace('\\', "/")],
+                            ..GraphChanged::default()
+                        },
+                    );
+                } else if announce {
+                    // A Code Mode batch still announces its one event for a tree
+                    // another nested tool already committed.
                     self.publish(&scope.id, &previous, source);
                 }
                 return Ok(previous);
@@ -238,8 +281,8 @@ impl RescanCoordinator {
             summary.moved,
             summary.formatted
         );
-        if !summary.unchanged || announce {
-            self.publish(&scope.id, &summary, source);
+        if !summary.unchanged || announce || saved_path.is_some() {
+            self.publish_saved(&scope.id, &summary, source, saved_path);
         }
         guard.last_fingerprint = Some(fingerprint);
         guard.last_summary = Some(summary.clone());

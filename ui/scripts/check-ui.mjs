@@ -10,6 +10,8 @@ const WSL_USER = /\/mnt\/c\/Users\//; // culture-allow: absolute path: detects t
 const LINUX_HOME = /\/home\//; // culture-allow: absolute path: detects Linux home paths in build output
 // Bundled CSS parsers contain a source-property regex whose escape begins with a drive-letter shape.
 const BUNDLED_CSS_SRC = /src:\\s\*/g; // culture-allow: absolute path: the match is a CSS regex, not a path
+// CodeMirror's bundled Python snippets contain escaped newlines after keywords.
+const BUNDLED_CODE_SNIPPETS = /(try|else):\\n/g;
 // xterm's stack parser embeds a URL scheme beginning with a drive-letter shape.
 const BUNDLED_XTERM_SCHEME = 'vscode-file:\\/\\/vscode-app'; // culture-allow: absolute path: URL scheme in a bundled regex, not a path
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.css']);
@@ -29,6 +31,7 @@ function walk(dir, out = []) {
 function checkText(label, text) {
   const safe = text
     .replace(BUNDLED_CSS_SRC, 'src:css')
+    .replace(BUNDLED_CODE_SNIPPETS, '$1:newline')
     .split(BUNDLED_XTERM_SCHEME)
     .join('vscode-file-scheme');
   for (const token of FORBIDDEN) {

@@ -5,7 +5,7 @@ import EmptyState from '../components/EmptyState';
 import { ErrorState, LoadingState } from '../components/StatusState';
 import { formatCount } from '../lib/format';
 import { graphSummary } from '../graph/graph';
-import type { FnGraph, ScopeDescriptor, ShellStatus } from '../types/index';
+import type { FnGraph, ScopeDescriptor, ScopeFileEntry, ShellStatus } from '../types/index';
 import FunctionList, { FunctionRow } from './FunctionList';
 import ModuleTree from './ModuleTree';
 import Search from './Search';
@@ -19,8 +19,13 @@ export interface ExplorerError {
 
 export interface ExplorerProps {
   graph: FnGraph | null;
+  /** Full server file inventory, including zero-function files. */
+  files?: ScopeFileEntry[];
+  filesTruncated?: boolean;
   selectedId: string | null;
+  openFile?: string | null;
   onSelect: (id: string) => void;
+  onOpenFile?: (path: string) => void;
   search: string;
   onSearchChange: (value: string) => void;
   searchRef: React.RefObject<HTMLInputElement>;
@@ -40,8 +45,12 @@ type ExplorerMode = 'entries' | 'modules';
  */
 export default function Explorer({
   graph,
+  files = [],
+  filesTruncated = false,
   selectedId,
+  openFile = null,
   onSelect,
+  onOpenFile,
   search,
   onSearchChange,
   searchRef,
@@ -210,7 +219,15 @@ export default function Explorer({
             ) : null}
           </div>
         ) : mode === 'modules' ? (
-          <ModuleTree graph={graph} selectedId={selectedId} onSelect={onSelect} />
+          <ModuleTree
+            graph={graph}
+            files={files}
+            filesTruncated={filesTruncated}
+            selectedId={selectedId}
+            openFile={openFile}
+            onSelect={onSelect}
+            onOpenFile={onOpenFile}
+          />
         ) : (
           <FunctionList
             graph={graph}
