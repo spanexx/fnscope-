@@ -331,6 +331,7 @@ ORIGIN_PATH_PACKS=(
   ui/src/invoke=workspace-ui
   ui/src/styles=workspace-ui
   ui/src/assistant=assistant
+  ui/src/watchers=watcher-orchestration
   ui/src/ai=ai-settings
   ui/src/actions=action-bus
   ui/src/vision=vision-hook
@@ -384,8 +385,8 @@ changed_code_paths() {
     $1 == "ui" && $2 == "src" {
       if ($3 == "lib" || $3 == "state" || $3 == "components" ||
           $3 == "explorer" || $3 == "views" || $3 == "invoke" ||
-          $3 == "styles" || $3 == "assistant" || $3 == "actions" ||
-          $3 == "vision" || $3 == "voice") {
+          $3 == "styles" || $3 == "assistant" || $3 == "watchers" ||
+          $3 == "actions" || $3 == "vision" || $3 == "voice") {
         print "ui/src/" $3;
       } else if ($3 == "main.tsx" || $3 == "App.tsx" || $3 == "api.ts" ||
                  $3 == "types.ts" || $3 == "input.css" || $3 == "theme.css") {

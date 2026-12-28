@@ -2,16 +2,13 @@
  * Pure watcher editor state: draft shape, payload normalization, dirty tracking
  * and numeric coercion. Kept DOM-free so the settings footer can be unit-tested.
  */
-import {
-  READ_ONLY_WATCHER_TOOLS,
-  sanitizeWatcherTools,
-} from '../assistant/watcher';
+import { READ_ONLY_WATCHER_TOOLS, sanitizeWatcherTools } from './tools';
+import type { AgentEnginesResponse } from '../lib/types';
 import type {
-  AgentEnginesResponse,
   WatcherMode,
   WatcherProfileUpdate,
   WatcherProfileView,
-} from '../lib/types';
+} from './types';
 
 /** One editable watcher profile; counts stay text so half-typed values survive. */
 export interface WatcherDraft {

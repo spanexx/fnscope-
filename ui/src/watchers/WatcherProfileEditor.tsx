@@ -1,38 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Loader2, Lock, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, Loader2, Trash2 } from 'lucide-react';
+import Badge from '../components/Badge';
 import Button from '../components/Button';
-import {
-  createWatcherProfile,
-  deleteWatcherProfile,
-  fetchAgentCatalog,
-  fetchAgentEngines,
-  updateWatcherProfile,
-} from '../api';
-import {
-  MUTATING_WATCHER_TOOLS,
-  READ_ONLY_WATCHER_TOOLS,
-  WATCHER_MODES,
-  countAllowedWatcherTools,
-  toggleWatcherNamespace,
-  toggleWatcherTool,
-  watcherModeDimsSchedule,
-  watcherModeLabel,
-  watcherNamespaceAllowed,
-  watcherToolGroups,
-} from '../assistant/watcher';
-import { thinkingOptions } from '../assistant/session';
+import ModelCombobox from '../ai/ModelCombobox';
 import {
   REASONING_NOT_ADVERTISED,
-  reasoningIsDefaultOnly,
   variantLabel,
-} from './models';
-import ModelCombobox from './ModelCombobox';
-import type {
-  AgentCatalogResponse,
-  AgentEnginesResponse,
-  WatcherMode,
-  WatcherProfileView,
-} from '../lib/types';
+} from '../ai/models';
 import {
   AI_HELPER,
   AI_INPUT,
@@ -41,162 +14,42 @@ import {
   Segmented,
   SettingsFooter,
   Switch,
-} from './settingsUi';
-import {
-  emptyWatcherDraft,
-  watcherDraftDirty,
-  watcherDraftFromProfile,
-  watcherDraftPayload,
-  watcherEngineChoices,
-  type WatcherDraft,
-} from './watcherDraft';
-
-interface WatcherProfileEditorProps {
-  /** Assistant model inherited when no watcher override is saved. */
-  assistantModel?: string;
-  /** Assistant reasoning inherited when no watcher override is saved. */
-  assistantThinking?: string;
-  /** Selected profile, or null when creating a fresh watcher. */
-  profile: WatcherProfileView | null;
-  /** Shared dialog busy key (`save`, `delete:<id>`, etc.). */
-  busy: string | null;
-  onBusyChange: (busy: string | null) => void;
-  onProfileSaved: (profile: WatcherProfileView, created: boolean) => void;
-  onProfileDeleted: (profile: WatcherProfileView) => void;
-  onError: (message: string | null) => void;
-  onNotice: (message: string | null) => void;
-  onClearBanners: () => void;
-}
+} from '../ai/settingsUi';
+import type { WatcherMode } from './types';
+import { WATCHER_MODES, watcherModeLabel } from './rules';
+import type { WatcherProfileEditorProps } from './useWatcherProfileEditor';
+import { useWatcherProfileEditor } from './useWatcherProfileEditor';
+import WatcherToolsField from './WatcherToolsField';
 
 /**
  * Full watcher profile form: schedule, tools, instructions, engine and model.
  * It owns the draft and its validation; the dialog owns selection and list state.
  */
-export default function WatcherProfileEditor({
-  assistantModel = '',
-  assistantThinking = '',
-  profile,
-  busy,
-  onBusyChange,
-  onProfileSaved,
-  onProfileDeleted,
-  onError,
-  onNotice,
-  onClearBanners,
-}: WatcherProfileEditorProps) {
-  const [draft, setDraft] = useState<WatcherDraft>(() =>
-    profile ? watcherDraftFromProfile(profile) : emptyWatcherDraft()
-  );
-  const [engines, setEngines] = useState<AgentEnginesResponse | null>(null);
-  const [catalog, setCatalog] = useState<AgentCatalogResponse | null>(null);
-  const [showTools, setShowTools] = useState(false);
-  const [engineOpen, setEngineOpen] = useState(false);
-  const engineRef = useRef<HTMLDivElement>(null);
-  const creating = profile === null;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchAgentEngines(controller.signal)
-      .then((list) => {
-        if (!controller.signal.aborted) setEngines(list);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setEngines(null);
-      });
-    fetchAgentCatalog(controller.signal)
-      .then((loaded) => {
-        if (!controller.signal.aborted) setCatalog(loaded);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setCatalog(null);
-      });
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    if (!engineOpen) return undefined;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!engineRef.current?.contains(event.target as Node)) setEngineOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [engineOpen]);
-
-  const baseline = profile ? watcherDraftFromProfile(profile) : emptyWatcherDraft();
-  const dirty = watcherDraftDirty(draft, baseline);
-  const allowedCount = countAllowedWatcherTools(draft.allowedTools);
-  const toolGroups = useMemo(() => watcherToolGroups(READ_ONLY_WATCHER_TOOLS), []);
-  const auditOnly = watcherModeDimsSchedule(draft.mode);
-  const activeEngine = engines?.engines.find((engine) => engine.active);
-  const modelEngineId = draft.engineId.trim() || activeEngine?.id || 'builtin';
-  const inheritedModel = assistantModel.trim();
-  const inheritedThinking = assistantThinking.trim();
-  const effectiveModel = draft.model.trim() || inheritedModel;
-  const effectiveModelOption = catalog?.models.find((option) => option.id === effectiveModel);
-  const modelThinking = thinkingOptions(effectiveModelOption?.thinking);
-  const reasoningDefaultOnly = reasoningIsDefaultOnly(modelThinking);
-  const thinkingValue =
-    draft.thinking && modelThinking.includes(draft.thinking) ? draft.thinking : 'default';
-  const engineChoices = useMemo(
-    () => watcherEngineChoices(engines, draft.engineId),
-    [engines, draft.engineId]
-  );
-  const selectedEngineChoice =
-    engineChoices.find((entry) => entry.id === draft.engineId) ?? engineChoices[0];
-
-  function updateDraft(patch: Partial<WatcherDraft>) {
-    setDraft((previous) => ({ ...previous, ...patch }));
-  }
-
-  function resetDraft() {
-    setDraft(profile ? watcherDraftFromProfile(profile) : emptyWatcherDraft());
-    setEngineOpen(false);
-    onClearBanners();
-  }
-
-  async function saveProfile() {
-    const name = draft.name.trim();
-    if (!name) {
-      onError('Watcher name is required.');
-      return;
-    }
-    if (busy !== null) return;
-    onBusyChange('save');
-    onClearBanners();
-    const body = watcherDraftPayload(draft);
-    try {
-      const saved = profile
-        ? await updateWatcherProfile(profile.id, body)
-        : await createWatcherProfile(body);
-      setDraft(watcherDraftFromProfile(saved));
-      onProfileSaved(saved, !profile);
-    } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      onBusyChange(null);
-    }
-  }
-
-  async function deleteProfile() {
-    if (busy !== null || !profile) return;
-    if (
-      !window.confirm(
-        `Delete watcher "${profile.name}"? Its project state and open findings go with it.`
-      )
-    ) {
-      return;
-    }
-    onBusyChange(`delete:${profile.id}`);
-    onClearBanners();
-    try {
-      await deleteWatcherProfile(profile.id);
-      onProfileDeleted(profile);
-    } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      onBusyChange(null);
-    }
-  }
+export default function WatcherProfileEditor(props: WatcherProfileEditorProps) {
+  const {
+    draft,
+    updateDraft,
+    resetDraft,
+    saveProfile,
+    deleteProfile,
+    engines,
+    catalog,
+    engineRef,
+    engineOpen,
+    setEngineOpen,
+    creating,
+    dirty,
+    auditOnly,
+    engineChoices,
+    selectedEngineChoice,
+    modelEngineId,
+    inheritedModel,
+    inheritedThinking,
+    modelThinking,
+    reasoningDefaultOnly,
+    thinkingValue,
+  } = useWatcherProfileEditor(props);
+  const { profile, busy } = props;
 
   return (
     <div
@@ -482,122 +335,11 @@ export default function WatcherProfileEditor({
           />
         </div>
 
-        <div className="mt-4 border-t border-line/70 pt-3.5">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h5 className="text-[13px] font-medium text-ink">Allowed read tools</h5>
-              <p className={`mt-0.5 flex items-center gap-1.5 ${AI_HELPER}`}>
-                <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>
-                  {allowedCount} tool{allowedCount === 1 ? '' : 's'} allowed · write access is
-                  strictly blocked
-                </span>
-              </p>
-            </div>
-            <button
-              type="button"
-              aria-expanded={showTools}
-              onClick={() => setShowTools((value) => !value)}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-            >
-              Customize tools
-              {showTools ? (
-                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-          </div>
-
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {toolGroups.map((group) => {
-              const allOn = watcherNamespaceAllowed(draft.allowedTools, group.namespace);
-              const partial =
-                !allOn && group.tools.some((tool) => draft.allowedTools.includes(tool));
-              return (
-                <button
-                  key={group.namespace}
-                  type="button"
-                  aria-pressed={allOn}
-                  disabled={busy !== null}
-                  onClick={() =>
-                    updateDraft({
-                      allowedTools: toggleWatcherNamespace(draft.allowedTools, group.namespace),
-                    })
-                  }
-                  title={`Toggle all ${group.namespace} read tools`}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40 ${
-                    allOn
-                      ? 'border-accent/50 bg-accent/15 text-ink'
-                      : partial
-                        ? 'border-warn/40 bg-warn/10 text-ink'
-                        : 'border-line bg-transparent text-muted hover:border-line-strong hover:text-ink'
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      allOn ? 'bg-accent' : partial ? 'bg-warn' : 'bg-line-strong'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span>{group.label}</span>
-                  <span className="text-faint">{group.count}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {showTools ? (
-            <div className="mt-2.5 rounded-md border border-line bg-bg/40 p-2.5">
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
-                {READ_ONLY_WATCHER_TOOLS.map((tool) => (
-                  <label
-                    key={tool}
-                    className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[11px] text-muted hover:bg-raised/60"
-                  >
-                    <input
-                      type="checkbox"
-                      className="h-3 w-3 shrink-0 accent-accent"
-                      checked={draft.allowedTools.includes(tool)}
-                      onChange={() =>
-                        updateDraft({
-                          allowedTools: toggleWatcherTool(draft.allowedTools, tool),
-                        })
-                      }
-                    />
-                    <span className="min-w-0 truncate font-mono" title={tool}>
-                      {tool}
-                    </span>
-                  </label>
-                ))}
-                {MUTATING_WATCHER_TOOLS.map((tool) => (
-                  <label
-                    key={tool}
-                    data-watcher-locked-tool={tool}
-                    title={`${tool} · locked: watchers are read-only`}
-                    className="flex min-w-0 cursor-not-allowed items-center gap-1.5 rounded px-1 py-0.5 text-[11px] text-faint"
-                  >
-                    <input
-                      type="checkbox"
-                      className="h-3 w-3 shrink-0 accent-accent"
-                      checked={false}
-                      disabled
-                      onChange={() => undefined}
-                    />
-                    <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 truncate font-mono" title={tool}>
-                      {tool}
-                    </span>
-                  </label>
-                ))}
-              </div>
-              <p className="mt-2 flex items-center gap-1.5 border-t border-line/60 pt-2 text-[10.5px] text-faint">
-                <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                {MUTATING_WATCHER_TOOLS.length} mutating tools stay locked; watchers are read-only.
-              </p>
-            </div>
-          ) : null}
-        </div>
+        <WatcherToolsField
+          allowedTools={draft.allowedTools}
+          busy={busy}
+          onChange={(allowedTools) => updateDraft({ allowedTools })}
+        />
       </div>
 
       <SettingsFooter
