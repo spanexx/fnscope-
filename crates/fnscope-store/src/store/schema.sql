@@ -608,3 +608,39 @@ CREATE TABLE IF NOT EXISTS session_inbox (
 );
 CREATE INDEX IF NOT EXISTS session_inbox_session
     ON session_inbox(assistant_session_id, seq);
+CREATE TABLE IF NOT EXISTS api_endpoints (
+    id TEXT PRIMARY KEY,
+    project_root TEXT NOT NULL,
+    name TEXT NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    headers_json TEXT NOT NULL DEFAULT '[]',
+    body TEXT NOT NULL DEFAULT '',
+    auth_profile_id TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS api_endpoints_root ON api_endpoints(project_root);
+CREATE TABLE IF NOT EXISTS api_scenarios (
+    id TEXT PRIMARY KEY,
+    project_root TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS api_scenarios_root ON api_scenarios(project_root);
+CREATE TABLE IF NOT EXISTS api_auth_profiles (
+    id TEXT PRIMARY KEY,
+    project_root TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    header TEXT,
+    query_param TEXT,
+    secret TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS api_auth_profiles_root ON api_auth_profiles(project_root);

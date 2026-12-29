@@ -1,0 +1,62 @@
+GRILL — api-workbench
+Date: 2026-12-29
+Status: Locked
+
+SOURCE (verbatim user asks):
+- "make fnscope also work like Postman. to go further to test API ... it actually allows api node plug in/workflows for manual playground of scenarios and full server side build up"
+- "with this we could set up any requests Post Get put delete etc correct?"
+- "what happens to an existing project that already has complete apis, also we must include auth to this and we must give the assistance full power over this."
+- "the main goal of this feature is to use fnscope to test simulations of several millions of users at same time and how it affects the server and what the product needs to function, this is the initial step, do it well"
+
+[agent decision] The first slice is an API workbench inside fnscope: saved endpoints,
+saved scenarios with variables/captures/assertions, server-side auth profiles, and a
+bounded virtual-user load simulation. It does not scrape routes from existing
+frameworks or start the user's own server yet; those stay follow-up slices.
+WHY: The repo's locked contract says code generation never scaffolds an app or
+installs packages (§21), and the user asked for the initial step done well. A
+functioning request/scenario/load loop is the foundation every later attach mode needs.
+SOURCE: user prompt above + docs/contract/rust-api.md §21.
+
+[agent decision] Requests execute from the local Rust server (ureq), not the browser,
+so auth headers are injected server-side and no third-party origin needs to be added
+to the UI's strict connect-src CSP.
+WHY: keeps the browser CSP unchanged and guarantees secrets never reach page scripts
+or the model transcript.
+SOURCE: docs/contract/rust-api.md §8 CSP + the auth requirement above.
+
+[agent decision] Auth secrets are stored in the local SQLite store and never returned
+by any HTTP response; list/save return `secretSet` only. Bearer, Basic and API key
+(header or query parameter) are supported in this slice.
+WHY: local-first product; write-only secrets match the existing ai.json handling.
+SOURCE: user auth requirement.
+
+[agent decision] Load simulation defines one simulated user as one HTTP request, with a
+separate, capped in-flight worker pool (max 256) and an optional duration cap and
+ramp-up. Virtual users are capped at 5,000,000 per run, and the report is labelled
+"simulated users", not concurrent connections.
+WHY: a single laptop cannot hold millions of open sockets honestly; separating total
+virtual users from in-flight concurrency lets the tool simulate millions of user
+actions while still measuring the real saturation point and reporting what the server
+needs (pooling, caching, rate limits, timeouts).
+SOURCE: user millions-of-users requirement + repo honesty rule (simulated vs live).
+
+[agent decision] Scenario steps run sequentially; a failed assertion/status stops the
+run and remaining steps are reported `skipped`. Captures only happen on successful
+steps. Assertions support status, body dot paths and headers with eq/ne/contains/
+exists/gt/lt/lte.
+WHY: deterministic workflows need variables to flow forward and need an honest
+failure state instead of hiding skipped work.
+SOURCE: user scenario/workflow requirement.
+
+[agent decision] The workbench is a full-screen overlay opened from the top bar of
+the existing workspace and keeps the existing scope model; data is keyed by canonical
+project root in three additive SQLite tables.
+WHY: no changes to FnGraph schemaVersion or existing views; switching scopes never
+mixes requests or secrets.
+SOURCE: docs/concepts/modularity.md + docs/contract/rust-api.md additive rule.
+
+Out of scope for this slice (recorded, not forgotten):
+- importing OpenAPI/curl collections, scanning Express/axum/Flask routes, starting a
+  user-owned server command, codegen of route handlers, and per-step request scripts.
+- direct agent tools for the workbench (the routes and UI exist; catalog wiring is a
+  follow-up because catalog/permission/model files are at their debt ceilings).

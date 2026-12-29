@@ -1,0 +1,88 @@
+# PRD-TRD — API workbench
+
+## Problem
+fnscope can invoke one scanned function, but it cannot exercise an HTTP API:
+no saved requests, no chained workflow with captured variables, no auth injection,
+and no way to answer "how does the server behave when many users hit it?".
+
+## Goals (this slice)
+- Save/list/update/delete HTTP endpoints per scope (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS).
+- Send a request and inspect status, timing, headers, body and response JSON.
+- Save scenarios with ordered steps, `{{variable}}` substitution, captures, assertions.
+- Run a scenario sequentially with per-step pass/fail/skipped states and a report.
+- Manage write-only auth profiles (bearer, basic, API key header/query).
+- Run a virtual-user load simulation and report throughput, latency percentiles,
+  failures, status counts and a plain-English verdict/advice.
+- Persist everything in the local SQLite store keyed by canonical project root.
+- Keep the existing workspace intact: workbench opens from the top bar as an overlay.
+
+## Non-goals (this slice)
+- Scanning routes from existing frameworks or starting user-owned servers.
+- Generating route/server source files.
+- OAuth2 flows, arbitrary pre-request scripting, GraphQL/gRPC/WebSocket.
+
+## Data model (additive, store schema 33)
+- `api_endpoints(id, project_root, name, method, path, headers_json, body, auth_profile_id, description, created_at, updated_at)`
+- `api_scenarios(id, project_root, name, description, steps_json, created_at, updated_at)`
+- `api_auth_profiles(id, project_root, name, kind, header, query_param, secret, created_at, updated_at)`
+- Public types live in `fnscope-store::api_workbench_types`; `FnGraph` stays 1.0.0.
+
+## HTTP routes (all scoped under `/api/scopes/{id}/api`)
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET/POST | `/endpoints` | list / create saved endpoint |
+| PUT/DELETE | `/endpoints/{endpoint_id}` | update / delete endpoint |
+| GET/POST | `/scenarios` | list / create scenario |
+| PUT/DELETE | `/scenarios/{scenario_id}` | update / delete scenario |
+| POST | `/scenarios/{scenario_id}/run` | run scenario (`baseUrl`, `variables`, `stopOnFailure`) |
+| GET/POST | `/auth` | list masked profiles / create profile |
+| PUT/DELETE | `/auth/{profile_id}` | update (omitted secret keeps old) / delete |
+| POST | `/send` | send one inline or saved request |
+| POST | `/load` | run bounded virtual-user load simulation |
+| GET | `/api/api-workbench/capabilities` | feature/method/limit discovery |
+
+Limits: virtual users 1..=5,000,000, concurrency 1..=256, duration <= 300,000 ms,
+ramp <= 60,000 ms; response bodies truncated at 256 KiB; request timeout 15 s
+(load worker 10 s).
+
+## Behaviour rules
+- Variable syntax `{{name}}`; missing variables fail the request with a 400 message
+  (`unresolved variable {{nope}}`) instead of sending literal braces.
+- `baseUrl` is auto-injected into variables; absolute `http(s)://` paths bypass it.
+- Auth: bearer -> `Authorization: Bearer`; basic -> base64 of `user:password`;
+  API key -> chosen header (default `X-API-Key`) or `?param=` when query param set.
+- Secret values are never serialized back: `GET /auth` and save responses carry
+  `secretSet` only.
+- Scenario step is `done` when transport ok and assertions pass (and, when no
+  assertions exist, status < 400). A failed step stops the run by default; remaining
+  steps are `skipped`.
+- Captures use `body.<dot.path>`, `header.<name>` or `status`.
+- Assertions use `status` | `body` | `header` and `eq` | `ne` | `contains` | `exists`
+  | `gt` | `lt` | `lte`; dot paths support array indexes (`rooms.0.status`).
+- Load verdict: `unstable` on transport errors/no completions, `unhealthy` if >2%
+  failed, `degraded` if p99 > 1000 ms or p95 > 400 ms, else `healthy`.
+
+## UI
+Full-screen overlay (`[data-api-workbench]`) opened by the top-bar `API workbench`
+button. Tabs: Endpoints, Load, Scenarios, History.
+- Endpoints: rail with filter, endpoint rows (method badge, path, auth lock),
+  scenarios shortcut list, editable variables; centre builder (method, path, save,
+  delete, send, name/description, Params/Auth/Headers/Body/Tests tabs); right
+  response panel (status pill, time, size, Body/Headers/Trace/Code tabs).
+- Scenarios: rail with scenario rows and pass/fail marks; header name/description +
+  Save / Run all / Run step / Reset / Delete; numbered step cards with inline request,
+  headers, captures, assertions, report pills, error box; right report panel
+  (PASS/FAIL, request/assertion/capture tiles, per-step rows, failure callout,
+  Variables and Curl tabs).
+- Load: target picker + editable request, virtual users, workers, duration cap, ramp,
+  run button; report panel with verdict, tiles, status chips, time buckets chart, advice.
+- History: session send/scenario/load rows with result, duration and time.
+- Auth dialog: profile list (`secretSet`), kind, header/query, write-only secret
+  input, save/delete with inline confirm.
+- Base URL and variables persist per scope in localStorage.
+
+## Constraints / invariants
+- New source files stay under the 450-line modularity cap.
+- No absolute paths in code or docs.
+- HTTP response shapes additive; existing routes unchanged.
+- Browser CSP unchanged (server-side HTTP execution).
