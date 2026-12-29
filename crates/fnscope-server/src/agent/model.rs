@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 /// Longest rendered transcript kept in the model prompt; oldest text is trimmed first.
 const MAX_TRANSCRIPT_CHARS: usize = 240_000;
-/// Longest workspace context block kept in the model prompt.
-const MAX_CONTEXT_CHARS: usize = 40_000;
+/// Longest workspace context block kept in the model prompt (shared assembler budget).
+const MAX_CONTEXT_CHARS: usize = crate::assistant_context::MAX_INLINE_CONTEXT_CHARS;
 /// Explicit marker prepended when the oldest transcript characters are omitted.
 const TRANSCRIPT_OMIT_MARKER: &str = "[... earlier transcript omitted ...]\n";
 /// Explicit marker appended when the tail of the workspace context is omitted.

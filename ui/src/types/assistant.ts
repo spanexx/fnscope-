@@ -1,4 +1,5 @@
 import type { ThemeName, ViewId } from './core';
+import type { QuotedFileRange } from '../assistant/quotedRanges';
 
 /** One chat turn sent back to the bounded assistant. */
 export interface AssistantMessage {
@@ -243,6 +244,8 @@ export interface AssistantRequest {
   include: string[];
   /** Explicit composer context targets; prompt-only and never archived. */
   contextRefs?: ContextRef[];
+  /** Editor ranges quoted into this message; prompt-only and never archived. */
+  quotedRanges?: QuotedFileRange[];
   /** Compact `data:image/jpeg;base64,...` viewport, only for a vision model. */
   image?: string;
   /** ANSI-stripped terminal tail for the active PTY session; never archived. */
@@ -368,6 +371,16 @@ export interface AssistantContextSummary {
   callees: number;
   steps: number;
   included: number;
+  /** Context parts suppressed as duplicates of another part. */
+  deduped?: string[];
+  /** Context parts not fully inlined, in priority order. */
+  omittedInline?: string[];
+  /** Spill file written for overflow; absent when everything fit inline. */
+  spilled?: {
+    path: string;
+    chars: number;
+    lines: number;
+  };
 }
 
 /** One validated workspace instruction returned with an answer. */

@@ -1,10 +1,13 @@
-//! Resolves explicit composer context targets into bounded prompt context.
+//! Resolves explicit composer context targets into typed prompt blocks.
 //!
-//! The same block is appended for built-in, OpenCode and external engines.
-//! Explicit targets cap at four and share a 12,000-character budget.
+//! The same blocks are appended for built-in, OpenCode and external engines.
+//! Explicit targets cap at four; content is complete (the assembler budget and
+//! spill own any inline cut).
 
 mod annotations;
+mod block;
 mod draft;
+mod file;
 mod goal_skill;
 mod schema;
 #[cfg(test)]
@@ -13,30 +16,30 @@ mod types;
 
 use fnscope_model::{ContextRef, FnGraph};
 use fnscope_store::Store;
+use std::collections::HashSet;
 use std::path::{Component, Path};
 use std::sync::Arc;
 
 use annotations::annotation_block;
+pub(crate) use block::RefBlock;
+use block::{FileFunction, FileTarget};
 use draft::draft_block;
 use goal_skill::{goal_block, skill_block};
 use schema::schema_block;
 use types::type_block;
 
+use super::function::{build_context_struct, claims_for_context};
+use super::render::{render_prompt, PromptHead};
+pub(crate) use file::render_file_block;
+
 /// Most explicit targets accepted for one prompt.
 pub const MAX_CONTEXT_REFS: usize = 4;
-/// Shared character budget for all resolved mention targets.
-pub const CONTEXT_REF_BUDGET: usize = 12_000;
+
+/// Lead-in for the explicit-target group in the prompt.
+pub(crate) const REFS_INTRO: &str =
+    "Mentioned context targets:\nTreat these mentioned targets as the subject unless the question says otherwise.";
 
 const VIEW_IDS: [&str; 5] = ["story", "map", "split", "raw", "node"];
-
-fn clip_chars(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
 
 fn safe_relative_file(id: &str) -> bool {
     if id.trim().is_empty() {
@@ -49,31 +52,29 @@ fn safe_relative_file(id: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// Resolves explicit mentions to a bounded prompt block. Errors are user-facing 400 messages.
-pub fn resolve_context_refs(
-    store: &Arc<Store>,
-    root: &Path,
-    graph: &FnGraph,
-    scope_label: &str,
-    refs: &[ContextRef],
-) -> Result<String, String> {
+fn normalized_ref(item: &ContextRef) -> Result<(String, String), String> {
+    let kind = item.kind.trim().to_ascii_lowercase();
+    let kind = if kind == "model" {
+        "type".to_owned()
+    } else {
+        kind
+    };
+    let id = item.id.trim().to_owned();
+    if kind.is_empty() {
+        return Err("context target kind is required".to_owned());
+    }
+    if kind != "project" && kind != "goal" && kind != "skill" && id.is_empty() {
+        return Err(format!("context target id is required for {kind}"));
+    }
+    Ok((kind, id))
+}
+
+fn normalize_refs(refs: &[ContextRef]) -> Result<Vec<(String, String)>, String> {
     let mut unique: Vec<(String, String)> = Vec::new();
     for item in refs {
-        let kind = item.kind.trim().to_ascii_lowercase();
-        let kind = if kind == "model" {
-            "type".to_owned()
-        } else {
-            kind
-        };
-        let id = item.id.trim().to_owned();
-        if kind.is_empty() {
-            return Err("context target kind is required".to_owned());
-        }
-        if kind != "project" && kind != "goal" && kind != "skill" && id.is_empty() {
-            return Err(format!("context target id is required for {kind}"));
-        }
-        if !unique.contains(&(kind.clone(), id.clone())) {
-            unique.push((kind, id));
+        let key = normalized_ref(item)?;
+        if !unique.contains(&key) {
+            unique.push(key);
         }
     }
     if unique.len() > MAX_CONTEXT_REFS {
@@ -81,127 +82,259 @@ pub fn resolve_context_refs(
             "at most {MAX_CONTEXT_REFS} context targets are allowed per prompt"
         ));
     }
-    if unique.is_empty() {
-        return Ok(String::new());
-    }
+    Ok(unique)
+}
 
-    let mut blocks: Vec<String> = Vec::new();
+/// Notes for identical `(kind, id)` targets collapsed by normalization.
+pub(crate) fn duplicate_ref_notes(refs: &[ContextRef]) -> Vec<String> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut notes = Vec::new();
+    for item in refs {
+        let Ok(key) = normalized_ref(item) else {
+            continue;
+        };
+        if seen.contains(&key) {
+            notes.push(format!(
+                "context target `{}:{}` (duplicate target)",
+                key.0, key.1
+            ));
+        } else {
+            seen.push(key);
+        }
+    }
+    notes
+}
+
+/// Resolves explicit targets into typed blocks with complete bodies.
+pub(crate) fn resolve_blocks(
+    store: &Arc<Store>,
+    root: &Path,
+    graph: &FnGraph,
+    scope_label: &str,
+    refs: &[ContextRef],
+) -> Result<Vec<RefBlock>, String> {
+    let unique = normalize_refs(refs)?;
+    let mut blocks = Vec::with_capacity(unique.len());
     for (kind, id) in unique {
         let block = match kind.as_str() {
-            "project" => {
-                let (scope, _) = super::build_scope_context(graph, scope_label);
-                format!("Context target: project \"{scope_label}\"\n{scope}")
-            }
+            "project" => RefBlock {
+                kind: kind.clone(),
+                id: String::new(),
+                name: scope_label.to_owned(),
+                body: format!(
+                    "Context target: project \"{scope_label}\"\n{}",
+                    super::scope::scope_index_block(graph)
+                ),
+                claims: Vec::new(),
+                goal_id: None,
+                skill_id: None,
+                is_scope: true,
+                is_view: false,
+                file: None,
+            },
             "view" => {
                 if !VIEW_IDS.contains(&id.as_str()) {
                     return Err(format!("unknown context target: view:{id}"));
                 }
-                format!(
-                    "Context target: view `{id}` (the current canvas view; use the screen snapshot for visible selection)."
-                )
+                RefBlock {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    name: id.clone(),
+                    body: format!(
+                        "Context target: view `{id}` (the current canvas view; use the screen snapshot for visible selection)."
+                    ),
+                    claims: Vec::new(),
+                    goal_id: None,
+                    skill_id: None,
+                    is_scope: false,
+                    is_view: true,
+                    file: None,
+                }
             }
             "schema" => {
                 let schema = store
                     .get_schema(root, &id)
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| format!("unknown context target: schema:{id}"))?;
-                schema_block(store, root, &schema)
+                RefBlock {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    name: schema.name.clone(),
+                    body: schema_block(store, root, &schema),
+                    claims: Vec::new(),
+                    goal_id: None,
+                    skill_id: None,
+                    is_scope: false,
+                    is_view: false,
+                    file: None,
+                }
             }
             "type" => {
                 let definition = store
                     .get_type(root, &id)
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| format!("unknown context target: type:{id}"))?;
-                type_block(store, root, &definition)
+                RefBlock {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    name: definition.name.clone(),
+                    body: type_block(store, root, &definition),
+                    claims: Vec::new(),
+                    goal_id: None,
+                    skill_id: None,
+                    is_scope: false,
+                    is_view: false,
+                    file: None,
+                }
             }
             "draft" => {
                 let draft = store
                     .get_draft(root, &id)
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| format!("unknown context target: draft:{id}"))?;
-                draft_block(&draft)
+                RefBlock {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    name: draft.name.clone(),
+                    body: draft_block(&draft),
+                    claims: Vec::new(),
+                    goal_id: None,
+                    skill_id: None,
+                    is_scope: false,
+                    is_view: false,
+                    file: None,
+                }
             }
-            "annotation" => annotation_block(store, root, &id)?,
+            "annotation" => RefBlock {
+                kind: kind.clone(),
+                id: id.clone(),
+                name: if id == "all" {
+                    "all open".to_owned()
+                } else {
+                    id.clone()
+                },
+                body: annotation_block(store, root, &id)?,
+                claims: Vec::new(),
+                goal_id: None,
+                skill_id: None,
+                is_scope: false,
+                is_view: false,
+                file: None,
+            },
             "function" => {
                 if !graph.functions.iter().any(|function| function.id == id) {
                     return Err(format!("unknown context target: function:{id}"));
                 }
-                let (text, _) = super::build_context(graph, scope_label, &id, &[])?;
-                text
+                let context = build_context_struct(graph, scope_label, &id, &[])?;
+                RefBlock {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    name: context.name.clone(),
+                    body: render_prompt(&context, PromptHead::Target),
+                    claims: claims_for_context(&context),
+                    goal_id: None,
+                    skill_id: None,
+                    is_scope: false,
+                    is_view: false,
+                    file: None,
+                }
             }
             "file" => {
                 if !safe_relative_file(&id) {
                     return Err(format!("invalid file context target: {id}"));
                 }
-                let functions: Vec<_> = graph
+                let functions = graph
                     .functions
                     .iter()
                     .filter(|function| function.file_path == id)
-                    .collect();
-                let mut out = format!("Context target: file `{id}`\n");
-                if functions.is_empty() {
-                    out.push_str("No scanned functions in this file.\n");
-                } else {
-                    out.push_str("Functions in file:\n");
-                    for function in functions {
-                        out.push_str(&format!(
-                            "- {} ({}) line {} id {}\n",
-                            function.name, function.module, function.line, function.id
-                        ));
-                    }
-                }
+                    .map(|function| FileFunction {
+                        id: function.id.clone(),
+                        name: function.name.clone(),
+                        module: function.module.clone(),
+                        line: function.line,
+                    })
+                    .collect::<Vec<_>>();
                 let path = root.join(&id);
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    let total = text.chars().count();
-                    if total > 4_000 {
-                        out.push_str(&format!(
-                            "Source excerpt (first 4000 of {total} characters; not the whole file):\n"
-                        ));
-                    } else {
-                        out.push_str("Source excerpt:\n");
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(text) => Ok(text),
+                    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                        Err("file is not UTF-8 text".to_owned())
                     }
-                    out.push_str(&clip_chars(&text, 4_000));
-                    out.push('\n');
+                    Err(error) => Err(error.to_string()),
+                };
+                RefBlock {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    name: id.clone(),
+                    body: String::new(),
+                    claims: Vec::new(),
+                    goal_id: None,
+                    skill_id: None,
+                    is_scope: false,
+                    is_view: false,
+                    file: Some(FileTarget { functions, text }),
                 }
-                out
             }
-            "goal" => goal_block(store, root, &id)?,
-            "skill" => skill_block(store, root, &id)?,
+            "goal" => {
+                let goal = goal_block(store, root, &id)?;
+                RefBlock {
+                    kind: kind.clone(),
+                    id: goal.id.clone(),
+                    name: goal.title.clone(),
+                    body: goal.body,
+                    claims: Vec::new(),
+                    goal_id: Some(goal.id),
+                    skill_id: None,
+                    is_scope: false,
+                    is_view: false,
+                    file: None,
+                }
+            }
+            "skill" => {
+                let skill = skill_block(store, root, &id)?;
+                RefBlock {
+                    kind: kind.clone(),
+                    id: skill.id.clone(),
+                    name: skill.name.clone(),
+                    body: skill.body,
+                    claims: Vec::new(),
+                    goal_id: None,
+                    skill_id: Some(skill.id),
+                    is_scope: false,
+                    is_view: false,
+                    file: None,
+                }
+            }
             other => return Err(format!("unknown context target kind: {other}")),
         };
-        blocks.push(block.trim().to_owned());
+        blocks.push(block);
     }
+    Ok(blocks)
+}
 
-    let mut out = String::from(
-        "Mentioned context targets:\nTreat these mentioned targets as the subject unless the question says otherwise.\n",
-    );
-    let mut used = 0usize;
-    let mut truncated = false;
-    for (index, block) in blocks.iter().enumerate() {
-        let remaining = CONTEXT_REF_BUDGET.saturating_sub(used);
-        if remaining == 0 {
-            truncated = true;
-            break;
-        }
-        let clipped = clip_chars(block, remaining);
-        let spent = clipped.chars().count();
-        used += spent;
-        out.push('\n');
-        out.push_str(&clipped);
-        out.push('\n');
-        if spent < block.chars().count() {
-            truncated = true;
-            let omitted = blocks.len().saturating_sub(index + 1);
-            out.push_str(&format!(
-                "[context truncated at {CONTEXT_REF_BUDGET} chars; {omitted} more target(s) omitted]\n"
-            ));
-            break;
-        }
+/// Compatibility wrapper: resolves targets to one complete prompt block.
+pub fn resolve_context_refs(
+    store: &Arc<Store>,
+    root: &Path,
+    graph: &FnGraph,
+    scope_label: &str,
+    refs: &[ContextRef],
+) -> Result<String, String> {
+    let blocks = resolve_blocks(store, root, graph, scope_label, refs)?;
+    if blocks.is_empty() {
+        return Ok(String::new());
     }
-    if truncated && !out.contains("[context truncated") {
-        out.push_str(&format!(
-            "[context truncated at {CONTEXT_REF_BUDGET} chars]\n"
-        ));
+    let included = HashSet::new();
+    let coverage = super::sections::Coverage::default();
+    let mut out = String::from(REFS_INTRO);
+    for block in &blocks {
+        let body = match &block.file {
+            Some(target) => render_file_block(&block.id, target, &coverage, false, &included).body,
+            None => block.body.clone(),
+        };
+        out.push('\n');
+        out.push_str(body.trim());
+        out.push('\n');
     }
     Ok(out.trim_end().to_owned())
 }

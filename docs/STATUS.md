@@ -1,5 +1,16 @@
 # fnscope — Current state (updated 2026-12-13)
 
+> **Unified assistant context assembly (2026-12-28, unreleased).** Every assistant turn is
+> assembled once by the typed assembler in `crates/fnscope-server/src/assistant_context`:
+> quotes, explicit targets, selected source, scope index, breadcrumbs, screen snapshot,
+> boundary, goal pointer, focus, reply excerpt and terminal digest are deduplicated
+> line-for-line and nothing is silently clipped. The 40,000-character inline priority budget
+> writes the complete deduped context to a capped (64 MiB) temp spill file named in a
+> `CONTEXT SPILL` header; `AssistantContextSummary` and the UI "Context sent:" title report
+> deduped items, omitted inline sections and the spill. The composer sends typed
+> `quotedRanges` and clears stale `include`/`agentFocus`. Evidence:
+> `docs/features/context-assembly/` (GRILL, PRD-TRD, IMPL, VERIFY), drift D-105, contract §60.
+
 > **v0.18.0 — Agent lifecycle, embodied control and release hardening (2026-12-13).**
 > The agent is now a visible, controllable operator. The turn lifecycle streams over SSE
 > (`ThoughtDelta`, `InterimMessage`, `ActionProposed`, observations, `UiCommand`, `Diagnostics`,

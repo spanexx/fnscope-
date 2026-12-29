@@ -4,8 +4,6 @@ use fnscope_model::{type_name_key, TypeDefinition};
 use fnscope_store::Store;
 use std::path::Path;
 
-use super::clip_chars;
-
 pub(super) fn type_block(store: &Store, root: &Path, definition: &TypeDefinition) -> String {
     let mut out = format!(
         "Context target: {} \"{}\" (id {})\n",
@@ -32,10 +30,7 @@ pub(super) fn type_block(store: &Store, root: &Path, definition: &TypeDefinition
         }
     }
     if !definition.definition.trim().is_empty() {
-        out.push_str(&format!(
-            "Definition:\n{}\n",
-            clip_chars(definition.definition.trim(), 2_000)
-        ));
+        out.push_str(&format!("Definition:\n{}\n", definition.definition.trim()));
     }
     if let Some(source) = &definition.source_file {
         out.push_str(&format!("Source file: `{source}`\n"));
