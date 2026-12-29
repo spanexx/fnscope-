@@ -153,11 +153,13 @@ impl WorkbenchTool {
         let args = &call.args;
         match self.kind {
             Kind::List => {
-                let endpoints = self
+                let endpoint_id = string_arg(args, "endpointId");
+                let scenario_id = string_arg(args, "scenarioId");
+                let mut endpoints = self
                     .store
                     .list_api_endpoints(&self.root)
                     .map_err(|e| e.to_string())?;
-                let scenarios = self
+                let mut scenarios = self
                     .store
                     .list_api_scenarios(&self.root)
                     .map_err(|e| e.to_string())?;
@@ -165,6 +167,18 @@ impl WorkbenchTool {
                     .store
                     .list_auth_profiles(&self.root)
                     .map_err(|e| e.to_string())?;
+                if !endpoint_id.is_empty() {
+                    endpoints.retain(|item| item.id == endpoint_id);
+                    if endpoints.is_empty() {
+                        return Err(format!("unknown endpoint {endpoint_id:?}"));
+                    }
+                }
+                if !scenario_id.is_empty() {
+                    scenarios.retain(|item| item.id == scenario_id || item.name == scenario_id);
+                    if scenarios.is_empty() {
+                        return Err(format!("unknown scenario {scenario_id:?}"));
+                    }
+                }
                 let masked: Vec<Value> = auth.iter().map(AuthProfile::masked).collect();
                 Ok((
                     format!(

@@ -225,11 +225,11 @@ pub fn prepare(input: PrepareInput<'_>) -> Result<Prepared, String> {
         &mut sections,
     );
 
-    if let Some(workbench) = input
+    let live_workbench = input
         .workbench_context
         .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
+        .filter(|text| !text.is_empty());
+    if let Some(workbench) = live_workbench {
         sections.push(Section::new(
             "workbench-context",
             Target::View("api-workbench".to_owned()),
@@ -239,8 +239,7 @@ pub fn prepare(input: PrepareInput<'_>) -> Result<Prepared, String> {
             workbench.to_owned(),
             Vec::new(),
         ));
-    }
-    if let (Some(store), Some(root)) = (input.store, input.root) {
+    } else if let (Some(store), Some(root)) = (input.store, input.root) {
         if let Some(body) = super::workbench::saved_summary(store, root) {
             sections.push(Section::new(
                 "workbench-saved",

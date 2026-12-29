@@ -8,7 +8,7 @@ import WorkbenchHeader, { type WorkbenchTab } from './WorkbenchHeader';
 import WorkbenchTabs from './WorkbenchTabs';
 import * as client from './client';
 import { getUiState, setUiState, subscribeUiState } from '../state/uiState';
-import { buildWorkbenchContext, clearWorkbenchContext, setWorkbenchContext } from './contextBridge';
+import { buildWorkbenchContext, clearWorkbenchContext, getWorkbenchSelection, setWorkbenchContext, subscribeWorkbenchSelection } from './contextBridge';
 import type {
   ApiEndpoint,
   ApiRequestSpec,
@@ -54,6 +54,7 @@ function fingerprint(endpoints: ApiEndpoint[], scenarios: ApiScenario[], auth: A
 export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   const [tab, setTab] = useState<WorkbenchTab>('endpoints');
   const ui = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
+  const workbenchSelection = useSyncExternalStore(subscribeWorkbenchSelection, getWorkbenchSelection, getWorkbenchSelection);
   const liveOperatorOn = ui.liveOperatorEnabled;
   const [endpoints, setEndpoints] = useState<ApiEndpoint[]>([]);
   const [scenarios, setScenarios] = useState<ApiScenario[]>([]);
@@ -87,13 +88,9 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
     };
   }, []);
 
-  useEffect(() => {
-    window.localStorage.setItem(baseKey, baseUrl);
-  }, [baseKey, baseUrl]);
+  useEffect(() => { window.localStorage.setItem(baseKey, baseUrl); }, [baseKey, baseUrl]);
 
-  useEffect(() => {
-    window.localStorage.setItem(varsKey, JSON.stringify(variables));
-  }, [varsKey, variables]);
+  useEffect(() => { window.localStorage.setItem(varsKey, JSON.stringify(variables)); }, [varsKey, variables]);
 
   useEffect(() => {
     let cancelled = false;
@@ -304,6 +301,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   useEffect(() => {
     setWorkbenchContext(
       buildWorkbenchContext({
+        scopeLabel,
         tab,
         baseUrl,
         variables,
@@ -313,9 +311,10 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
         reports,
         loadReport,
         liveOperatorEnabled: liveOperatorOn,
+        selection: workbenchSelection,
       }),
     );
-  }, [tab, baseUrl, variables, endpoints, scenarios, authProfiles, reports, loadReport, liveOperatorOn]);
+  }, [scopeLabel, tab, baseUrl, variables, endpoints, scenarios, authProfiles, reports, loadReport, liveOperatorOn, workbenchSelection]);
 
   useEffect(() => () => clearWorkbenchContext(), []);
 

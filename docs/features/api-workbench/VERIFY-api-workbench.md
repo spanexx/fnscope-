@@ -171,3 +171,22 @@ Browser lane on temp workbench server `4315` (`tests/fixtures/sample_app`, fresh
 - Evidence screenshots to be copied to `.reports/api-workbench/evidence/`; console: only an unrelated
   403 from `/api/terminal/sessions/.../output` observed after closing the workbench (no errors during
   the operator flow).
+
+### Slice 2 - Lean live context, selection/drafts, on-demand detail (stamp 58499f2f25b10894)
+
+Browser lane on temp workbench server `4315` (mock LLM records received prompts):
+- Unsaved endpoint draft edited in the UI (path `/probe`, name `Draft probe`, body `{"secret":"XXXSECRET"}`),
+  dirty indicator present; asked the HUD `What do you see in my workbench?`.
+- Prompt captured by the mock (`role=user`) contains the compact live context, 427 characters:
+  `API workbench live context (you are in the API workbench; use api.* tools instead of shell curl;
+  saved records change live, unsaved drafts need Save): {"open":true,"scope":"Default","tab":"endpoints",
+  "baseUrl":"http://127.0.0.1:3000","vars":{},"sel":{"endpointId":null,"dirty":true,
+  "draft":{"method":"GET","path":"/probe","bodyChars":22}},"counts":{"endpoints":0,"scenarios":0,"auth":0},
+  "endpoints":[],"scenarios":[],"auth":[]}`.
+- Full endpoint body (`XXXSECRET`) is NOT in the prompt; the server-side `API workbench saved records`
+  duplicate block is absent while live context is present (`has_saved=False`).
+- Unit evidence: `cargo test -p fnscope-server workbench` -> 13 passed including
+  `live_workbench_context_replaces_saved_workbench_summary`,
+  `tools_create_inspect_and_delete_scenario_records` (listWorkbench endpointId/scenarioId filters and
+  unknown-record errors); `node --test ui/scripts/test-lib.mjs` -> 251 passed including the bounded
+  context/selection-store test (`<= 2400` chars, secrets/bodies excluded, dedup writes).

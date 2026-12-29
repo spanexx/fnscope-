@@ -102,5 +102,5 @@ the HUD reply/thread extraction; recursive-improvement critics before each commi
 ## Ledger
 
 - Wave 1 (HUD reply visibility): DONE - HUD reply card persists (no 6 s timer), collapsed Reply badge, HUD mini thread, drawer fixed z-130 above workbench; browser lane 4315 verified with mock LLM; UI tests 250 pass; check-ui 291 files; modularity/culture pending commit.
-- Wave 2 (lean context): pending.
+- Wave 2 (lean context): DONE - compact <=2400-char live index with mode sentence, scope, selection/dirty draft summary, endpoint/scenario one-liners and active report; full bodies/actions behind api.listWorkbench({endpointId|scenarioId}); server saved-summary suppressed when live context exists. Browser prompt capture 427 chars, no secret body, no duplicate saved block; Rust 13 tests, UI 251.
 - Wave 3 (operator guards + runStep): pending.
