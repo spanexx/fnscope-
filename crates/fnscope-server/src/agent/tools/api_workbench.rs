@@ -14,6 +14,10 @@ use serde_json::{json, Value};
 
 use crate::{profile_map, run_load, run_scenario, send_request, LoadRequest};
 
+use super::api_workbench_args::{
+    auth_from_args, endpoint_from_args, request_from_args, scenario_from_args, string_arg,
+    variables,
+};
 pub(crate) use super::api_workbench_specs::{is_mutating_suffix, specs};
 
 #[derive(Clone, Copy)]
@@ -27,6 +31,7 @@ enum Kind {
     DeleteAuth,
     Send,
     RunScenario,
+    RunStep,
     LoadTest,
 }
 
@@ -41,7 +46,8 @@ fn spec_for(kind: Kind) -> ToolSpec {
         Kind::DeleteAuth => 6,
         Kind::Send => 7,
         Kind::RunScenario => 8,
-        Kind::LoadTest => 9,
+        Kind::RunStep => 9,
+        Kind::LoadTest => 10,
     };
     specs().swap_remove(index)
 }
@@ -63,85 +69,6 @@ impl Tool for WorkbenchTool {
             Err(error) => ToolResult::failed(error),
         }
     }
-}
-
-fn string_arg<'a>(args: &'a Value, name: &str) -> &'a str {
-    args.get(name).and_then(Value::as_str).unwrap_or("").trim()
-}
-
-fn variables(args: &Value) -> Result<HashMap<String, String>, String> {
-    match args.get("variables") {
-        None | Some(Value::Null) => Ok(HashMap::new()),
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|error| format!("invalid variables: {error}")),
-    }
-}
-
-fn endpoint_from_args(args: &Value) -> Result<ApiEndpoint, String> {
-    let raw = args
-        .get("endpoint")
-        .cloned()
-        .ok_or("endpoint object is required")?;
-    let mut endpoint: ApiEndpoint =
-        serde_json::from_value(raw).map_err(|error| format!("invalid endpoint: {error}"))?;
-    endpoint.request = endpoint.request.clone().normalized();
-    if endpoint.request.path.trim().is_empty() {
-        return Err("endpoint path is required".to_owned());
-    }
-    if endpoint.name.trim().is_empty() {
-        endpoint.name = format!("{} {}", endpoint.request.method, endpoint.request.path);
-    }
-    Ok(endpoint)
-}
-
-fn scenario_from_args(args: &Value) -> Result<ApiScenario, String> {
-    let raw = args
-        .get("scenario")
-        .cloned()
-        .ok_or("scenario object is required")?;
-    let mut scenario: ApiScenario =
-        serde_json::from_value(raw).map_err(|error| format!("invalid scenario: {error}"))?;
-    if scenario.name.trim().is_empty() {
-        scenario.name = "Untitled scenario".to_owned();
-    }
-    for step in &mut scenario.steps {
-        step.request = step.request.clone().normalized();
-        if step.request.path.trim().is_empty() {
-            return Err("every scenario step needs a path".to_owned());
-        }
-        if step.name.trim().is_empty() {
-            step.name = format!("{} {}", step.request.method, step.request.path);
-        }
-    }
-    Ok(scenario)
-}
-
-fn auth_from_args(args: &Value) -> Result<AuthProfile, String> {
-    let raw = args
-        .get("profile")
-        .cloned()
-        .ok_or("profile object is required")?;
-    serde_json::from_value(raw).map_err(|error| format!("invalid auth profile: {error}"))
-}
-
-fn request_from_args(args: &Value, endpoints: &[ApiEndpoint]) -> Result<ApiRequestSpec, String> {
-    if let Some(request) = args.get("request").filter(|value| !value.is_null()) {
-        return serde_json::from_value(request.clone())
-            .map_err(|error| format!("invalid request: {error}"));
-    }
-    if let Some(id) = args
-        .get("endpointId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return endpoints
-            .iter()
-            .find(|endpoint| endpoint.id == id)
-            .map(|endpoint| endpoint.request.clone())
-            .ok_or_else(|| format!("unknown endpoint {id:?}"));
-    }
-    serde_json::from_value(args.clone()).map_err(|error| format!("invalid request: {error}"))
 }
 
 impl WorkbenchTool {
@@ -201,9 +128,22 @@ impl WorkbenchTool {
                 ))
             }
             Kind::UpsertEndpoint => {
+                let endpoint = endpoint_from_args(args)?;
+                if !endpoint.id.trim().is_empty() {
+                    let existing = self
+                        .store
+                        .list_api_endpoints(&self.root)
+                        .map_err(|e| e.to_string())?;
+                    if !existing.iter().any(|item| item.id == endpoint.id) {
+                        return Err(format!(
+                            "unknown endpoint id {:?}; omit id to create a new endpoint",
+                            endpoint.id
+                        ));
+                    }
+                }
                 let saved = self
                     .store
-                    .save_api_endpoint(&self.root, &endpoint_from_args(args)?)
+                    .save_api_endpoint(&self.root, &endpoint)
                     .map_err(|e| e.to_string())?;
                 Ok((
                     format!(
@@ -228,9 +168,31 @@ impl WorkbenchTool {
                 ))
             }
             Kind::UpsertScenario => {
+                let scenario = scenario_from_args(args)?;
+                let existing = self
+                    .store
+                    .list_api_scenarios(&self.root)
+                    .map_err(|e| e.to_string())?;
+                if !scenario.id.trim().is_empty() {
+                    if !existing.iter().any(|item| item.id == scenario.id) {
+                        return Err(format!(
+                            "unknown scenario id {:?}; omit id to create a new scenario",
+                            scenario.id
+                        ));
+                    }
+                } else if let Some(found) = existing
+                    .iter()
+                    .find(|item| item.name.trim().eq_ignore_ascii_case(&scenario.name))
+                {
+                    return Err(format!(
+                        "scenario name {:?} already exists (id {}); include that id in scenario.id to update it instead of creating a duplicate",
+                        scenario.name,
+                        found.id
+                    ));
+                }
                 let saved = self
                     .store
-                    .save_api_scenario(&self.root, &scenario_from_args(args)?)
+                    .save_api_scenario(&self.root, &scenario)
                     .map_err(|e| e.to_string())?;
                 Ok((
                     format!(
@@ -340,6 +302,81 @@ impl WorkbenchTool {
                 let data = serde_json::to_value(&report).map_err(|e| e.to_string())?;
                 Ok((summary, data))
             }
+            Kind::RunStep => {
+                let scenario_id = string_arg(args, "scenarioId");
+                if scenario_id.is_empty() {
+                    return Err("scenarioId is required".to_owned());
+                }
+                let scenarios = self
+                    .store
+                    .list_api_scenarios(&self.root)
+                    .map_err(|e| e.to_string())?;
+                let scenario = scenarios
+                    .into_iter()
+                    .find(|item| item.id == scenario_id || item.name == scenario_id)
+                    .ok_or_else(|| format!("unknown scenario {scenario_id:?}"))?;
+                let step_id = string_arg(args, "stepId");
+                let raw_step_index = args.get("stepIndex").filter(|value| !value.is_null());
+                if !step_id.is_empty() && raw_step_index.is_some() {
+                    return Err("pass either stepId or stepIndex, not both".to_owned());
+                }
+                let step_index = match raw_step_index {
+                    Some(value) => Some(value.as_u64().ok_or_else(|| {
+                        format!("stepIndex must be a non-negative integer (got {value})")
+                    })? as usize),
+                    None => None,
+                };
+                let index = if !step_id.is_empty() {
+                    scenario
+                        .steps
+                        .iter()
+                        .position(|step| step.id == step_id)
+                        .ok_or_else(|| {
+                            format!("unknown stepId {step_id:?} in scenario {:?}", scenario.name)
+                        })?
+                } else if let Some(index) = step_index {
+                    if index >= scenario.steps.len() {
+                        return Err(format!(
+                            "stepIndex {index} out of range ({} steps)",
+                            scenario.steps.len()
+                        ));
+                    }
+                    index
+                } else {
+                    return Err("stepId or stepIndex is required".to_owned());
+                };
+                let step = scenario.steps[index].clone();
+                let step_name = step.name.clone();
+                let single = ApiScenario {
+                    id: scenario.id.clone(),
+                    name: format!("{} step {}", scenario.name, index + 1),
+                    description: scenario.description.clone(),
+                    steps: vec![step],
+                    created_at: scenario.created_at.clone(),
+                    updated_at: scenario.updated_at.clone(),
+                };
+                let profiles = self.profiles()?;
+                let vars = variables(args)?;
+                let report =
+                    run_scenario(&single, string_arg(args, "baseUrl"), &vars, &profiles, true);
+                let summary = format!(
+                    "{} step {} ({}) {} ({} assertions failed)",
+                    scenario.name,
+                    index + 1,
+                    step_name,
+                    if report.ok { "PASS" } else { "FAIL" },
+                    report.assertions_failed
+                );
+                Ok((
+                    summary,
+                    json!({
+                        "scenarioId": scenario.id,
+                        "stepIndex": index,
+                        "stepId": single.steps[0].id,
+                        "report": report,
+                    }),
+                ))
+            }
             Kind::LoadTest => {
                 let endpoints = self
                     .store
@@ -390,6 +427,7 @@ pub(crate) fn register(registry: &mut ToolRegistry, root: PathBuf, store: Arc<St
         Kind::DeleteAuth,
         Kind::Send,
         Kind::RunScenario,
+        Kind::RunStep,
         Kind::LoadTest,
     ] {
         registry.register(Box::new(WorkbenchTool {

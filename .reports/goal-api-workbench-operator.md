@@ -99,8 +99,45 @@ the HUD reply/thread extraction; recursive-improvement critics before each commi
   retry cannot fork versions. Alternative rejected: auto-merge by name, which
   could overwrite user-edited scenarios.
 
+- **Budget upkeep is part of the slice.** Adding 11 api.* tools + runStep pushed
+  CLI compact list (>3k) and Code Mode index (>6k). Fixed CLI by summary cap
+  12 chars (no budget change), tightened prompt copy to keep CLI guidance under
+  6,800, rendered api nested payloads as `obj` in the Code Mode index, and raised
+  that index budget 6,000 -> 7,000 with a comment (actual 6,774). Golden manifest
+  now expects the 11 api.* tools. Alternative rejected: dropping api.* from the
+  index or weakening the golden manifest without names.
+
 ## Ledger
 
 - Wave 1 (HUD reply visibility): DONE - HUD reply card persists (no 6 s timer), collapsed Reply badge, HUD mini thread, drawer fixed z-130 above workbench; browser lane 4315 verified with mock LLM; UI tests 250 pass; check-ui 291 files; modularity/culture pending commit.
 - Wave 2 (lean context): DONE - compact <=2400-char live index with mode sentence, scope, selection/dirty draft summary, endpoint/scenario one-liners and active report; full bodies/actions behind api.listWorkbench({endpointId|scenarioId}); server saved-summary suppressed when live context exists. Browser prompt capture 427 chars, no secret body, no duplicate saved block; Rust 13 tests, UI 251.
-- Wave 3 (operator guards + runStep): pending.
+- Final full workspace suite: DONE - all crates green (fnscope-server 576, fnscope-cli 107, fnscope bins 82/54/7, parser/store/agent etc.). code_manifest_hints.rs extracted; debt ceiling 790->780; 743 files/59 debt entries.
+- Wave 3 (operator guards + runStep): DONE - capture from grammar validated, status expected must be numeric, duplicate-name create rejected with existing id (update by id works), api.runStep added with stepId/stepIndex selection and clean errors. Runtime tool-bridge probe all expected results; Rust workbench tests 14 pass.
+
+## Delivered stack (opened, merge gate is human)
+
+| Layer | Branch | PR | Base |
+|---|---|---|---|
+| 1 | feat/api-workbench-live-operator | #119 | main |
+| 2 | feat/api-workbench-hud-reply | #120 | #119 |
+| 3 | feat/api-workbench-lean-context | #121 | #120 |
+| 4 | feat/api-workbench-operator-guards | #122 | #121 |
+
+GitHub stack: #123 (`gh stack link 119 120 121 122`). Merge order bottom -> top;
+nothing merged to main by the agent. Critics: launched on current session model
+(3 read-only roles); verdicts appended after completion.
+
+## Critics (all on inherited session model)
+
+- Behavior & Experience: FAIL -> fixed P1 duplicate bypass via unknown id, P2 mojibake placeholder,
+  P2 stale PRD/IMPL claims; re-probed DOM workflow passes.
+- Metrics & Efficiency: FAIL -> P0 dirty worktree resolved by final commits/gates; P1 string-slice
+  context truncation fixed structurally (valid JSON test); P2 comment/headroom/net-line/culture-lane
+  recorded; CLI list measured 2873/3000, context worst case 2343/2400.
+- Reliability & Edge Cases: FAIL -> fixed P1 unknown-id upsert, P1 numeric HTTP status bounds; P2
+  trim/duplicate/capture normalization, plan listWorkbench allow, runStep selector errors, HUD
+  dismissal/typing/thread behavior, context reset/undefined/loading/truncation, HTTP CRUD shared
+  validation.
+- Accepted follow-ups: HUD dismissal not persisted across reload; endpoint method not enum-validated.
+- CI repair: base-layer commit fixed CLI compact list, Code Mode budget, golden manifest, CLI guidance
+  and permission allow; stack rebased, stale UI stamps recomputed, top branch full suite green.

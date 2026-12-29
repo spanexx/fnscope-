@@ -120,3 +120,16 @@ Addendum 2026-12-29 (third slice - Live Operator workspace loop, HUD reply visib
   records slipped through tool validation in the live operator test.
   SOURCE: user request "flexible ... know it recognizes that we are in the API
   workspace ... know what we have already ... without bloating the context".
+
+- [agent decision] Adding the api.* tools (11 with runStep) exceeded two global
+  prompt budgets: the CLI `tool list` compact budget (3,000 chars -> shortened
+  per-tool summaries from 20 to 12 chars, still under budget at ~2.9k) and the
+  Code Mode signature index (api nested payload schemas render as `obj` at depth
+  1 instead of expanding; budget raised 6,000 -> 7,000 chars with a comment,
+  actual build description 6,774 chars; golden tool manifest updated to include
+  the 11 api.* names). The system prompt's API workbench sentence and two verbose
+  clauses were tightened so CLI guidance stays under 6,800 chars.
+  WHY: new capabilities must not silently blow prompt budgets; tests stay strict
+  and document the one budget change that follows the 11 added tools.
+  SOURCE: full `cargo test --workspace` failures after slice 3 (`compact list`,
+  `description_fits_the_six_kilobyte_budget`, CLI guidance, golden manifest).

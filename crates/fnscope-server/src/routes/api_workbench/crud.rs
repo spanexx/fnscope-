@@ -48,19 +48,7 @@ fn parse_scenario(body: Value, id_override: Option<String>) -> Result<ApiScenari
     if let Some(id) = id_override {
         scenario.id = id;
     }
-    if scenario.name.trim().is_empty() {
-        scenario.name = "Untitled scenario".to_owned();
-    }
-    for step in &mut scenario.steps {
-        step.request = step.request.clone().normalized();
-        if step.request.path.trim().is_empty() {
-            return Err("every scenario step needs a request path".to_owned());
-        }
-        if step.name.trim().is_empty() {
-            step.name = format!("{} {}", step.request.method, step.request.path);
-        }
-    }
-    Ok(scenario)
+    crate::agent::tools::api_workbench_args::validate_scenario(scenario)
 }
 
 fn parse_auth(body: &Value, existing: Option<AuthProfile>) -> Result<AuthProfile, String> {
@@ -238,11 +226,27 @@ pub(crate) async fn api_create_scenario(
         Ok(scenario) => scenario,
         Err(message) => return bad_request(message),
     };
-    match tokio::task::spawn_blocking(move || store.save_api_scenario(Path::new(&root), &scenario))
-        .await
+    match tokio::task::spawn_blocking(move || -> Result<ApiScenario, String> {
+        let existing = store
+            .list_api_scenarios(Path::new(&root))
+            .map_err(|error| error.to_string())?;
+        if let Some(found) = existing
+            .iter()
+            .find(|item| item.name.trim().eq_ignore_ascii_case(&scenario.name))
+        {
+            return Err(format!(
+                "scenario name {:?} already exists (id {}); update that scenario by id instead of creating a duplicate",
+                scenario.name, found.id
+            ));
+        }
+        store
+            .save_api_scenario(Path::new(&root), &scenario)
+            .map_err(|error| error.to_string())
+    })
+    .await
     {
         Ok(Ok(saved)) => Json(saved).into_response(),
-        Ok(Err(error)) => bad_request(error.to_string()),
+        Ok(Err(error)) => bad_request(error),
         Err(error) => internal("scenario task failed", error),
     }
 }
