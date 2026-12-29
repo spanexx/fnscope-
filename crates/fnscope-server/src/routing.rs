@@ -207,6 +207,40 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
+        .route(
+            "/api/scopes/{id}/api/endpoints",
+            get(api_list_endpoints).post(api_create_endpoint),
+        )
+        .route(
+            "/api/scopes/{id}/api/endpoints/{endpoint_id}",
+            put(api_update_endpoint).delete(api_delete_endpoint),
+        )
+        .route(
+            "/api/scopes/{id}/api/scenarios",
+            get(api_list_scenarios).post(api_create_scenario),
+        )
+        .route(
+            "/api/scopes/{id}/api/scenarios/{scenario_id}",
+            put(api_update_scenario).delete(api_delete_scenario),
+        )
+        .route(
+            "/api/scopes/{id}/api/scenarios/{scenario_id}/run",
+            post(api_run_scenario),
+        )
+        .route(
+            "/api/scopes/{id}/api/auth",
+            get(api_list_auth).post(api_create_auth),
+        )
+        .route(
+            "/api/scopes/{id}/api/auth/{profile_id}",
+            put(api_update_auth).delete(api_delete_auth),
+        )
+        .route("/api/scopes/{id}/api/send", post(api_send))
+        .route("/api/scopes/{id}/api/load", post(api_load))
+        .route(
+            "/api/api-workbench/capabilities",
+            get(api_workbench_capabilities),
+        )
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
         .route(
             "/api/scopes/{id}/assistant/activity",
