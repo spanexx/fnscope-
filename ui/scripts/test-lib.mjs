@@ -355,7 +355,6 @@ const { initialWatcherSelection, watcherErrorMessage } = await bundle(
 );
 const {
   clampStickerClearance,
-  clampStickerOpenRight,
   clampStickerTop,
   normalizeStickerPosition,
   stickerPlacementLayout,
@@ -1004,6 +1003,12 @@ test('live operator reply surface keeps replies readable and threads bounded', (
   assert.match(reply, /data-live-thread-toggle/);
   assert.match(reply, /aria-label="Dismiss reply"/);
   assert.match(reply, /data-live-thread/);
+  assert.match(reply, /import ReactMarkdown from 'react-markdown'/);
+  assert.match(reply, /remarkGfm/);
+  assert.match(reply, /data-live-reply-markdown/);
+  assert.match(reply, /data-live-thread-markdown/);
+  assert.match(hud, /const replyText = showReply && reply \? reply\.content : ''/);
+  assert.match(css, /\.assistant-markdown\.hud-markdown/);
   // The docked assistant is raised above the workbench overlay when opened from the HUD.
   assert.match(workbench, /document\.documentElement\.dataset\.apiWorkbench = 'true'/);
   assert.match(css, /html\[data-api-workbench='true'\] \.ws-assistant-dock\[data-open='true'\]/);
@@ -8385,7 +8390,7 @@ test('sticker placement keeps edge geometry outside and inline geometry inside p
     panelOpen: false,
     panelWidth: 320,
     defaultTop: 132,
-    position: { top: 240, openRight: 500 },
+    position: { top: 240 },
   });
   assert.equal(closed.placement, 'edge');
   assert.deepEqual(closed.style, { top: 240 });
@@ -8398,18 +8403,17 @@ test('sticker placement keeps edge geometry outside and inline geometry inside p
     panelOpen: true,
     panelWidth: 320,
     defaultTop: 132,
-    position: { top: 240, openRight: 500 },
+    position: { top: 240 },
   });
-  assert.deepEqual(movedOpen.style, { top: 240, right: 500 });
+  // Panel-open stickers stay locked to the panel's left edge even after a drag.
+  assert.deepEqual(movedOpen.style, { top: 240, right: 320 });
 
-  assert.deepEqual(normalizeStickerPosition(null), { top: null, openRight: null });
+  assert.deepEqual(normalizeStickerPosition(null), { top: null });
   assert.deepEqual(normalizeStickerPosition({ top: 12.6, openRight: 'bad' }), {
     top: 13,
-    openRight: null,
   });
   assert.equal(clampStickerTop(-20, 800), 8);
   assert.equal(clampStickerTop(900, 800), 764);
-  assert.equal(clampStickerOpenRight(2000, 1000), 952);
 
   const cleared = stickerPlacementLayout({
     inline: false,
@@ -8422,6 +8426,38 @@ test('sticker placement keeps edge geometry outside and inline geometry inside p
   assert.equal(cleared.rootClass.includes('right-0'), false);
   assert.equal(clampStickerClearance(-5, 1000), 0);
   assert.equal(clampStickerClearance(2000, 1000), 952);
+
+  const drag = readFileSync(join(root, 'src/assistant/stickerDrag.ts'), 'utf8');
+  assert.equal(drag.includes('openRight'), false);
+  assert.match(drag, /startY/);
+  assert.equal(drag.includes('startRight'), false);
+});
+
+test('assistant click-away, HUD tasks dropdown and docked stickers are wired', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  const hook = read('src/assistant/useAssistantClickAway.ts');
+  const hud = read('src/assistant/LiveOperatorHud.tsx');
+  const reply = read('src/assistant/LiveOperatorReply.tsx');
+  const parts = read('src/assistant/LiveOperatorParts.tsx');
+  // Full assistant closes on an outside pointerdown but ignores its own dock,
+  // toggle, HUD, stickers and dialogs.
+  assert.match(panel, /useAssistantClickAway\(open, onClose\)/);
+  assert.match(hook, /#fnscope-assistant-dock/);
+  assert.match(hook, /aria-controls="fnscope-assistant-dock"/);
+  assert.match(hook, /\[data-live-operator\]/);
+  assert.match(hook, /\[data-tasks-sticker\]/);
+  assert.match(hook, /\[data-watcher-sticker\]/);
+  assert.match(hook, /window\.addEventListener\('pointerdown', onPointerDown, true\)/);
+  // Tasks open as a dropdown in the reply footer, not as a tall peek above the composer.
+  assert.match(reply, /data-live-tasks-toggle/);
+  assert.match(reply, /data-live-tasks-dropdown/);
+  assert.match(reply, /<PeekTask/);
+  assert.match(hud, /hidePeekForReply/);
+  assert.match(hud, /tasksOpen=\{peekOpen\}/);
+  assert.match(hud, /onToggleTasks=\{\(\) => setPeekOpen\(\(open\) => !open\)\}/);
+  assert.match(parts, /export function HudPeekCard/);
+  assert.match(hud, /<HudPeekCard ticker=\{ticker\}/);
 });
 
 test('markdown preview toggler renders inside markdown file editors', () => {

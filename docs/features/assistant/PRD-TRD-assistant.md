@@ -140,3 +140,24 @@ The default adapter is OpenAI-compatible chat completions:
 5. No configured backend returns 503 and health reports `configured:false`.
 6. The panel renders a setup state and never a fake answer.
 7. Tests use a mock backend; the full suite needs no network or key.
+
+## Click-away, HUD task dropdown and docked stickers (2026-12-29)
+
+- Full assistant: `useAssistantClickAway(open, onClose)` listens for window pointerdown
+  while open; clicks inside `#fnscope-assistant-dock`, the assistant toggle
+  (`aria-controls="fnscope-assistant-dock"`), `[data-live-operator]`, task/watcher
+  stickers and `[role="dialog"]` are ignored; any other click closes the panel.
+- HUD reply footer: when `ticker.tasks` is non-empty, `HudReplySurface` renders a
+  `Tasks {done}/{total}` toggle (`data-live-tasks-toggle`) controlling a scrollable
+  dropdown (`data-live-tasks-dropdown`, max 200px). While an expanded reply card is
+  visible the tall peek card is suppressed (`hidePeekForReply`); the peek card stays
+  for collapsed/no-reply progress.
+- Sticker placement: `stickerPlacementLayout` pins open-panel stickers to
+  `right = panelWidth` regardless of stored horizontal offsets; closed stickers stay
+  at viewport right or rightClearance. `useStickerDrag` records only `top`; legacy
+  `openRight` values are ignored by `normalizeStickerPosition`.
+
+- HUD markdown preview: `LiveOperatorReply.tsx` renders assistant reply and thread
+  assistant turns through `ReactMarkdown` with `remarkGfm`, with `data-live-reply-markdown`
+  and `data-live-thread-markdown` hooks; user messages stay plain pre-wrap; HUD passes
+  `reply.content` to the surface and compact styling lives in `.hud-markdown`.

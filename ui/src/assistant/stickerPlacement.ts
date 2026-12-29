@@ -1,14 +1,14 @@
 /**
- * Pure sticker placement: docked/closed stickers stay on the panel's outer edge
- * (or viewport right edge), while floating and pop-out panels pin them inside
- * the panel's left edge with popovers opening to the right.
+ * Pure sticker placement: edge stickers always dock to the assistant panel's
+ * left edge when it is open, and to the viewport right edge (or just left of
+ * an open file-editor drawer) when it is closed. Only the vertical position is
+ * draggable; floating and pop-out panels pin stickers inline inside the panel.
  */
 export interface StickerPosition {
   top: number | null;
-  openRight: number | null;
 }
 
-export const DEFAULT_STICKER_POSITION: StickerPosition = { top: null, openRight: null };
+export const DEFAULT_STICKER_POSITION: StickerPosition = { top: null };
 
 export interface StickerPlacementInput {
   inline: boolean;
@@ -37,20 +37,17 @@ export function normalizeStickerPosition(value: unknown): StickerPosition {
     return { ...DEFAULT_STICKER_POSITION };
   }
   const record = value as Record<string, unknown>;
-  const rounded = (input: unknown) =>
-    typeof input === 'number' && Number.isFinite(input) ? Math.round(input) : null;
-  return { top: rounded(record.top), openRight: rounded(record.openRight) };
+  const top =
+    typeof record.top === 'number' && Number.isFinite(record.top)
+      ? Math.round(record.top)
+      : null;
+  return { top };
 }
 
 /** Keeps a dragged sticker inside the viewport with a small edge margin. */
 export function clampStickerTop(top: number, viewportHeight: number): number {
   const max = Math.max(STICKER_MARGIN, viewportHeight - STICKER_MIN_HEIGHT - STICKER_MARGIN);
   return Math.min(Math.max(STICKER_MARGIN, Math.round(top)), Math.round(max));
-}
-
-/** Keeps a dragged open-panel sticker inside the viewport. */
-export function clampStickerOpenRight(right: number, viewportWidth: number): number {
-  return Math.min(Math.max(0, Math.round(right)), Math.max(0, Math.round(viewportWidth - 48)));
 }
 
 /** Clamps a drawer-clearance offset so the sticker stays reachable. */
@@ -84,11 +81,10 @@ export function stickerPlacementLayout({
   const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const top = clampStickerTop(position?.top ?? defaultTop, viewportHeight);
-  const clearance = clampStickerClearance(rightClearance, viewportWidth);
   if (!panelOpen) {
-    // Closed assistant: horizontal position stays pinned to the viewport right
-    // edge, or just left of an open file-editor drawer so code is never covered.
-    // Only the vertical position is user-draggable in this state.
+    const clearance = clampStickerClearance(rightClearance, viewportWidth);
+    // Closed assistant: pinned to the viewport right edge, or just left of an
+    // open file-editor drawer so code is never covered. Only vertical drag.
     return {
       placement: 'edge',
       rootClass:
@@ -101,7 +97,9 @@ export function stickerPlacementLayout({
       draggable: true,
     };
   }
-  const right = Math.max(0, Math.round(position?.openRight ?? panelWidth));
+  // Open assistant: pinned to the panel's left edge regardless of any stored
+  // horizontal offset; dragging only changes the vertical position.
+  const right = clampStickerClearance(panelWidth, viewportWidth);
   return {
     placement: 'edge',
     rootClass: 'fixed z-30 flex items-start',

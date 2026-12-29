@@ -56,3 +56,30 @@ Q: What is out of scope?
 A: Whole-repository summarisation, autonomous multi-hop traversal, code editing, telemetry, and executing functions from the assistant.
 WHY: Each would either overload the model or break the local-first, read-only contract.
 SOURCE: user request; project ethos.
+
+Addendum 2026-12-29 (click-away, tasks dropdown, docked stickers):
+- [agent decision] The full assistant panel closes when a pointer lands outside it
+  (and outside its toggle, Live Operator HUD, task/watcher stickers and dialogs).
+  WHY: the user asked that clicking away close it without manual X.
+  SOURCE: user request "lets make sure the full assistant closes when we click away from it".
+- [agent decision] Live tasks no longer expand as a tall peek above the HUD composer
+  when a reply card is visible; the reply footer gets a compact Tasks N/M dropdown
+  (scrolling list) and the floating peek card remains for no-reply/collapsed states.
+  WHY: the tall tasks card blocked the composer; the reply footer already hosts Thread
+  and Full assistant.
+  SOURCE: user request "the tasks is kinda blocking me, add task dropdown at [reply header]".
+- [agent decision] Edge stickers (Tasks, Watchers) stay locked horizontally: they dock
+  to the assistant panel's left edge when open, or the viewport right edge / drawer
+  clearance when closed. Dragging moves only vertically; persisted old horizontal
+  offsets are ignored.
+  WHY: users could drag a sticker loose from the panel and leave it floating over
+  content; the requirement is movable vertically but always stuck to the side.
+  SOURCE: user request "i wanted the sticker to be moveable but always sticks to the
+  side of the assistant panel when its open or at the side of the right side when closed".
+
+- [agent decision] HUD replies and the HUD thread render operator messages with
+  ReactMarkdown + remark-gfm inside `.assistant-markdown.hud-markdown` (compact
+  table/list/code styling with horizontal table scroll); the HUD passes raw reply
+  content instead of the plain spoken summary.
+  WHY: user screenshot showed raw markdown table pipes in the operator reply.
+  SOURCE: user report "the operator seem not to have a Markdown preview".

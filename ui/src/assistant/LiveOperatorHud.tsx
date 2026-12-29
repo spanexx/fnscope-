@@ -18,7 +18,6 @@ import {
   clampHudPosition,
   defaultHudPosition,
   hudPanelLayout,
-  hudPresentationText,
   hudThreadTurns,
   hudVisible,
   isHudDrag,
@@ -35,7 +34,7 @@ import {
 import { useAssistant } from './AssistantProvider';
 import AssistantComposer from './AssistantComposer';
 import PendingQueue from './PendingQueue';
-import { PeekTask, StatusIcon } from './LiveOperatorParts';
+import { HudPeekCard, StatusIcon } from './LiveOperatorParts';
 import { HudReplySurface } from './LiveOperatorReply';
 import { LIVE_OPERATOR_OPEN_EVENT } from '../state/quoteReveal';
 import OperatorMark from '../components/OperatorMark';
@@ -120,7 +119,7 @@ export default function LiveOperatorHud({
   const reply = latestReply(assistant.turns);
   const chips = reply?.actions ?? [];
   const showReply = Boolean(expanded && reply && dismissedId !== reply.id);
-  const replyText = showReply && reply ? hudPresentationText(reply.content) : '';
+  const replyText = showReply && reply ? reply.content : '';
   const threadTurns = hudThreadTurns(assistant.turns);
   const replyBadge = !expanded && reply && dismissedId !== reply.id ? reply : null;
 
@@ -298,53 +297,13 @@ export default function LiveOperatorHud({
       Boolean(showReply && reply) ||
       Boolean(assistant.error) ||
       assistant.listening);
-  const showPeek = peekOpen && Boolean(ticker);
+  const replyTasks = ticker?.tasks ?? [];
+  // When a reply card is visible, tasks live in its compact footer dropdown
+  // instead of a tall peek card above the composer.
+  const hidePeekForReply = Boolean(expanded && showReply && reply);
+  const showPeek = peekOpen && Boolean(ticker) && !hidePeekForReply;
   const hasUpperContent = hasFloat || showPeek;
 
-  const peekCard = ticker ? (
-    <div
-      data-live-peek
-      role="dialog"
-      aria-label={`Live progress for ${ticker.scopeId}`}
-      className="rounded-xl border border-line/80 bg-surface/95 px-2.5 py-2 text-ink shadow-[0_10px_30px_rgba(0,0,0,0.24)] backdrop-blur"
-    >
-      <div className="mb-1.5 flex items-center gap-1.5">
-        <StatusIcon status={ticker} />
-        <span className="font-mono text-[11.5px] text-faint">#{ticker.scopeId}</span>
-        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">
-          {ticker.label}
-        </span>
-      </div>
-      {ticker.tasks.length ? (
-        <ul aria-label="Live tasks" className="mb-1.5 max-h-40 space-y-0.5 overflow-y-auto overscroll-contain">
-          {ticker.tasks.map((task) => (
-            <PeekTask key={task.id} task={task} />
-          ))}
-        </ul>
-      ) : null}
-      {ticker.recent.length ? (
-        <ul
-          aria-label="Latest events"
-          className="space-y-1 border-t border-line/60 pt-1.5"
-        >
-          {ticker.recent.map((step) => (
-            <li key={step.id} data-peek-step={step.state} className="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.5]">
-              <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-faint" aria-hidden="true" />
-              <span className="min-w-0 break-words text-muted">
-                <span className="font-medium text-ink">{step.label}</span>
-                {step.summary || step.detail ? (
-                  <span className="text-faint">
-                    {' '}
-                    {'\u00b7'} {step.summary || step.detail.split('\n')[0]}
-                  </span>
-                ) : null}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  ) : null;
 
   return (
     <div
@@ -389,12 +348,15 @@ export default function LiveOperatorHud({
                   listening={assistant.listening}
                   thread={threadTurns}
                   threadOpen={threadOpen}
+                  tasks={replyTasks}
+                  tasksOpen={peekOpen}
                   onToggleThread={() => setThreadOpen((open) => !open)}
+                  onToggleTasks={() => setPeekOpen((open) => !open)}
                   onDismiss={dismissReply}
                   onOpenDrawer={() => onExpand(latestReplySeq(assistant.turns))}
                 />
               ) : null}
-              {showPeek ? peekCard : null}
+              {showPeek && ticker ? <HudPeekCard ticker={ticker} /> : null}
             </div>
           ) : null}
 
@@ -503,7 +465,7 @@ export default function LiveOperatorHud({
           className={`absolute ${panel.placeBelow ? 'top-[52px]' : 'bottom-[52px]'} ${sideClass}`}
           style={{ width: Math.min(320, panel.width) }}
         >
-          {peekCard}
+          {ticker ? <HudPeekCard ticker={ticker} /> : null}
         </div>
       ) : null}
 

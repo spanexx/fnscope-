@@ -1,8 +1,11 @@
 import React from 'react';
-import { ArrowUpRight, MessageSquare, ShieldAlert, X } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { ArrowUpRight, ChevronDown, ChevronUp, ListChecks, MessageSquare, ShieldAlert, X } from 'lucide-react';
 import type { ActionChip } from './actions';
+import type { ScopeTask } from './agentEvents';
 import type { Turn } from './AssistantProvider';
-import { hudPresentationText } from './hud';
+import { PeekTask } from './LiveOperatorParts';
 
 export interface HudReplySurfaceProps {
   configured: boolean | null;
@@ -14,7 +17,10 @@ export interface HudReplySurfaceProps {
   listening: boolean;
   thread: Turn[];
   threadOpen: boolean;
+  tasks: ScopeTask[];
+  tasksOpen: boolean;
   onToggleThread: () => void;
+  onToggleTasks: () => void;
   onDismiss: () => void;
   onOpenDrawer: () => void;
 }
@@ -33,11 +39,16 @@ export function HudReplySurface({
   listening,
   thread,
   threadOpen,
+  tasks,
+  tasksOpen,
   onToggleThread,
+  onToggleTasks,
   onDismiss,
   onOpenDrawer,
 }: HudReplySurfaceProps) {
   const showThread = Boolean(reply && threadOpen && thread.length > 0);
+  const showTasks = Boolean(reply && tasksOpen && tasks.length > 0);
+  const doneTasks = tasks.filter((task) => task.status === 'completed').length;
   return (
     <div
       data-live-reply-surface
@@ -72,18 +83,27 @@ export function HudReplySurface({
               <span className="mb-0.5 block font-mono text-[9.5px] uppercase tracking-[0.08em] text-faint">
                 {turn.role === 'user' ? 'You' : 'Operator'}
               </span>
-              <span className="whitespace-pre-wrap break-words">
-                {turn.role === 'assistant'
-                  ? hudPresentationText(turn.content) || turn.content
-                  : turn.content}
-              </span>
+              {turn.role === 'assistant' ? (
+                <div
+                  data-live-thread-markdown
+                  className="assistant-markdown hud-markdown min-w-0 break-words"
+                >
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
+                </div>
+              ) : (
+                <span className="whitespace-pre-wrap break-words">{turn.content}</span>
+              )}
             </li>
           ))}
         </ol>
       ) : replyText ? (
-        <p aria-live="polite" className="whitespace-pre-wrap text-[12.5px] leading-[1.5] text-ink">
-          {replyText}
-        </p>
+        <div
+          aria-live="polite"
+          data-live-reply-markdown
+          className="assistant-markdown hud-markdown min-w-0 break-words"
+        >
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{replyText}</ReactMarkdown>
+        </div>
       ) : null}
       {error ? (
         <p role="alert" className="whitespace-pre-wrap text-[12px] leading-5 text-err">
@@ -132,8 +152,41 @@ export function HudReplySurface({
           {'Listening\u2026 click the mic to stop'}
         </p>
       ) : null}
+      {showTasks ? (
+        <div
+          id="live-operator-tasks"
+          data-live-tasks-dropdown
+          className="mt-2 max-h-[200px] overflow-y-auto overscroll-contain rounded-lg border border-line/70 bg-bg/55 p-2"
+        >
+          <ul aria-label="Live tasks" className="space-y-0.5">
+            {tasks.map((task) => (
+              <PeekTask key={task.id} task={task} />
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {reply ? (
         <div className="mt-2 flex items-center gap-1 border-t border-line/50 pt-1.5">
+          {tasks.length > 0 ? (
+            <button
+              type="button"
+              data-live-tasks-toggle
+              aria-expanded={tasksOpen}
+              aria-controls="live-operator-tasks"
+              aria-label={tasksOpen ? 'Hide tasks' : 'Show tasks'}
+              title={tasksOpen ? 'Hide tasks' : 'Show tasks'}
+              onClick={onToggleTasks}
+              className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[11px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              <ListChecks className="h-3 w-3" aria-hidden="true" />
+              Tasks {doneTasks}/{tasks.length}
+              {tasksOpen ? (
+                <ChevronDown className="h-3 w-3 text-faint" aria-hidden="true" />
+              ) : (
+                <ChevronUp className="h-3 w-3 text-faint" aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             data-live-thread-toggle={showThread ? 'open' : 'closed'}
