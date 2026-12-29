@@ -1,10 +1,10 @@
 //! Compact typed signature index for Code Mode, rendered from the live registry.
-//!
 //! The model writes one script against dozens of tools, so it must not guess
 //! parameter shapes; a hand-written list would drift from the catalog on the
 //! first schema change. Every line here is derived from `ToolSpec.parameters`,
 //! which makes the index this turn's truth by construction.
 
+use super::code_manifest_hints::return_hint;
 use fnscope_agent::{ToolOrigin, ToolRegistry, ToolSpec};
 use serde_json::Value;
 
@@ -88,7 +88,19 @@ fn namespace_of(name: &str) -> &str {
 
 /// One signature line with its return hint, mutating marker and UI-only marker.
 fn render_tool(spec: &ToolSpec, origin: Option<ToolOrigin>) -> String {
-    let mut line = format!("fnscope.{}({})", spec.name, render_params(&spec.parameters));
+    // API workbench payloads are nested records described by the tool schema and
+    // the workbench context; render only their top-level arguments so the Code
+    // Mode index keeps room for every other tool.
+    let base_depth = if namespace_of(&spec.name) == "api" {
+        2
+    } else {
+        0
+    };
+    let mut line = format!(
+        "fnscope.{}({})",
+        spec.name,
+        render_params_at(&spec.parameters, base_depth)
+    );
     if let Some(hint) = return_hint(&spec.name) {
         line.push(' ');
         line.push_str(hint);
@@ -102,39 +114,14 @@ fn render_tool(spec: &ToolSpec, origin: Option<ToolOrigin>) -> String {
     line
 }
 
-/// Compact return-shape hints for tools whose handlers wrap their payload.
-///
-/// `ToolSpec` has no output schema, so the input index alone still lets a model
-/// guess whether `listSchemas` returns an array or `{schemas}`. Each hint below
-/// was read from the Rust handler's `ToolResult::done` data and is kept beside
-/// the registry renderer, never duplicated into a hand-maintained input list.
-/// Only workflow-critical read/list/result shapes are annotated.
-fn return_hint(name: &str) -> Option<&'static str> {
-    match name {
-        "blueprint.listSchemas" => Some("->{schemas:Schema[]}"),
-        "blueprint.listDrafts" => Some("->{drafts:Draft[]}"),
-        "blueprint.getSchema" => Some("->{schemaId,schema:Schema}"),
-        "blueprint.getDraft" => Some("->{fnId,draft:Draft}"),
-        "blueprint.upsertSchema" => Some("->{schemaId,name,status,fieldCount,relationCount}"),
-        "blueprint.upsertDraft" => Some("->{fnId,name,status,stepCount,edgeCount}"),
-        // `blueprint.upsertEdge` is the same handler; the wireEdge hint covers it.
-        "blueprint.wireEdge" => Some("->{fnId,name,edgeId,targetKind,targetId,kind}"),
-        "workspace.generateCode" => {
-            Some("->{dryRun,files,created,updated,blocked} dryRun defaults true; false writes")
-        }
-        "workspace.read_file" => Some("->{path,text,truncated}"),
-        "workspace.list_dir" => Some("->{entries:str[]}"),
-        "workspace.checkBlueprint" => Some("->{findings:Finding[],checked}"),
-        "workspace.inspectBlueprint" => Some("->{issues,checked}"),
-        "plan.upsert" => Some("->{planId,title,patchCount}"),
-        "tools.discover" => Some("->{tools,missing}"),
-        _ => None,
-    }
-}
-
 /// Renders the top-level arguments; the top level is never capped because the
 /// model must see every argument name and which ones are required.
 fn render_params(schema: &Value) -> String {
+    render_params_at(schema, 0)
+}
+
+/// Same as `render_params` with a starting structural depth for compact namespaces.
+fn render_params_at(schema: &Value, base_depth: usize) -> String {
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
         return String::new();
     };
@@ -145,7 +132,7 @@ fn render_params(schema: &Value) -> String {
         Some(object) => required_names(object),
         None => Vec::new(),
     };
-    let parts = render_properties(properties, &required, schema, 0, usize::MAX);
+    let parts = render_properties(properties, &required, schema, base_depth, usize::MAX);
     format!("{{{}}}", parts.join(","))
 }
 
@@ -547,14 +534,17 @@ mod tests {
     }
 
     #[test]
-    fn description_fits_the_six_kilobyte_budget() {
+    fn description_fits_the_seven_kilobyte_budget() {
         let registry = test_registry();
         let index_chars = signature_index(&registry, &[]).chars().count();
         for mode in ["build", "plan"] {
             let text = code_run_description(&registry, mode, &[]);
             let chars = text.chars().count();
+            // 11 api.* workbench tools add nested record arguments; the full build
+            // description stays under 7k (measured index ~6.1k, total ~6.8k) while
+            // full payload schemas remain on describe/validation.
             assert!(
-                chars <= 6_000,
+                chars <= 7_000,
                 "{mode} description is {chars} chars (index {index_chars})"
             );
             let home_prefix = format!("/{}/", "home");

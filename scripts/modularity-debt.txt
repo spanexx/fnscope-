@@ -46,7 +46,7 @@ ui/src/views/schema/SchemaLayer.tsx	1192	size
 ui/src/views/SplitSelection.tsx	535	size
 ui/src/views/StorySelection.tsx	469	size
 crates/fnscope-server/src/agent/catalog.rs	1091	size
-crates/fnscope-server/src/agent/code_manifest.rs	790	size
+crates/fnscope-server/src/agent/code_manifest.rs	780	size
 crates/fnscope-server/src/agent/code_mode.rs	2592	size
 crates/fnscope-server/src/agent/mcp_bridge.rs	943	size
 crates/fnscope-server/src/agent/model.rs	1325	size

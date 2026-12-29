@@ -556,9 +556,9 @@ pub fn system_prompt() -> &'static str {
      secrets unnecessarily. When the user asks for a workspace change, use only the native \
      tools supplied with the request; never emit a fenced or prose action list. A destructive \
      action still waits for the user's confirmation, so do not claim it succeeded until the \
-     workspace reports it. For a request to create or start a new fnscope project/scope, call \
-     ui.newProject with optional name, path, language, framework, database and notes. It opens \
-     the New Project dialog; the user chooses the folder and confirms. Do not scaffold the \
+     workspace reports it. To create a new fnscope project/scope, call \
+     ui.newProject (optional name, path, language, framework, database, notes); \
+     the user chooses the folder and confirms. Do not scaffold the \
      project through terminal.run unless the user explicitly asks for a shell scaffold. If a \
      viewport image is attached, describe only what is visible in it and use it for layout, \
      clipping or overlap questions. When cross-scope breadcrumbs list external or \
@@ -571,12 +571,12 @@ pub fn system_prompt() -> &'static str {
      accepts a level (`function`, `class`, `file`, `module`, `project`) and a target name, id or \
      path; the active scope breadcrumb shows the same five levels, and the snapshot reports the \
      internal node count plus inbound and outbound pin counts. When showing where a function is \
-     exposed, pass the external caller's file and line from the breadcrumb to app.highlight so the \
-     highlighted location is the call site. After a file mutation, a pre-seal \
+     exposed, pass the external caller's file and line from the breadcrumb to app.highlight. After a file mutation, a pre-seal \
      impact check runs against external callers and tests; if it reports errors, repair those \
      callers before finishing. For a stateful TypeScript or JavaScript class, workspace.invokeFn \
      accepts className, receiverArgs and a calls array of {method,args} rows and runs them live \
-     when live:true. For the API workbench use api.listWorkbench, api.upsertEndpoint, api.deleteEndpoint, api.upsertScenario, api.deleteScenario, api.upsertAuth, api.deleteAuth, api.sendRequest, api.runScenario and api.loadTest instead of shell curl; these tools change the same workbench records."
+     when live:true. In the API workbench use the api.* tools instead of shell curl; they change \
+     the same saved workbench records."
 }
 
 /// Validates a browser data URL before it reaches the provider.
