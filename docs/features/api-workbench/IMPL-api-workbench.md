@@ -42,13 +42,14 @@ UI (`ui/src/apiworkbench/`):
 
 ## Second slice — assistant full power, context, modern playground, motion
 Files added:
-- `crates/fnscope-server/src/agent/tools/api_workbench.rs` — 10 `api.*` tool handlers.
+- `crates/fnscope-server/src/agent/tools/api_workbench.rs` — 11 `api.*` tool handlers (10 in second slice; `api.runStep` added in third).
+- `crates/fnscope-server/src/agent/tools/api_workbench_args.rs` — shared scenario/endpoint argument parsing and capture/assertion validation.
 - `crates/fnscope-server/src/agent/tools/api_workbench_specs.rs` — catalog schemas + mutating classifier.
 - `crates/fnscope-server/src/agent/tools/api_workbench_tests.rs` — tool + context tests.
-- `crates/fnscope-server/src/assistant_context/workbench.rs` — saved workbench context section.
-- `ui/src/apiworkbench/contextBridge.ts` — live workbench state → assistant request.
-- `ui/src/apiworkbench/WorkbenchHeader.tsx` — glass top bar, icon-only tabs/actions.
-- `ui/src/apiworkbench/WorkbenchAssistant.tsx` — docked assistant in the workbench.
+- `crates/fnscope-server/src/assistant_context/workbench.rs` — saved workbench context section (fallback when no live context).
+- `ui/src/apiworkbench/contextBridge.ts` — compact live workbench index + selection store.
+- `ui/src/apiworkbench/WorkbenchHeader.tsx` — flat plan header, icon-only actions.
+- `ui/src/apiworkbench/WorkbenchTabs.tsx`, `resizable.tsx`, `LiveOperatorReply.tsx` — icon rail tabs, resizable sidebars, HUD reply/thread (third slice; embedded `WorkbenchAssistant.tsx` was removed and never ships).
 Files changed:
 - `agent/tools/mod.rs`, `agent/catalog.rs`, `agent/run/mod.rs`, `agent/opencode.rs`,
   `agent/permission.rs` (via classifier), `assistant.rs`, `assistant_context/*`,
@@ -66,9 +67,8 @@ Files changed:
   responses; OS keyring is a follow-up.
 - Load workers are OS threads (ureq is blocking) capped at 256 to keep the local
   server predictable.
-- Assistant tool registration is deferred: adding tools requires touching three
-  debt-ceilinged catalog/permission/model files; routes and UI are the contract
-  surface for this slice.
+- Assistant tool registration is no longer deferred: the catalog registers all 11
+  `api.*` tools through `agent/tools/api_workbench.rs` and the mutating classifier.
 
 ## Third slice - Live Operator visibility, lean context, tool guards
 Files added:

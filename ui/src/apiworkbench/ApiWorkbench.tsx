@@ -8,7 +8,7 @@ import WorkbenchHeader, { type WorkbenchTab } from './WorkbenchHeader';
 import WorkbenchTabs from './WorkbenchTabs';
 import * as client from './client';
 import { getUiState, setUiState, subscribeUiState } from '../state/uiState';
-import { buildWorkbenchContext, clearWorkbenchContext, getWorkbenchSelection, setWorkbenchContext, subscribeWorkbenchSelection } from './contextBridge';
+import { buildWorkbenchContext, clearWorkbenchContext, getWorkbenchSelection, resetWorkbenchSelection, setWorkbenchContext, subscribeWorkbenchSelection } from './contextBridge';
 import type {
   ApiEndpoint,
   ApiRequestSpec,
@@ -73,10 +73,10 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   const [baseUrl, setBaseUrl] = useState(() => window.localStorage.getItem(baseKey) || 'http://127.0.0.1:3000');
   const [variables, setVariables] = useState<Record<string, string>>(() => readJson(varsKey, {}));
   const lastServerKey = useRef('');
-
   useEffect(() => {
     setBaseUrl(window.localStorage.getItem(baseKey) || 'http://127.0.0.1:3000');
     setVariables(readJson(varsKey, {}));
+    resetWorkbenchSelection();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeId]);
 
@@ -299,6 +299,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   const activeAuthNames = authProfiles.map((profile) => profile.name).slice(0, 2).join(' · ');
 
   useEffect(() => {
+    if (loading || error) { setWorkbenchContext(''); return; }
     setWorkbenchContext(
       buildWorkbenchContext({
         scopeLabel,
@@ -314,7 +315,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
         selection: workbenchSelection,
       }),
     );
-  }, [scopeLabel, tab, baseUrl, variables, endpoints, scenarios, authProfiles, reports, loadReport, liveOperatorOn, workbenchSelection]);
+  }, [scopeLabel, tab, baseUrl, variables, endpoints, scenarios, authProfiles, reports, loadReport, liveOperatorOn, workbenchSelection, loading, error]);
 
   useEffect(() => () => clearWorkbenchContext(), []);
 

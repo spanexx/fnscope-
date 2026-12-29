@@ -95,17 +95,20 @@ Mutating tools are classified through `tool_is_mutating` (full access executes;
 limited asks; plan denies), and every handler calls the same engine/store methods
 as the HTTP routes.
 
-Assistant context:
-- `AssistantRequest.workbenchContext` carries live UI state (tab, baseUrl,
-  variables, endpoints, scenarios, auth profiles, last scenario reports, last
-  load report) while the workbench is mounted; assembled as a prompt section.
-- `assistant_context/workbench.rs` always adds saved workbench records from the
-  store (method/path/name for endpoints, scenarios + steps, masked auth names),
-  so even a closed workbench is known to the assistant.
-- The workbench embeds `AssistantPanel` in a right dock; the Sparkles header icon
-  toggles it. Live Operator HUD sits above the overlay (`z-[120]`).
-- While the assistant dock is open, the workbench polls records every 2.5 s by
-  fingerprint and refreshes when the assistant created or changed them.
+Assistant context (third-slice update):
+- `AssistantRequest.workbenchContext` carries a compact bounded live index (<= 2400
+  chars: tab, baseUrl, variables, endpoint/scenario index lines, selection + dirty
+  draft summary, active scenario verdict) while the workbench is mounted; full
+  bodies/assertions stay on demand via `api.listWorkbench({endpointId|scenarioId})`.
+- `assistant_context/workbench.rs` adds saved workbench records from the store
+  (method/path/name for endpoints, scenarios + steps, masked auth names) only when
+  no live workbench context is present, so the prompt never carries both.
+- No embedded AssistantPanel exists in the workbench (superseded by the third
+  slice): the Live Operator HUD is the only operator surface there; its "Full
+  assistant" action opens the docked drawer fixed above the workbench overlay
+  (`html[data-api-workbench]`, z-130 > overlay z-88).
+- While the workbench is open, records poll every 2.5 s by fingerprint and refresh
+  when the assistant created or changed them.
 
 Workbench UX addendum:
 - Steps: drag handle (HTML5 DnD), move up/down icon buttons, expand/minimize

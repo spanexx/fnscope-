@@ -113,3 +113,16 @@ the HUD reply/thread extraction; recursive-improvement critics before each commi
 - Wave 2 (lean context): DONE - compact <=2400-char live index with mode sentence, scope, selection/dirty draft summary, endpoint/scenario one-liners and active report; full bodies/actions behind api.listWorkbench({endpointId|scenarioId}); server saved-summary suppressed when live context exists. Browser prompt capture 427 chars, no secret body, no duplicate saved block; Rust 13 tests, UI 251.
 - Final full workspace suite: DONE - all crates green (fnscope-server 576, fnscope-cli 107, fnscope bins 82/54/7, parser/store/agent etc.). code_manifest_hints.rs extracted; debt ceiling 790->780; 743 files/59 debt entries.
 - Wave 3 (operator guards + runStep): DONE - capture from grammar validated, status expected must be numeric, duplicate-name create rejected with existing id (update by id works), api.runStep added with stepId/stepIndex selection and clean errors. Runtime tool-bridge probe all expected results; Rust workbench tests 14 pass.
+
+## Delivered stack (opened, merge gate is human)
+
+| Layer | Branch | PR | Base |
+|---|---|---|---|
+| 1 | feat/api-workbench-live-operator | #119 | main |
+| 2 | feat/api-workbench-hud-reply | #120 | #119 |
+| 3 | feat/api-workbench-lean-context | #121 | #120 |
+| 4 | feat/api-workbench-operator-guards | #122 | #121 |
+
+GitHub stack: #123 (`gh stack link 119 120 121 122`). Merge order bottom -> top;
+nothing merged to main by the agent. Critics: launched on current session model
+(3 read-only roles); verdicts appended after completion.

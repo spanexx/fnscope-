@@ -286,7 +286,7 @@ export default function LiveOperatorHud({
   const send = () => {
     const text = assistant.question.trim();
     if (!text || assistant.configured === false || !assistant.scope) return;
-    dismissReply();
+    setThreadOpen(false);
     void assistant.ask(text);
   };
 
@@ -406,7 +406,6 @@ export default function LiveOperatorHud({
               formLabel="Live Operator composer"
               value={assistant.question}
               onChange={(next) => {
-                dismissReply();
                 assistant.setQuestion(next);
               }}
               onSubmit={send}
@@ -414,7 +413,7 @@ export default function LiveOperatorHud({
                 assistant.configured === false
                   ? 'Configure a model backend first'
                   : assistant.scope
-                    ? 'Tell fnscope what to changeâ€¦'
+                    ? 'Tell fnscope what to change\u2026'
                     : 'Open a project first'
               }
               ariaLabel={workbenchNote ? 'API workbench Live Operator' : assistant.fn ? `Ask about ${assistant.fn.name}` : 'Live Operator question'}

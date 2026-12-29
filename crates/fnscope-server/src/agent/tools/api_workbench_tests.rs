@@ -230,10 +230,34 @@ fn scenario_tools_validate_captures_assertions_duplicates_and_run_step() {
     assert!(
         bad_assertion
             .summary
-            .contains("status assertion expected must be a number"),
+            .contains("status assertion expected must be an integer HTTP status"),
         "{}",
         bad_assertion.summary
     );
+
+    let float_assertion = registry.execute(&call(
+        "api.upsertScenario",
+        json!({ "scenario": {
+            "name": "Float assertion",
+            "steps": [{ "method": "GET", "path": "/health",
+                        "assertions": [{ "kind": "status", "path": "", "op": "eq", "expected": 200.5 }] }]
+        } }),
+    ));
+    assert!(!float_assertion.ok);
+    assert!(
+        float_assertion.summary.contains("integer HTTP status"),
+        "{}",
+        float_assertion.summary
+    );
+    let negative = registry.execute(&call(
+        "api.upsertScenario",
+        json!({ "scenario": {
+            "name": "Negative assertion",
+            "steps": [{ "method": "GET", "path": "/health",
+                        "assertions": [{ "kind": "status", "path": "", "op": "eq", "expected": -1 }] }]
+        } }),
+    ));
+    assert!(!negative.ok);
 
     let created = registry.execute(&call(
         "api.upsertScenario",
@@ -268,6 +292,63 @@ fn scenario_tools_validate_captures_assertions_duplicates_and_run_step() {
         duplicate.summary.contains(&scenario_id),
         "{}",
         duplicate.summary
+    );
+
+    let unknown_update = registry.execute(&call(
+        "api.upsertScenario",
+        json!({ "scenario": {
+            "id": "ghost-id",
+            "name": "Guarded flow",
+            "steps": [{ "method": "GET", "path": "/health" }]
+        } }),
+    ));
+    assert!(!unknown_update.ok);
+    assert!(
+        unknown_update.summary.contains("unknown scenario id"),
+        "{}",
+        unknown_update.summary
+    );
+
+    let padded = registry.execute(&call(
+        "api.upsertScenario",
+        json!({ "scenario": {
+            "name": "  Padded capture  ",
+            "steps": [{ "method": "GET", "path": "/health",
+                        "captures": [{ "name": " code ", "from": " status " }] }]
+        } }),
+    ));
+    assert!(padded.ok, "{}", padded.summary);
+    assert_eq!(padded.data["name"], json!("Padded capture"));
+    assert_eq!(
+        padded.data["steps"][0]["captures"][0]["name"],
+        json!("code")
+    );
+    assert_eq!(
+        padded.data["steps"][0]["captures"][0]["from"],
+        json!("status")
+    );
+
+    let bad_index = registry.execute(&call(
+        "api.runStep",
+        json!({ "scenarioId": scenario_id, "stepIndex": -1 }),
+    ));
+    assert!(!bad_index.ok);
+    assert!(
+        bad_index.summary.contains("non-negative integer"),
+        "{}",
+        bad_index.summary
+    );
+    let both_selectors = registry.execute(&call(
+        "api.runStep",
+        json!({ "scenarioId": scenario_id, "stepId": "x", "stepIndex": 0 }),
+    ));
+    assert!(!both_selectors.ok);
+    assert!(
+        both_selectors
+            .summary
+            .contains("either stepId or stepIndex"),
+        "{}",
+        both_selectors.summary
     );
 
     let updated = registry.execute(&call(

@@ -128,9 +128,22 @@ impl WorkbenchTool {
                 ))
             }
             Kind::UpsertEndpoint => {
+                let endpoint = endpoint_from_args(args)?;
+                if !endpoint.id.trim().is_empty() {
+                    let existing = self
+                        .store
+                        .list_api_endpoints(&self.root)
+                        .map_err(|e| e.to_string())?;
+                    if !existing.iter().any(|item| item.id == endpoint.id) {
+                        return Err(format!(
+                            "unknown endpoint id {:?}; omit id to create a new endpoint",
+                            endpoint.id
+                        ));
+                    }
+                }
                 let saved = self
                     .store
-                    .save_api_endpoint(&self.root, &endpoint_from_args(args)?)
+                    .save_api_endpoint(&self.root, &endpoint)
                     .map_err(|e| e.to_string())?;
                 Ok((
                     format!(
@@ -156,21 +169,26 @@ impl WorkbenchTool {
             }
             Kind::UpsertScenario => {
                 let scenario = scenario_from_args(args)?;
-                if scenario.id.trim().is_empty() {
-                    let existing = self
-                        .store
-                        .list_api_scenarios(&self.root)
-                        .map_err(|e| e.to_string())?;
-                    if let Some(found) = existing
-                        .iter()
-                        .find(|item| item.name.eq_ignore_ascii_case(scenario.name.trim()))
-                    {
+                let existing = self
+                    .store
+                    .list_api_scenarios(&self.root)
+                    .map_err(|e| e.to_string())?;
+                if !scenario.id.trim().is_empty() {
+                    if !existing.iter().any(|item| item.id == scenario.id) {
                         return Err(format!(
-                            "scenario name {:?} already exists (id {}); include that id in scenario.id to update it instead of creating a duplicate",
-                            scenario.name.trim(),
-                            found.id
+                            "unknown scenario id {:?}; omit id to create a new scenario",
+                            scenario.id
                         ));
                     }
+                } else if let Some(found) = existing
+                    .iter()
+                    .find(|item| item.name.trim().eq_ignore_ascii_case(&scenario.name))
+                {
+                    return Err(format!(
+                        "scenario name {:?} already exists (id {}); include that id in scenario.id to update it instead of creating a duplicate",
+                        scenario.name,
+                        found.id
+                    ));
                 }
                 let saved = self
                     .store
@@ -298,10 +316,16 @@ impl WorkbenchTool {
                     .find(|item| item.id == scenario_id || item.name == scenario_id)
                     .ok_or_else(|| format!("unknown scenario {scenario_id:?}"))?;
                 let step_id = string_arg(args, "stepId");
-                let step_index = args
-                    .get("stepIndex")
-                    .and_then(Value::as_u64)
-                    .map(|value| value as usize);
+                let raw_step_index = args.get("stepIndex").filter(|value| !value.is_null());
+                if !step_id.is_empty() && raw_step_index.is_some() {
+                    return Err("pass either stepId or stepIndex, not both".to_owned());
+                }
+                let step_index = match raw_step_index {
+                    Some(value) => Some(value.as_u64().ok_or_else(|| {
+                        format!("stepIndex must be a non-negative integer (got {value})")
+                    })? as usize),
+                    None => None,
+                };
                 let index = if !step_id.is_empty() {
                     scenario
                         .steps

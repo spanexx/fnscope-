@@ -237,6 +237,7 @@ const {
   EMPTY_WORKBENCH_SELECTION,
   MAX_WORKBENCH_CONTEXT_CHARS,
   buildWorkbenchContext,
+  clearWorkbenchContext,
   getWorkbenchSelection,
   setWorkbenchSelection,
   subscribeWorkbenchSelection,
@@ -1097,6 +1098,46 @@ test('workbench live context is a bounded index with selection and on-demand det
   assert.equal(calls, 1);
   setWorkbenchSelection({ ...EMPTY_WORKBENCH_SELECTION });
 
+  // Large input truncation stays structurally valid JSON.
+  const manyEndpoints = Array.from({ length: 60 }, (_, index) => ({
+    id: `ep_${index}`,
+    name: `Endpoint number ${index} with a long label`,
+    method: 'GET',
+    path: `/path/${index}/resource`,
+    description: '',
+    headers: [],
+    body: 'secret body',
+    authProfileId: null,
+    createdAt: '',
+    updatedAt: '',
+  }));
+  const manyScenarios = Array.from({ length: 40 }, (_, index) => ({
+    id: `sc_${index}`,
+    name: `Scenario ${index} with a long name`,
+    description: '',
+    steps: [
+      { id: `s_${index}`, name: 'step', method: 'GET', path: '/very/long/path/for/truncation', headers: [], body: 'secret body', captures: [], assertions: [] },
+    ],
+    createdAt: '',
+    updatedAt: '',
+  }));
+  const large = buildWorkbenchContext({ ...input, endpoints: manyEndpoints, scenarios: manyScenarios });
+  assert.ok(large.length <= MAX_WORKBENCH_CONTEXT_CHARS);
+  const jsonStart = large.indexOf(': {') + 2;
+  const parsed = JSON.parse(large.slice(jsonStart));
+  assert.equal(parsed.open, true);
+  assert.ok(Array.isArray(parsed.endpoints));
+  assert.equal(large.includes('secret body'), false);
+
+  // clear resets selection; undefined patch values are ignored.
+  setWorkbenchSelection({ endpointId: 'ep_x' });
+  clearWorkbenchContext();
+  assert.equal(getWorkbenchSelection().endpointId, '');
+  setWorkbenchSelection({ endpointId: 'ep_y' });
+  setWorkbenchSelection({ endpointId: undefined });
+  assert.equal(getWorkbenchSelection().endpointId, 'ep_y');
+  clearWorkbenchContext();
+
   const source = (relative) => readFileSync(join(root, relative), 'utf8');
   const endpointsTab = source('src/apiworkbench/EndpointsTab.tsx');
   const scenariosTab = source('src/apiworkbench/ScenariosTab.tsx');
@@ -1104,6 +1145,7 @@ test('workbench live context is a bounded index with selection and on-demand det
   assert.match(endpointsTab, /setWorkbenchSelection\(\{/);
   assert.match(scenariosTab, /setWorkbenchSelection\(\{ scenarioId: active\?\.id/);
   assert.match(workbench, /selection: workbenchSelection/);
+  assert.match(workbench, /if \(loading \|\| error\) \{ setWorkbenchContext\(''\); return; \}/);
 });
 
 test('live operator reply picks the newest answer and only consent chips', () => {

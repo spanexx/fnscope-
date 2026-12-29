@@ -46,27 +46,35 @@ pub(crate) fn scenario_from_args(args: &Value) -> Result<ApiScenario, String> {
         .get("scenario")
         .cloned()
         .ok_or("scenario object is required")?;
-    let mut scenario: ApiScenario =
+    let scenario: ApiScenario =
         serde_json::from_value(raw).map_err(|error| format!("invalid scenario: {error}"))?;
-    if scenario.name.trim().is_empty() {
+    validate_scenario(scenario)
+}
+
+/// Shared normalization/validation for scenarios saved via tools or HTTP routes:
+/// trims names/captures, requires status assertions to be integer HTTP codes, and
+/// validates capture `from` paths so stored variables stay referenceable.
+pub(crate) fn validate_scenario(mut scenario: ApiScenario) -> Result<ApiScenario, String> {
+    scenario.name = scenario.name.trim().to_owned();
+    if scenario.name.is_empty() {
         scenario.name = "Untitled scenario".to_owned();
     }
-    for step in &mut scenario.steps {
+    for (index, step) in scenario.steps.iter_mut().enumerate() {
         step.request = step.request.clone().normalized();
         if step.request.path.trim().is_empty() {
             return Err("every scenario step needs a path".to_owned());
         }
         if step.name.trim().is_empty() {
             step.name = format!("{} {}", step.request.method, step.request.path);
+        } else {
+            step.name = step.name.trim().to_owned();
         }
-    }
-    for (index, step) in scenario.steps.iter().enumerate() {
-        for capture in &step.captures {
-            let name = capture.name.trim();
+        for capture in &mut step.captures {
+            let name = capture.name.trim().to_owned();
             if name.is_empty() {
                 return Err(format!("step {} capture name is required", index + 1));
             }
-            let from = capture.from.trim();
+            let from = capture.from.trim().to_owned();
             let body_path = from
                 .strip_prefix("body.")
                 .is_some_and(|path| !path.trim().is_empty());
@@ -79,14 +87,19 @@ pub(crate) fn scenario_from_args(args: &Value) -> Result<ApiScenario, String> {
                     index + 1
                 ));
             }
+            capture.name = name;
+            capture.from = from;
         }
         for assertion in &step.assertions {
-            if assertion.kind == "status" && !assertion.expected.is_number() {
-                return Err(format!(
-                    "step {} status assertion expected must be a number (got {})",
-                    index + 1,
-                    assertion.expected
-                ));
+            if assertion.kind.trim() == "status" {
+                let valid = matches!(assertion.expected.as_u64(), Some(100..=599));
+                if !valid {
+                    return Err(format!(
+                        "step {} status assertion expected must be an integer HTTP status between 100 and 599 (got {})",
+                        index + 1,
+                        assertion.expected
+                    ));
+                }
             }
         }
     }
