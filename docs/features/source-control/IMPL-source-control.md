@@ -1,10 +1,10 @@
-# IMPL â€” Source Control module
+# IMPL Ã¢â‚¬â€ Source Control module
 
 Pack: `source-control`
 Worktree: `feature/source-control`
-Contract: `docs/contract/rust-api.md` Â§60
+Contract: `docs/contract/rust-api.md` Ã‚Â§61
 
-## Wave 1 â€” Behavior-preserving extraction
+## Wave 1 Ã¢â‚¬â€ Behavior-preserving extraction
 
 - [x] Store: create `crates/fnscope-store/src/store/source_control/` with
       `mod.rs` facade, `graph_changes.rs`, `graph_diff.rs`, `graph_write.rs`,
@@ -24,7 +24,7 @@ Contract: `docs/contract/rust-api.md` Â§60
 - [x] Verify wave 1: focused store/server tests, UI tests/check, culture and
       modularity.
 
-## Wave 2 â€” Additive artifact events
+## Wave 2 Ã¢â‚¬â€ Additive artifact events
 
 - [x] Store schema 32 `source_control_artifacts` (+ index, forget cleanup,
       newest 200 retention) and `SourceControlArtifactChange` type/helpers.
@@ -36,20 +36,20 @@ Contract: `docs/contract/rust-api.md` Â§60
 - [x] UI API normalize helpers and pure `sourceControlModel.ts` grouping
       (changed files from graph rows + artifacts).
 
-## Wave 3 â€” UI deliverables
+## Wave 3 Ã¢â‚¬â€ UI deliverables
 
 - [x] `ProvenanceStrip` trigger + App state/fetch/open/focus wiring.
 - [x] `SourceControlDrawer` overlay with header, tabs, grouped list, diff
       viewer, footer; backdrop/Esc/X close; focus item from popover.
 - [x] Redesign `ChangeDiffPopover`: scroll container (y/x auto, visible slim
       scrollbar, bottom fade), Split/Unified toggle, line-number gutter,
-      red/green bars, footer `Open in Source Control â†’` and hunk status.
+      red/green bars, footer `Open in Source Control Ã¢â€ â€™` and hunk status.
 - [x] UI tests in `ui/scripts/test-lib.mjs` for model helpers, scroll/layout
       invariants, drawer trigger and source checks.
 
-## Wave 4 â€” Verification and close
+## Wave 4 Ã¢â‚¬â€ Verification and close
 
-- [x] Add contract Â§60, docs drift/ledger, VERIFY file, browser HKCs.
+- [x] Add contract Ã‚Â§61, docs drift/ledger, VERIFY file, browser HKCs.
 - [x] Gates: `cargo fmt --all -- --check`, `cargo test --workspace`,
       `npm --prefix ui test`, `npm --prefix ui run check`, `bash ui/build.sh`,
       `bash scripts/check-culture.sh`, `bash scripts/check-modularity.sh`.

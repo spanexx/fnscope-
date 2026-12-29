@@ -1,11 +1,11 @@
-# VERIFY — Source Control module, status-bar drawer and scrollable diff popover
+# VERIFY â€” Source Control module, status-bar drawer and scrollable diff popover
 
 Pack: `source-control`
 Date: 2026-12-28
 Worktree branch: `feature/source-control`
 GRILL: `docs/features/source-control/GRILL-source-control.txt`
 PRD-TRD: `docs/features/source-control/PRD-TRD-source-control.md`
-Contract: `docs/contract/rust-api.md` §60
+Contract: `docs/contract/rust-api.md` Â§61
 
 ## Gates
 
@@ -21,7 +21,7 @@ Contract: `docs/contract/rust-api.md` §60
 | `bash scripts/check-culture.sh` | `CULTURE_OK` |
 | `bash scripts/check-modularity.sh` | `MODULARITY_OK: scanned 674 files, 60 debt entries` |
 
-## Wave 1 — behavior-preserving extraction
+## Wave 1 â€” behavior-preserving extraction
 
 - Store moved to `crates/fnscope-store/src/store/source_control/`:
   `graph_changes.rs`, `graph_diff.rs`, `graph_write.rs`, `change_blueprints.rs`,
@@ -43,7 +43,7 @@ Contract: `docs/contract/rust-api.md` §60
   tightened `ui/src/App.tsx` 3510 -> 3509 and `ui/src/views/NodeView.tsx` 1440 ->
   1436; no new debt entries.
 
-## Wave 2 — additive artifact events
+## Wave 2 â€” additive artifact events
 
 - Schema 32 adds `source_control_artifacts` and
   `(project_id, created_at)` index, deleted by `forget`, newest 200 retained.
@@ -58,7 +58,7 @@ Contract: `docs/contract/rust-api.md` §60
   artifacts and counts; `POST /api/scopes/{id}/source-control/review` reviews
   artifact/function rows. Server test proves both routes and review.
 
-## Wave 3 — UI deliverables
+## Wave 3 â€” UI deliverables
 
 - Bottom status bar `SourceControlTrigger` (branch icon, `Source Control`, count
   badge, `data-source-control-trigger`) lives in `ProvenanceStrip`; App uses
@@ -71,18 +71,18 @@ Contract: `docs/contract/rust-api.md` §60
   (`overflow-y-auto`, `overflow-x-auto`, slim scrollbar, bottom fade),
   `Split | Unified` toggle, line-number gutter, red/green bars, footer
   `Mark reviewed`, `Clear all`, `Open in Source Control` and
-  `Scrollable · 1 of N hunk(s)`.
+  `Scrollable Â· 1 of N hunk(s)`.
 
 ## Browser evidence (fresh tab, fresh temp DB, server 4325, ui_hash 1fcd5b879031261d)
 
 - `fnscope open tests/fixtures/sample_app --no-watch --port 4325` with mock LLM
   on 4399; `/api/health` ok, `/api/scopes` default scope.
-- Created `Schema · Order` and `Draft · process_order` via HTTP; asset rows
+- Created `Schema Â· Order` and `Draft Â· process_order` via HTTP; asset rows
   returned by unified route. Edited `src/study/grading.ts` inside the function
-  (28 lines + a 190-char line) → ledger event revision 2/3 (`formatted`).
+  (28 lines + a 190-char line) â†’ ledger event revision 2/3 (`formatted`).
 - Status bar shows `Source Control` with count; clicking opens drawer. Drawer
-  rendered header `Source Control / 10 changed · Default`, tabs `changes` and
-  `history`; 2 `CHANGED BLUEPRINTS` rows (`Draft · process_order`, `Schema ·
+  rendered header `Source Control / 10 changed Â· Default`, tabs `changes` and
+  `history`; 2 `CHANGED BLUEPRINTS` rows (`Draft Â· process_order`, `Schema Â·
   Order`) and 8 `CHANGED FILES` rows including `src/study/grading.ts`.
 - Selecting file row shows type chip `file change`, title path, 27 diff rows,
   scroll container `overflowY/overflowX = auto/auto`, horizontal overflow
@@ -90,8 +90,8 @@ Contract: `docs/contract/rust-api.md` §60
 - History tab rendered 3 rows; Escape closed drawer; reopen + backdrop click
   closed; reopen + X closed; reopen + ESC closed (`aria-pressed=false`).
 - Node view on `gradeSentenceExercise()` badge `FORMATTED EDITOR`: popover
-  showed header `FORMATTED`, `editor · formatted`, `Split | Unified`, footer
-  `Mark reviewed / Clear all / Open in Source Control / Scrollable · 1 of 1 hunk`.
+  showed header `FORMATTED`, `editor Â· formatted`, `Split | Unified`, footer
+  `Mark reviewed / Clear all / Open in Source Control / Scrollable Â· 1 of 1 hunk`.
   Diff body `clientHeight=310`, `scrollHeight=1120`, `clientWidth=602`,
   `scrollWidth=1285`; bottom fade present initially, after setting `scrollTop`
   to max (810) and `scrollLeft` to max (683) fade disappeared. Split toggle
@@ -114,7 +114,7 @@ Contract: `docs/contract/rust-api.md` §60
 
 Two independent read-only critics ran against the tree:
 
-- **Behavior & Experience critic — initial FAIL.** P1: Source Control data went stale after
+- **Behavior & Experience critic â€” initial FAIL.** P1: Source Control data went stale after
   file edits/reviews and opening the drawer did not refetch; editor Accept cleared the file
   header but not canvas change badges; drawer had no file review action. P2: selection reset
   on background reload, split-view gutter/divider mismatch, resize floor/a11y.
@@ -124,7 +124,7 @@ Two independent read-only critics ran against the tree:
   drawer shows a file-level `Mark reviewed` button; drawer selection resets only on open/focus;
   split view uses one shared grid with side-correct old/new gutters; resize clamps to
   `min(680, innerWidth)..min(1040, innerWidth)`. Focus trap remains a non-blocking P2 follow-up.
-- **Reliability & Edge Cases critic — initial FAIL.** P1: annotation/skill artifact hooks
+- **Reliability & Edge Cases critic â€” initial FAIL.** P1: annotation/skill artifact hooks
   wrote outside a transaction and status/link annotation mutations were unrecorded.
   P2: snapshots omitted constraints/defaults/language/edges; blueprint count vs rows mismatch
   and flattened change limit; stale in-flight fetch race; resize ceiling/window changes;
@@ -140,7 +140,7 @@ Two independent read-only critics ran against the tree:
   opening `src/study/grading.ts` showed `2 unreviewed` + `Accept` with 46 pending lines and a
   canvas badge; Accept changed the header to `Accepted` (46 accepted lines, 0 pending), removed
   the canvas badge (`[data-change-kind]` list empty), and reduced the status count to 8.
-  Opening the drawer showed `9 changed · Default`, selecting `src/utils/strings.ts` showed its
+  Opening the drawer showed `9 changed Â· Default`, selecting `src/utils/strings.ts` showed its
   file-level `Mark reviewed` action, drag resize persisted `fnscope-source-control-width=936`,
   and console errors remained `[]`.
 

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Directory created beneath the system temp directory for every spill file.
 pub const SPILL_DIR_NAME: &str = "fnscope-spill";
@@ -18,12 +18,19 @@ pub const INLINE_OBSERVATION_CHARS: usize = 24_000;
 pub const HEAD_PREVIEW_CHARS: usize = 4_000;
 /// Characters kept from the end of a spilled payload.
 pub const TAIL_PREVIEW_CHARS: usize = 1_000;
+/// Total-size cap for the spill root. A write that pushes the root above this
+/// limit evicts the oldest files outside the scope folder being written, so
+/// the active turn can still re-read its own spill while old turns do not
+/// accumulate on disk.
+pub const ROOT_CAP_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Scope ids whose spill folders this process created via [`write_file`].
 ///
 /// Shutdown drains this set so it removes exactly this server's files and never
 /// another running server's folders, which a delete-by-age sweep would touch.
 static CREATED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Serializes cap enforcement so concurrent writes cannot both observe under-cap.
+static CAP_LOCK: Mutex<()> = Mutex::new(());
 
 /// Recovers the registry after a panicking test or handler instead of failing forever.
 fn lock_created() -> MutexGuard<'static, BTreeSet<String>> {
@@ -103,7 +110,65 @@ pub fn write_file(scope_id: &str, file_name: &str, content: &str) -> std::io::Re
     fs::write(&path, content)?;
     // Only a successful write means this process owns the folder at shutdown.
     record_scope(scope_id);
+    // Keep the shared root bounded: evict the oldest files outside this scope.
+    {
+        let _guard = CAP_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        enforce_cap_at(&spill_root(), ROOT_CAP_BYTES, &directory);
+    }
     Ok(path)
+}
+
+/// Removes the oldest spill files outside `protect_dir` until the root fits
+/// `max_bytes`; returns how many files were removed. Files inside the protected
+/// scope folder are never evicted, so the turn being written stays readable.
+pub fn enforce_cap_at(root: &Path, max_bytes: u64, protect_dir: &Path) -> usize {
+    let mut total = 0u64;
+    let mut candidates: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !metadata.is_file() {
+                continue;
+            }
+            total = total.saturating_add(metadata.len());
+            if path.starts_with(protect_dir) {
+                continue;
+            }
+            candidates.push((
+                metadata.modified().unwrap_or(UNIX_EPOCH),
+                path,
+                metadata.len(),
+            ));
+        }
+    }
+    if total <= max_bytes {
+        return 0;
+    }
+    candidates.sort_by_key(|(modified, _, _)| *modified);
+    let mut removed = 0usize;
+    for (_, path, len) in candidates {
+        if total <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Removes one scope's spill folder; missing folders are not an error.
@@ -277,6 +342,46 @@ mod tests {
         assert!(!escaped.starts_with('.'));
         assert_eq!(sanitize_component(".."), "_.");
         assert_eq!(sanitize_component("s2.1"), "s2.1");
+    }
+
+    fn age_file(path: &Path, seconds: u64) {
+        let file = fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open for mtime");
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn cap_evicts_the_oldest_files_outside_the_protected_scope() {
+        let root = std::env::temp_dir().join(format!(
+            "fnscope-spill-cap-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let old_scope = root.join("old");
+        let live_scope = root.join("live");
+        fs::create_dir_all(&old_scope).expect("old scope");
+        fs::create_dir_all(&live_scope).expect("live scope");
+        let oldest = old_scope.join("a.txt");
+        let middle = root.join("b.txt");
+        let protected = live_scope.join("ctx.md");
+        for path in [&oldest, &middle, &protected] {
+            fs::write(path, "0123456789").expect("seed file");
+        }
+        age_file(&oldest, 10);
+        age_file(&middle, 20);
+        age_file(&protected, 5);
+        let removed = enforce_cap_at(&root, 20, &live_scope);
+        assert_eq!(removed, 1);
+        assert!(!oldest.exists(), "oldest file evicted");
+        assert!(middle.exists(), "newer file kept");
+        assert!(protected.exists(), "protected scope is never evicted");
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Runs the registry assertions in a child test process.

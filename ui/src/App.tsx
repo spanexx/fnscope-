@@ -2738,14 +2738,6 @@ function WorkspaceApp() {
     uiBridgeClient,
   ]);
 
-  const visibleBlockIds = useMemo(
-    () => [
-      ...(graph?.functions.map((fn) => fn.id) ?? []),
-      ...schemas.map((schema) => schema.id),
-      ...drafts.map((draft) => draft.id),
-    ],
-    [graph, schemas, drafts]
-  );
   const contextHeader = useMemo(
     () =>
       buildContextHeader({
@@ -2766,7 +2758,6 @@ function WorkspaceApp() {
               : drawerOpen
                 ? { kind: 'invoke' }
                 : null,
-        visibleBlockIds,
       }),
     [
       scopeId,
@@ -2776,7 +2767,6 @@ function WorkspaceApp() {
       draftEditor,
       assistantOpen,
       drawerOpen,
-      visibleBlockIds,
     ]
   );
   /** Chip-only navigation: select the session, never focus the xterm. */

@@ -1,8 +1,8 @@
-# PRD-TRD — Source Control module
+# PRD-TRD â€” Source Control module
 
 Pack: `source-control`
 Date: 2026-12-28
-Contract: `docs/contract/rust-api.md` §60
+Contract: `docs/contract/rust-api.md` Â§61
 
 ## Problem
 
@@ -81,10 +81,10 @@ Additive route:
   "events": [GraphChangeEventView],
   "changes": [GraphFunctionChangeView],
   "artifacts": [{
-    "id": "sca_…", "kind": "schema", "artifactId": "…",
-    "title": "Schema · Order", "changeKind": "modified",
-    "subtitle": "field total added", "diffText": "--- previous\n+++ current\n…",
-    "source": "user", "reviewedAt": null, "createdAt": "…"
+    "id": "sca_â€¦", "kind": "schema", "artifactId": "â€¦",
+    "title": "Schema Â· Order", "changeKind": "modified",
+    "subtitle": "field total added", "diffText": "--- previous\n+++ current\nâ€¦",
+    "source": "user", "reviewedAt": null, "createdAt": "â€¦"
   }],
   "counts": { "changedFiles": 2, "changedBlueprints": 3, "total": 5 }
 }
@@ -120,7 +120,7 @@ Views import `source-control` facade; no sibling module reaches private files.
 - Tabs `Changes` (active, underlined) and `History`.
 - `Changes` left column groups `CHANGED BLUEPRINTS <N>` (blueprint, schema,
   draft, goal, skill, annotation with M/A badges and subtitles) and
-  `CHANGED FILES <N>` (monospace path, M/A/D badge, `+N −M`).
+  `CHANGED FILES <N>` (monospace path, M/A/D badge, `+N âˆ’M`).
 - Selecting a row shows its header and type chip (`blueprint change` for
   artifacts, `file change` for files), a scrollable diff with line-number
   gutter and red/green washes, and the quiet footer.
@@ -133,8 +133,8 @@ Views import `source-control` facade; no sibling module reaches private files.
   amber pending / green accepted line decorations on changed function spans.
 - Node View popover body has bounded `max-height`, `overflow-y: auto`,
   `overflow-x: auto`, visible slim scrollbar, bottom fade hint when scrollable,
-  header `Split | Unified` toggle, footer `Open in Source Control →` which opens
-  the drawer focused on that item, and `Scrollable · N of N hunk`.
+  header `Split | Unified` toggle, footer `Open in Source Control â†’` which opens
+  the drawer focused on that item, and `Scrollable Â· N of N hunk`.
 
 ## Non-goals
 

@@ -278,7 +278,7 @@ fn rejects_traversal_and_deferred_type_targets() {
 }
 
 #[test]
-fn clips_resolved_context_to_the_shared_budget() {
+fn resolves_explicit_files_without_clipping() {
     let (base, store, root, graph) = temp_project();
     for name in ["a.txt", "b.txt", "c.txt"] {
         std::fs::write(root.join(name), "x".repeat(6_000)).expect("fixture file");
@@ -291,8 +291,8 @@ fn clips_resolved_context_to_the_shared_budget() {
         &[r("file", "a.txt"), r("file", "b.txt"), r("file", "c.txt")],
     )
     .expect("resolved");
-    assert!(block.contains("[context truncated at 12000 chars"));
-    assert!(block.chars().count() <= CONTEXT_REF_BUDGET + 180);
+    assert!(!block.contains("[context truncated"));
+    assert_eq!(block.matches(&"x".repeat(6_000)).count(), 3);
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -334,18 +334,32 @@ fn annotation_context_shows_exact_counts_and_excludes_resolved_and_dismissed() {
     let block = resolve_context_refs(&store, &root, &graph, "Demo", &[r("annotation", "all")])
         .expect("all open annotations");
     assert!(block.contains("annotation turn policy: read-only"));
-    assert!(block.contains("showing 25 of 30 open, 5 stale"));
+    assert!(block.contains("30 open, 5 stale"));
     assert!(block.contains("Target schema \"Wallet\""));
-    assert!(!block.contains("Body 0"));
+    assert!(!block.contains("annotation list truncated"));
     assert!(!block.contains("Resolved by"));
-    assert!(block.contains("Annotation 29"));
+    // No list clipper: every active annotation (including the oldest) is listed.
+    for index in 0..30 {
+        assert!(
+            block.contains(&format!("Annotation {index}")),
+            "missing Annotation {index}"
+        );
+    }
+    assert!(
+        !block.contains("Annotation 30"),
+        "stale rows are not listed as active"
+    );
+    assert!(
+        !block.contains("Annotation 31"),
+        "dismissed/resolved rows are not listed"
+    );
 
     store
         .set_annotation_status(&root, &created[5].id, "in_progress", None)
         .expect("in progress");
     let working = resolve_context_refs(&store, &root, &graph, "Demo", &[r("annotation", "all")])
         .expect("all open with working");
-    assert!(working.contains("showing 25 of 30 open, 5 stale, 1 in progress"));
+    assert!(working.contains("30 open, 5 stale, 1 in progress"));
 
     let specific = created[2].clone();
     store

@@ -49,10 +49,17 @@ const { ENTRY_POINT_LIMIT, entryPointPage, searchFunctions } = await bundle(
 const { buildModuleTree } = await bundle('src/explorer/grouping.ts', 'grouping');
 const { appendCrumb, backTrail, crumbFor, currentCrumb, prependCrumb, startTrail, truncateTrail } =
   await bundle('src/explorer/trail.ts', 'trail');
-const { assistantContextBadge, assistantContextLine, assistantNeighbours } = await bundle(
-  'src/assistant/context.ts',
-  'assistant-context'
-);
+const {
+  agentFocusNote,
+  assistantContextBadge,
+  assistantContextLine,
+  assistantContextTitle,
+  assistantFocusText,
+  assistantNeighbours,
+  focusStaleForSelection,
+  hasContextDisclosure,
+  snapshotNamesFocus,
+} = await bundle('src/assistant/context.ts', 'assistant-context');
 const { highlightJson, jsonSummary, parseJsonText } = await bundle(
   'src/json/jsonPreview.ts',
   'json-preview'
@@ -111,6 +118,7 @@ const {
   quotedRangeLabel,
   quotedRangesPrompt,
   removeQuotedRange,
+  toQuotedRanges,
 } = await bundle('src/assistant/quotedRanges.ts', 'quoted-ranges');
 const { panelIdFromWindowLabel, panelWindowLabel, reconcilePanelModes } = await bundle(
   'src/state/panelRecovery.ts',
@@ -182,12 +190,10 @@ const {
   subscribeTerminalSession,
   writeTerminalInput,
 } = await bundle('src/api.ts', 'terminal-api');
-const {
-  MAX_HEADER_CHARS,
-  MAX_VISIBLE_BLOCK_IDS,
-  buildContextHeader,
-  serializeContextHeader,
-} = await bundle('src/assistant/contextHeader.ts', 'context-header');
+const { buildContextHeader, serializeContextHeader } = await bundle(
+  'src/assistant/contextHeader.ts',
+  'context-header'
+);
 const {
   UiBridgeClient,
   UI_ACK_EVENT,
@@ -779,19 +785,94 @@ test('assistant neighbours are only direct resolved callers and callees', () => 
 });
 
 test('assistant context disclosure names every included part', () => {
+  const base = {
+    fnId: 'target',
+    name: 'target',
+    sourceIncluded: true,
+    sourceTruncated: false,
+    callers: 2,
+    callees: 0,
+    steps: 6,
+    included: 1,
+  };
   assert.equal(
-    assistantContextLine({
-      fnId: 'target',
-      name: 'target',
-      sourceIncluded: true,
-      sourceTruncated: false,
-      callers: 2,
-      callees: 0,
-      steps: 6,
-      included: 1,
-    }),
+    assistantContextLine(base),
     'Context sent: selected source \u00b7 2 callers \u00b7 0 callees \u00b7 6 steps \u00b7 1 neighbour source'
   );
+  // Older servers omit the new fields; the line stays unchanged.
+  assert.equal(assistantContextLine({ ...base, deduped: [], omittedInline: [] }), assistantContextLine(base));
+
+  const spilled = {
+    ...base,
+    deduped: ['quoted `a.ts` lines 2 (already shown verbatim)', 'project target'],
+    omittedInline: ['selected function `target`', 'goal workspace pointer'],
+    spilled: { path: '/tmp/fnscope-spill/s3/context-s3.md', chars: 52000, lines: 900 },
+  };
+  const line = assistantContextLine(spilled);
+  assert.match(line, /\u00b7 2 deduped/);
+  assert.match(line, /\u00b7 2 spilled \u2192 context-s3\.md$/);
+  const title = assistantContextTitle(spilled);
+  assert.match(title, /Deduped: quoted `a\.ts` lines 2 \(already shown verbatim\); project target/);
+  assert.match(title, /Omitted inline: selected function `target`; goal workspace pointer/);
+  assert.match(title, /Spill file: \/tmp\/fnscope-spill\/s3\/context-s3\.md \(52000 chars, 900 lines\)/);
+  assert.equal(assistantContextTitle(base), assistantContextLine(base));
+  // Scope-only turns (0 callers, 0 steps) still disclose dedupe/omission/spill.
+  assert.equal(hasContextDisclosure(base), true);
+  const bare = { ...base, callers: 0, steps: 0, included: 0, sourceIncluded: false };
+  assert.equal(hasContextDisclosure(bare), false);
+  assert.equal(
+    hasContextDisclosure({ ...bare, deduped: ['project target (scope context already shown)'] }),
+    true
+  );
+  assert.equal(hasContextDisclosure({ ...bare, omittedInline: ['goal workspace pointer'] }), true);
+  assert.equal(
+    hasContextDisclosure({ ...bare, spilled: { path: '/tmp/x.md', chars: 1, lines: 1 } }),
+    true
+  );
+  // The panel uses the predicate so scope-only summaries are not hidden.
+  const panelSource = readFileSync(join(root, 'src/assistant/AssistantPanel.tsx'), 'utf8');
+  assert.match(panelSource, /turn\.context && hasContextDisclosure\(turn\.context\)/);
+});
+
+test('working focus note is honest and skipped when the snapshot already names the target', () => {
+  const snapshot = buildScreenSnapshot({
+    view: 'map',
+    terminalOpen: false,
+    fn: { id: 'target', name: 'target', filePath: 'src/target.ts' },
+    schemaIds: ['Order'],
+    draftIds: ['dfn_checkout'],
+    assistantOpen: true,
+    drawerOpen: false,
+    inspectorOpen: false,
+    hasBlueprint: true,
+    invokeMode: 'simulate',
+    error: null,
+  });
+  const focus = { kind: 'function', id: 'target', name: 'target' };
+  assert.equal(snapshotNamesFocus(snapshot, focus), true);
+  assert.equal(agentFocusNote(focus, snapshot), '');
+  assert.equal(snapshotNamesFocus(snapshot, { kind: 'schema', id: 'Order', name: 'Order' }), true);
+  assert.equal(snapshotNamesFocus(snapshot, { kind: 'draft', id: 'dfn_checkout', name: 'checkout' }), true);
+  assert.equal(snapshotNamesFocus(snapshot, null), false);
+  const other = { kind: 'function', id: 'other', name: 'other' };
+  assert.equal(snapshotNamesFocus(snapshot, other), false);
+  const note = agentFocusNote(other, snapshot);
+  assert.ok(
+    note.startsWith(
+      'Current working focus (set by the assistant\'s app.focus) is function "other" (other).'
+    )
+  );
+  assert.ok(agentFocusNote(other, null).startsWith('Current working focus'));
+  assert.equal(focusStaleForSelection(focus, 'target'), false);
+  assert.equal(focusStaleForSelection(focus, 'other'), true);
+  assert.equal(focusStaleForSelection(focus, null), false);
+  assert.equal(focusStaleForSelection({ kind: 'schema', id: 'Order', name: 'Order' }, 'other'), false);
+  const mentions = [{ seq: 1, id: 'step-1', label: 'Step 1', detail: 'Return x + 1' }];
+  const focusText = assistantFocusText(mentions, focus, snapshot);
+  assert.match(focusText, /^The user explicitly mentioned: Step 1 \(Return x \+ 1\)\./);
+  assert.equal(focusText.includes('Current working focus'), false);
+  assert.match(assistantFocusText(mentions, other, snapshot), /Current working focus/);
+  assert.equal(assistantFocusText([], null, snapshot), '');
 });
 
 test('live operator HUD clamps positions, sizes and the drag threshold', () => {
@@ -5664,13 +5745,13 @@ test('the context note is compact JSON and spoken summaries stay short', () => {
     activeView: 'map',
     selected: { kind: 'draft', id: 'fn_checkout' },
     openDrawer: { kind: 'draft', id: 'fn_checkout' },
-    visibleBlockIds: ['fn_checkout', 'sch_user'],
   });
   const note = contextNote(header);
   assert.match(note, /^Active context: \{/);
   const parsed = JSON.parse(note.replace('Active context: ', ''));
   assert.equal(parsed.activeView, 'map');
-  assert.deepEqual(parsed.visibleBlockIds, ['fn_checkout', 'sch_user']);
+  assert.equal(parsed.selected.id, 'fn_checkout');
+  assert.equal('visibleBlockIds' in parsed, false);
 
   const spoken = spokenSummary('## Done\n\n**Created** `User` with three fields.\n');
   assert.equal(spoken, 'Done Created User with three fields.');
@@ -5735,42 +5816,38 @@ test('encodeWav writes a mono 16-bit PCM header and little-endian samples', () =
   assert.equal(view.getInt16(48, true), Math.floor(-0.5 * 0x8000));
 });
 
-test('the active context header dedupes, caps and stays valid JSON', () => {
-  const ids = Array.from({ length: 40 }, (_, index) => `fn_${index}`);
-  ids.splice(3, 0, 'fn_0', '   ');
+test('the active context header is bounded and omits visibleBlockIds', () => {
   const header = buildContextHeader({
     activeScope: ' project-1 ',
     activeView: 'map',
     selected: { kind: 'schema', id: 'sch_user' },
     openDrawer: { kind: 'schema', id: 'sch_user' },
-    visibleBlockIds: ids,
   });
-  assert.equal(header.visibleBlockIds.length, MAX_VISIBLE_BLOCK_IDS);
-  assert.equal(new Set(header.visibleBlockIds).size, MAX_VISIBLE_BLOCK_IDS);
-  assert.equal(header.visibleBlockIds[0], 'fn_0');
   assert.equal(header.activeScope, 'project-1');
+  assert.equal('visibleBlockIds' in header, false);
 
   const serialized = serializeContextHeader(header);
-  assert.ok(serialized.length <= MAX_HEADER_CHARS);
   const parsed = JSON.parse(serialized);
   assert.equal(parsed.activeView, 'map');
   assert.equal(parsed.selected.kind, 'schema');
   assert.equal(parsed.openDrawer.id, 'sch_user');
+  assert.equal('visibleBlockIds' in parsed, false);
 });
 
-test('a long header drops ids from the tail instead of corrupting the line', () => {
+test('a long active context header clamps ids and stays valid compact JSON', () => {
   const header = buildContextHeader({
-    activeScope: 'p'.repeat(160),
+    activeScope: 'p'.repeat(400),
     activeView: 'raw',
-    selected: null,
-    openDrawer: null,
-    visibleBlockIds: Array.from({ length: MAX_VISIBLE_BLOCK_IDS }, (_, index) => `b_${index}_${'x'.repeat(100)}`),
+    selected: { kind: 'function', id: 'f'.repeat(400) },
+    openDrawer: { kind: 'assistant' },
   });
   const serialized = serializeContextHeader(header);
-  assert.ok(serialized.length <= MAX_HEADER_CHARS);
   const parsed = JSON.parse(serialized);
-  assert.equal(parsed.visibleBlockIds[0], header.visibleBlockIds[0]);
-  assert.ok(parsed.visibleBlockIds.length < MAX_VISIBLE_BLOCK_IDS);
+  assert.equal(parsed.activeScope.length, 160);
+  assert.equal(parsed.selected.id.length, 120);
+  assert.equal(parsed.openDrawer.kind, 'assistant');
+  assert.equal('visibleBlockIds' in parsed, false);
+  assert.equal(serialized.includes('\n'), false);
 });
 
 rmSync(outDir, { recursive: true, force: true });
@@ -8278,6 +8355,10 @@ test('highlighted editor ranges quote into shared assistant and live operator co
   assert.equal(quotedRangeLabel(quote), 'doc.ts:2-3');
   assert.match(quotedRangesPrompt([quote]), /Quoted file ranges attached by the user:/);
   assert.match(quotedRangesPrompt([quote]), /b\nc\n/);
+  assert.deepEqual(toQuotedRanges([quote]), [
+    { id: 'doc.ts:2-3', path: 'doc.ts', startLine: 2, endLine: 3, text: 'b\nc\n' },
+  ]);
+  assert.deepEqual(toQuotedRanges([]), []);
   assert.equal(removeQuotedRange(updated, quote.id).length, 0);
   let many = [];
   for (let index = 0; index < QUOTED_RANGE_LIMIT + 2; index += 1) {
@@ -8306,7 +8387,15 @@ test('highlighted editor ranges quote into shared assistant and live operator co
   assert.match(action, /Quote to Assistant/);
   assert.match(support, /key: 'Mod-Shift-l'/);
   assert.match(provider, /quotedRanges,/);
-  assert.match(provider, /quotedRangesPrompt\(activeQuotes\)/);
+  assert.match(provider, /toQuotedRanges\(activeQuotes\)/);
+  assert.match(provider, /quotedRanges: requestQuotes/);
+  assert.equal(provider.includes('quotedRangesPrompt('), false);
+  // Fresh per-message state: include clears on send/selection/explicit target
+  // and agentFocus clears when the selected function moves.
+  assert.match(provider, /focusStaleForSelection\(current, fn\?\.id\)/);
+  assert.match(provider, /assistantFocusText\(activeMentions, agentFocus, screenSnapshot\)/);
+  assert.ok((provider.match(/setInclude\(\[\]\)/g) ?? []).length >= 4);
+  assert.match(provider, /setInclude\(\(current\) => \(current\.length \? current : activeInclude\)\)/);
   assert.match(provider, /broadcastWorkspaceMessage\(\{ type: 'quote-range'/);
   assert.match(provider, /fnscope:quote-range/);
   assert.match(provider, /onRevealQuote\?\.\(\)/);

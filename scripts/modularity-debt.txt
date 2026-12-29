@@ -25,7 +25,7 @@ ui/src/ai/ProviderProfilesPanel.tsx	817	size
 ui/src/annotations/AnnotationsContext.tsx	574	size
 ui/src/annotations/AnnotationsPanel.tsx	609	size
 ui/src/api.ts	3091	size
-ui/src/App.tsx	3486	size
+ui/src/App.tsx	3476	size
 ui/src/assistant/agentEvents.ts	719	size
 ui/src/assistant/AssistantComposer.tsx	768	size
 ui/src/assistant/AssistantHeader.tsx	580	size
@@ -56,7 +56,7 @@ crates/fnscope-server/src/agent/run/mod.rs	600	size
 crates/fnscope-server/src/agent/tools/goal.rs	1349	size
 crates/fnscope-server/src/ai_settings.rs	1656	size
 crates/fnscope-server/src/assistant.rs	3046	size
-crates/fnscope-server/src/lib.rs	1051	size
+crates/fnscope-server/src/lib.rs	934	size
 crates/fnscope-server/src/runner/node.rs	880	size
 crates/fnscope-server/src/runner/python.rs	770	size
 crates/fnscope-server/src/workspace.rs	2087	size

@@ -78,7 +78,7 @@ import type {
   ToolMode,
 } from '../types/index';
 import type { AssistantMention } from './askContext';
-import { assistantContextBadge, assistantContextLine } from './context';
+import { assistantContextBadge, assistantContextTitle, hasContextDisclosure } from './context';
 import { composerContextLabel, latestArchivedSeq, replySnippet } from './composer';
 import {
   buildSessionExport,
@@ -1046,10 +1046,10 @@ export default function AssistantPanel({
               ) : null}
               <span className="ml-auto flex shrink-0 items-center gap-1.5">
                 {renderSeqRef(turn)}
-                {turn.context && (turn.context.callers > 0 || turn.context.steps > 0) ? (
+                {turn.context && hasContextDisclosure(turn.context) ? (
                   <span
                     className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[11px] text-faint"
-                    title={assistantContextLine(turn.context)}
+                    title={assistantContextTitle(turn.context)}
                   >
                     {assistantContextBadge(turn.context)}
                   </span>

@@ -7,6 +7,7 @@ mod agent_sessions;
 mod annotation_helpers;
 mod annotation_mutations;
 mod annotations;
+pub(crate) mod api_workbench;
 mod assistant_helpers;
 mod assistant_session_meta;
 mod assistant_sessions;
