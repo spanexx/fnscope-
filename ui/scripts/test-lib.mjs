@@ -180,6 +180,7 @@ const { nextTabIndex, panelDomId, planFirstTerminalOpen, tabDomId, shouldFocusAc
   'src/terminal/tabs.ts',
   'terminal-tabs'
 );
+const { findLiveShellSession } = await bundle('src/assistant/liveShell.ts', 'assistant-live-shell');
 const {
   cancelAssistantTurn,
   cancelAssistantTurnOnUnload,
@@ -3994,6 +3995,19 @@ test('terminal first open keeps a live saved tab, falls back, or creates', () =>
   });
   assert.deepEqual(planFirstTerminalOpen([], 'term-gone'), { kind: 'create' });
   assert.deepEqual(planFirstTerminalOpen([], null), { kind: 'create' });
+});
+
+test('live shell matcher binds a shell row to the newest live agent session', () => {
+  const sessions = [
+    { id: 'term-old', owner: 'agent', command: 'npm test', status: 'exited' },
+    { id: 'term-user', owner: 'user', command: 'npm test', status: 'running' },
+    { id: 'term-run', owner: 'agent', command: 'npm test', status: 'running' },
+  ];
+  assert.equal(findLiveShellSession(sessions, 'npm test'), 'term-run');
+  assert.equal(findLiveShellSession(sessions, 'npm test\u2026'), 'term-run');
+  assert.equal(findLiveShellSession(sessions, 'echo other'), null);
+  assert.equal(findLiveShellSession(sessions, '', 'term-explicit'), 'term-explicit');
+  assert.equal(findLiveShellSession(sessions, 'npm', ' term-2 '), 'term-2');
 });
 
 test('terminal tab helpers build stable ids and roving navigation indexes', () => {

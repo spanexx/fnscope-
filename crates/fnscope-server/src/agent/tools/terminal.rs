@@ -1,14 +1,14 @@
 //! Server-owned shell execution for `terminal.run`.
 //!
-//! The command runs in the shared PTY registry, so the assistant panel and the
+//! Commands run in the shared PTY registry, so the assistant panel and the
 //! terminal dock show the same shell id and output. The permission gate decides
 //! whether a command may start.
 
-use crate::terminal::session::{CreateRequest, SessionStatus};
+use crate::terminal::session::{CreateRequest, Session, SessionStatus};
 use crate::terminal::SessionRegistry;
 use fnscope_agent::{spill, Tool, ToolCall, ToolResult, ToolSpec};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,12 @@ use std::time::{Duration, Instant};
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Poll interval while the PTY runs.
 const POLL: Duration = Duration::from_millis(25);
+/// How long a background start waits for early output/exit before returning.
+const BACKGROUND_SETTLE: Duration = Duration::from_millis(350);
+/// Quiet window after writing into an existing session before reading its tail.
+const TARGET_QUIET_WINDOW: Duration = Duration::from_millis(400);
+/// Lines returned in the session-aware `tail` field.
+const TERMINAL_TAIL_LINES: usize = 25;
 /// Cleaned command output kept inline before it is spilled to a temp file.
 const MAX_INLINE_OUTPUT_CHARS: usize = 16_000;
 /// Head and tail previews embedded with a spilled terminal observation.
@@ -94,14 +100,177 @@ impl TerminalRunTool {
         }
         data
     }
+
+    /// Shared result payload for an existing or newly created session.
+    fn session_data(
+        &self,
+        session_id: &str,
+        command: &str,
+        session: &Session,
+        status: &str,
+        full_output: &str,
+    ) -> Value {
+        let mut data = self.command_data(session_id, command, full_output);
+        if let Some(object) = data.as_object_mut() {
+            object.insert("sessionId".to_owned(), json!(session_id));
+            object.insert("status".to_owned(), json!(status));
+            object.insert("tail".to_owned(), json!(session.tail(TERMINAL_TAIL_LINES)));
+            object.insert("exitCode".to_owned(), json!(session.exit_code()));
+        }
+        data
+    }
+
+    /// Resolves an optional cwd against the project root; default is the root.
+    fn resolve_cwd(&self, value: Option<&Value>) -> PathBuf {
+        let Some(raw) = value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        else {
+            return self.root.clone();
+        };
+        let path = Path::new(raw);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        }
+    }
+
+    /// Writes into an existing session so cwd and environment persist.
+    fn run_in_session(&self, target: &str, command_text: &str) -> ToolResult {
+        let Some(session) = self.terminal.get(target) else {
+            return ToolResult::failed(format!("unknown terminal session: {target}"));
+        };
+        if session.status() == SessionStatus::Exited {
+            return ToolResult::failed(format!(
+                "terminal session {target} has exited; omit sessionId to start a new command"
+            ));
+        }
+        if let Err(error) = session.write(&format!("{command_text}\r")) {
+            return ToolResult::failed(format!(
+                "could not write to terminal session {target}: {error}"
+            ));
+        }
+        let started = Instant::now();
+        while started.elapsed() < TARGET_QUIET_WINDOW && session.status() != SessionStatus::Exited {
+            std::thread::sleep(POLL);
+        }
+        let full_output = session.output();
+        let exit_code = session.exit_code();
+        let status = session_status_word(session.status());
+        let mut data = self.session_data(target, command_text, &session, status, &full_output);
+        if let Some(object) = data.as_object_mut() {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            object.insert("durationMs".to_owned(), json!(duration_ms));
+            object.insert("timedOut".to_owned(), json!(false));
+            object.insert(
+                "ok".to_owned(),
+                json!(exit_code.is_none_or(|code| code == 0)),
+            );
+            if let Some(code) = exit_code {
+                object.insert(
+                    "digest".to_owned(),
+                    json!(session.digest(command_text, code, duration_ms)),
+                );
+            }
+        }
+        let summary = match exit_code {
+            Some(code) => format!("shell {target} finished `{command_text}` with exit {code}"),
+            None => format!("wrote `{command_text}` to shell {target}"),
+        };
+        if exit_code.is_some_and(|code| code != 0) {
+            ToolResult::failed_with(summary, data)
+        } else {
+            ToolResult::done(summary, data)
+        }
+    }
+
+    /// Starts a long-running command in a visible session and returns at once.
+    fn start_background(
+        &self,
+        session_id: &str,
+        session: &Session,
+        command_text: &str,
+        started: Instant,
+    ) -> ToolResult {
+        while started.elapsed() < BACKGROUND_SETTLE && session.status() != SessionStatus::Exited {
+            std::thread::sleep(POLL);
+        }
+        let full_output = session.output();
+        let exit_code = session.exit_code();
+        let status = session_status_word(session.status());
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let mut data = self.session_data(session_id, command_text, session, status, &full_output);
+        if let Some(object) = data.as_object_mut() {
+            object.insert("background".to_owned(), json!(true));
+            object.insert("durationMs".to_owned(), json!(duration_ms));
+            object.insert("timedOut".to_owned(), json!(false));
+            object.insert(
+                "ok".to_owned(),
+                json!(exit_code.is_none_or(|code| code == 0)),
+            );
+            if let Some(code) = exit_code {
+                object.insert(
+                    "digest".to_owned(),
+                    json!(session.digest(command_text, code, duration_ms)),
+                );
+            }
+        }
+        match exit_code {
+            Some(code) if code != 0 => ToolResult::failed_with(
+                format!("shell {session_id} exited {code} for `{command_text}` in {duration_ms}ms"),
+                data,
+            ),
+            Some(code) => ToolResult::done(
+                format!(
+                    "shell {session_id} finished `{command_text}` in {duration_ms}ms (exit {code})"
+                ),
+                data,
+            ),
+            None => ToolResult::done(
+                format!("shell {session_id} is running `{command_text}` in the background"),
+                data,
+            ),
+        }
+    }
+}
+
+/// Maps a PTY status to the section 27 result status text.
+fn session_status_word(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Exited => "done",
+        SessionStatus::AwaitingInput => "awaiting_input",
+        SessionStatus::Idle | SessionStatus::Running => "running",
+    }
+}
+
+/// Bounded prompt heuristic for a still-running command tail.
+fn prompt_status(tail: &str) -> &'static str {
+    let lower = tail.to_ascii_lowercase();
+    let prompt = ["password", "continue", "[y/n]", "(y/n)", "press any key"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        || tail.trim_end().ends_with('>');
+    if prompt {
+        "awaiting_input"
+    } else {
+        "running"
+    }
 }
 
 impl Tool for TerminalRunTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
             "terminal.run",
-            "Run one shell command in a visible agent shell. Approval-gated; returns the shell id, output and exit code.",
-            &[("command", "string", true), ("timeoutMs", "number", false)],
+            "Run one shell command in a visible shared terminal. Reuse sessionId to keep cwd/env, set background:true for long-running servers or watchers, or omit sessionId for a fresh command session. Approval-gated; returns shellId, status, output/tail and exit code.",
+            &[
+                ("command", "string", true),
+                ("sessionId", "string", false),
+                ("timeoutMs", "number", false),
+                ("background", "boolean", false),
+                ("cwd", "string", false),
+            ],
         )
     }
 
@@ -115,6 +284,15 @@ impl Tool for TerminalRunTool {
         if command_text.is_empty() {
             return ToolResult::failed("command is required");
         }
+        if let Some(target) = call
+            .args
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return self.run_in_session(target, command_text);
+        }
         let timeout = call
             .args
             .get("timeoutMs")
@@ -123,6 +301,12 @@ impl Tool for TerminalRunTool {
             .map(Duration::from_millis)
             .unwrap_or(DEFAULT_TIMEOUT)
             .min(Duration::from_secs(300));
+        let background = call
+            .args
+            .get("background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let cwd = self.resolve_cwd(call.args.get("cwd"));
         let title = format!(
             "agent: {}",
             command_text.chars().take(50).collect::<String>()
@@ -131,7 +315,7 @@ impl Tool for TerminalRunTool {
             owner: "agent".to_owned(),
             title: Some(title),
             command: Some(command_text.to_owned()),
-            cwd: Some(self.root.to_string_lossy().into_owned()),
+            cwd: Some(cwd.to_string_lossy().into_owned()),
             rows: Some(40),
             cols: Some(120),
         }) {
@@ -144,16 +328,30 @@ impl Tool for TerminalRunTool {
             return ToolResult::failed("the agent shell disappeared after it was created");
         };
         let started = Instant::now();
+        if background {
+            return self.start_background(&view.id, &session, command_text, started);
+        }
         while session.status() != SessionStatus::Exited {
             if started.elapsed() >= timeout {
                 let full_output = session.output();
-                let mut data = self.command_data(&view.id, command_text, &full_output);
+                let tail = session.tail(TERMINAL_TAIL_LINES);
+                let status = prompt_status(&tail);
+                let mut data =
+                    self.session_data(&view.id, command_text, &session, status, &full_output);
                 if let Some(object) = data.as_object_mut() {
-                    object.insert("exitCode".to_owned(), Value::Null);
                     object.insert("timedOut".to_owned(), json!(true));
+                    object.insert("ok".to_owned(), json!(false));
+                    object.insert(
+                        "durationMs".to_owned(),
+                        json!(started.elapsed().as_millis() as u64),
+                    );
                 }
                 return ToolResult::done(
-                    format!("`{command_text}` timed out after {}s", timeout.as_secs()),
+                    format!(
+                        "`{command_text}` is still running after {}s in shell {} ({status})",
+                        timeout.as_secs(),
+                        view.id
+                    ),
                     data,
                 );
             }
@@ -173,11 +371,15 @@ impl Tool for TerminalRunTool {
                 view.id
             )
         };
-        let mut data = self.command_data(&view.id, command_text, &full_output);
+        let mut data = self.session_data(&view.id, command_text, &session, "done", &full_output);
         if let Some(object) = data.as_object_mut() {
             object.insert("exitCode".to_owned(), json!(exit_code));
             object.insert("durationMs".to_owned(), json!(duration_ms));
             object.insert("ok".to_owned(), json!(exit_code == 0));
+            object.insert(
+                "digest".to_owned(),
+                json!(session.digest(command_text, exit_code, duration_ms)),
+            );
         }
         if exit_code == 0 {
             ToolResult::done(summary, data)
@@ -188,105 +390,5 @@ impl Tool for TerminalRunTool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn root() -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("fnscope-terminal-{stamp}"));
-        std::fs::create_dir_all(&path).expect("root");
-        path
-    }
-
-    fn tool(root: &PathBuf) -> TerminalRunTool {
-        TerminalRunTool::new(root.clone(), Arc::new(SessionRegistry::new()))
-    }
-
-    #[test]
-    fn a_successful_command_returns_a_shell_id_and_output() {
-        let root = root();
-        let result = tool(&root).execute(&ToolCall {
-            id: "c".to_owned(),
-            name: "terminal.run".to_owned(),
-            // ConPTY plus a cold PowerShell start on a loaded CI runner can spend
-            // several seconds before the command even runs; the product default is
-            // 60 s, so the test must not use a 5 s budget.
-            args: json!({ "command": "echo fnscope-shell", "timeoutMs": 30000 }),
-        });
-        assert!(result.ok, "{}", result.summary);
-        assert!(result.data["shellId"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty()));
-        assert!(result.data["output"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("fnscope-shell"));
-        assert_eq!(result.data["exitCode"], 0);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_failing_command_keeps_output_and_exit_code() {
-        let root = root();
-        // PowerShell has no `>&2`; write to the error stream explicitly.
-        let command = if cfg!(windows) {
-            "[Console]::Error.WriteLine('broken'); exit 3"
-        } else {
-            "echo broken >&2; exit 3"
-        };
-        let result = tool(&root).execute(&ToolCall {
-            id: "c".to_owned(),
-            name: "terminal.run".to_owned(),
-            // Cold ConPTY + PowerShell start can exceed a 5 s budget; the product
-            // default is 60 s and the failure should still be observed as exit 3.
-            args: json!({ "command": command, "timeoutMs": 30000 }),
-        });
-        assert!(!result.ok, "{}", result.summary);
-        assert_eq!(result.data["exitCode"], 3);
-        assert!(result.data["output"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("broken"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn oversized_shell_output_spills_the_complete_cleaned_text() {
-        let root = root();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let scope = format!("term-test-{stamp}");
-        let tool = tool(&root).with_scope(scope.clone());
-        let full = format!("HEAD-MARKER\n{}\nTAIL-MARKER", "line\n".repeat(5_000));
-        let fields = tool.output_fields("term-xyz", &full);
-        let spill_path = fields["spillPath"].as_str().expect("spill path");
-        assert_eq!(std::fs::read_to_string(spill_path).expect("spill"), full);
-        assert_eq!(
-            fields["totalLines"].as_u64().unwrap_or_default(),
-            spill::total_lines(&full) as u64
-        );
-        assert!(fields["headPreview"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("HEAD-MARKER"));
-        assert!(fields["tailPreview"]
-            .as_str()
-            .unwrap_or_default()
-            .ends_with("TAIL-MARKER"));
-        assert!(
-            fields["output"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .count()
-                < full.chars().count()
-        );
-        let _ = spill::remove_scope_dir(&scope);
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
+#[path = "terminal_tests.rs"]
+mod tests;

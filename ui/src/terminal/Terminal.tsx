@@ -23,7 +23,6 @@ import {
   ApiError,
   createTerminalSession,
   deleteTerminalSession,
-  listTerminalSessions,
 } from '../api';
 import { desktopInvoke, isDesktopShell } from '../platform/desktop';
 import {
@@ -46,11 +45,10 @@ import PtyTerminal from './PtyTerminal';
 import TerminalTabs from './TerminalTabs';
 import {
   CARDS_TAB_KEY,
-  mergeTerminalSessions,
   panelDomId,
-  planFirstTerminalOpen,
   tabDomId,
 } from './tabs';
+import { useTerminalSessions } from './useTerminalSessions';
 
 /** Shape returned by the Rust `terminal_run` command. */
 interface TerminalResult {
@@ -258,15 +256,8 @@ export default function Terminal({
   const nextId = useRef(1);
   /** Increments on every direct tab selection so the xterm can consume it once. */
   const focusSeq = useRef(0);
-  /** One bounded re-list per missing session id before any fallback. */
-  const missingLookup = useRef<{
-    id: string;
-    status: 'pending' | 'checked' | 'failed';
-  } | null>(null);
   /** The one streamed command this panel is polling. */
   const activeRun = useRef<ActiveRun | null>(null);
-  /** True once this opening of the panel has listed/created PTY sessions. */
-  const ptyOpened = useRef(false);
   /** Guards double clicks on `+` and the first-open create. */
   const creatingShell = useRef(false);
   const terminalCwdRef = useRef(cwd);
@@ -303,92 +294,16 @@ export default function Terminal({
     }
   }, []);
 
-  // PTY sessions are server-owned; list once per opening so a server restart
-  // does not leave a stale tab, then create the first shell when none exists.
-  useEffect(() => {
-    if (!open) {
-      ptyOpened.current = false;
-      return;
-    }
-    if (ptyOpened.current) return;
-    ptyOpened.current = true;
-    let cancelled = false;
-    setPtyLoading(true);
-    setPtyNotice(null);
-    void listTerminalSessions()
-      .then(async (sessions) => {
-        if (cancelled) return;
-        setPtySessions(sessions);
-        const plan = planFirstTerminalOpen(sessions, getUiState().terminalSessionId);
-        if (plan.kind === 'keep') return;
-        if (plan.kind === 'select') {
-          // A known tab exists, but a requested id that is not in this snapshot
-          // may be newer than the list (Show Terminal after an agent run). Keep
-          // it; the missing-session effect re-lists once before any fallback.
-          const saved = getUiState().terminalSessionId?.trim() ?? '';
-          if (saved) return;
-          setUiState({ terminalSessionId: plan.sessionId });
-          return;
-        }
-        await createShell();
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        const message = error instanceof Error ? error.message : String(error);
-        setPtyNotice(`Terminal sessions unavailable: ${message}`);
-        setUiState({ terminalTab: 'cards' });
-      })
-      .finally(() => {
-        if (!cancelled) setPtyLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, createShell]);
-
-  // A requested session can be newer than this list (an assistant run creates
-  // one while the panel is open). Re-list once and merge instead of replacing the
-  // requested id with the first tab; only fall back when the server says it is gone.
-  useEffect(() => {
-    if (!open || terminalTab !== 'pty') return;
-    const wanted = terminalSessionId?.trim() ?? '';
-    if (!wanted) {
-      missingLookup.current = null;
-      if (ptySessions.length > 0) setUiState({ terminalSessionId: ptySessions[0].id });
-      return;
-    }
-    if (ptySessions.some((session) => session.id === wanted)) {
-      missingLookup.current = null;
-      return;
-    }
-    const lookup = missingLookup.current;
-    if (lookup?.id === wanted) {
-      // Pending: one fetch is already in flight. Failed: keep the id for a retry
-      // on the next open; the server never said this session is gone.
-      if (lookup.status !== 'checked') return;
-      const next = ptySessions[0]?.id ?? null;
-      missingLookup.current = null;
-      setUiState(
-        next
-          ? { terminalSessionId: next }
-          : { terminalSessionId: null, terminalTab: 'cards' }
-      );
-      return;
-    }
-    missingLookup.current = { id: wanted, status: 'pending' };
-    void listTerminalSessions()
-      .then((sessions) => {
-        setPtySessions((current) => mergeTerminalSessions(current, sessions));
-        if (missingLookup.current?.id === wanted) {
-          missingLookup.current = { id: wanted, status: 'checked' };
-        }
-      })
-      .catch(() => {
-        if (missingLookup.current?.id === wanted) {
-          missingLookup.current = { id: wanted, status: 'failed' };
-        }
-      });
-  }, [open, terminalTab, terminalSessionId, ptySessions]);
+  useTerminalSessions({
+    open,
+    tab: terminalTab,
+    sessionId: terminalSessionId,
+    sessions: ptySessions,
+    setSessions: setPtySessions,
+    setNotice: setPtyNotice,
+    setLoading: setPtyLoading,
+    createShell,
+  });
 
   const handleSessionStatus = useCallback(
     (sessionId: string, status: TerminalStatus, exitCode: number | null) => {

@@ -1,0 +1,49 @@
+GRILL — agent-terminal-control
+
+Status: Locked
+Source: user request 2026-12-29 (the assistant's shell commands failed to keep a visible
+server and the user could not watch what ran) plus docs/features/agent-terminal and
+docs/contract/rust-api.md sections 26 and 27.
+
+Q: Why keep shell execution in the shared PTY registry?
+A: The assistant and the terminal dock must see the same session, so the user can watch,
+open, take over and stop any command.
+WHY: Hidden or detached shells are invisible and can leak processes (Start-Process
+-WindowStyle Hidden, nohup, background &).
+SOURCE: user message 2026-12-29; contract sections 26 and 27; agent-terminal PRD-TRD.
+
+Q: How does the assistant start a long-running server without blocking the turn?
+A: terminal.run accepts background: true, starts a visible agent PTY session and returns
+promptly with sessionId, status and the early tail; terminal.read/terminal.send inspect
+and answer it.
+WHY: A blocking run wastes the timeout and hides the process; an explicit background flag
+keeps the turn responsive while the session stays visible in the dock.
+SOURCE: user message 2026-12-29; contract section 27.
+
+Q: How does the assistant reuse cwd and environment?
+A: terminal.run accepts sessionId and writes command + CR into that existing session; the
+server tool now implements the same contract the action layer already documented.
+WHY: One-off command sessions cannot carry cd/env between calls; the contract already
+promised session targeting.
+SOURCE: contract section 27 terminal.run row and sessionId paragraph; drift D-106.
+
+Q: What happens in the OpenCode runtime?
+A: In MCP, Both and Code tool modes native bash is denied in the generated config and the
+prompt/guidance route shells through fnscope's terminal tools; CLI mode keeps native bash
+because the CLI transport needs it.
+WHY: Native bash ran outside the PTY registry, gave the UI no terminal tab and caused the
+invisible-shell failure in the report.
+SOURCE: opencode.rs permission config; contract sections 40 and 59; drift D-107.
+
+Q: How does the user see a running assistant command without losing focus?
+A: A working shell row streams a best-effort live tail from the shared terminal session
+and offers Open in terminal; the dock refreshes its session list while open; selection,
+tab and xterm focus never change on their own.
+WHY: Watching progress must be subtle and must never hijack the user's keyboard or view.
+SOURCE: contract section 27 quiet isolation; agent-terminal PRD-TRD.
+
+Q: What stays out of scope?
+A: No remote terminal, no raw PTY bytes in model context, no auto-open or auto-focus, and
+no change to the desktop Cards runner.
+WHY: The shared PTY registry and its approval gate remain the whole shell surface.
+SOURCE: agent-terminal PRD-TRD non-goals; contract sections 26 and 27.

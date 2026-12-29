@@ -4116,3 +4116,36 @@ UI module `ui/src/source-control` (facade `index.ts`):
   `fileEditorDecorations` adds `cm-sc-pending-line` / `cm-sc-accepted-line` for changed
   function spans. Accept calls the source-control review route with those function ids.
 
+## 62. Agent terminal control and live visibility (2026-12-29, additive)
+
+This section extends sections 26, 27 and 40 without renaming any route, verb or field.
+
+- `terminal.run` server tool accepts `{ command, sessionId?, timeoutMs?, background?, cwd? }`.
+  `cwd` resolves relative paths under the project root and defaults to the root. The result
+  keeps the existing `shellId`/`command`/`output` fields and adds `sessionId`, `status`
+  (`done|awaiting_input|running`), `tail`, optional `digest`, `exitCode`, `background` and
+  `timedOut`.
+- With `sessionId`, `terminal.run` writes `command + "\r"` into that existing non-exited PTY
+  session and returns its status/tail after a 400 ms quiet window; unknown or exited targets
+  return a failed observation. Without `sessionId` it creates one agent command session.
+- With `background: true`, `terminal.run` waits at most 350 ms for early output/exit and
+  returns while the session stays live in the shared registry; without it, the existing
+  exit/timeout loop applies and a timeout returns `status: awaiting_input|running` with
+  `timedOut: true` and keeps the session. Oversized output still spills through the same
+  cleaned-output fields; raw PTY bytes never enter the model context.
+- OpenCode generation denies native `bash` (`permission.bash = "deny"`) in `mcp`, `both` and
+  `code` tool modes so shell calls route through the fnscope terminal tools; `cli` mode keeps
+  `ask` because MCP is disabled and native bash is the CLI transport. Shared guidance adds
+  shell rules (shared terminal, `background`, `sessionId`, `terminal.read/send`, host shell
+  syntax); CLI guidance keeps a one-line shell reminder within its 6,800-character budget and
+  the Code Mode description stays within its 6,000-character budget.
+- UI: a working shell row renders a best-effort live tail from the matched shared PTY
+  session (`findLiveShellSession`, 400 ms polling, `data-shell-live-output` /
+  `data-shell-live-open`) plus an explicit `Open in terminal` button. The terminal dock
+  merges the server session list every 1.5 s while open so new agent tabs appear without
+  changing the selected tab or xterm focus; a `Running` pill (`data-shell-running`) marks
+  background/timed-out rows whose session is still live. Only the visible PTY tab holds an
+  SSE stream; hidden tabs close it and reseed on activation when output changed, keeping the
+  browser connection pool available for UI-command fetches/acks. `terminal.send` approval
+  previews use the catalog `input` field. No new HTTP route or tool name is introduced.
+
