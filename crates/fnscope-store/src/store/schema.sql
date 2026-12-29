@@ -402,12 +402,14 @@ CREATE TABLE IF NOT EXISTS plan_patches (
     schema_ids_json TEXT NOT NULL DEFAULT '[]',
     draft_ids_json TEXT NOT NULL DEFAULT '[]',
     depends_on_json TEXT NOT NULL DEFAULT '[]',
+    goal_refs_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (project_id, plan_id, id)
 );
 CREATE TABLE IF NOT EXISTS project_goal_state (
     project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     active_goal_id TEXT,
     active_skill_id TEXT NOT NULL DEFAULT 'builtin-default',
+    active_strategy_id TEXT NOT NULL DEFAULT 'feature-pipeline',
     updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS type_definitions (
@@ -437,6 +439,8 @@ CREATE TABLE IF NOT EXISTS annotations (
     author_kind TEXT NOT NULL DEFAULT 'user',
     anchor_json TEXT,
     change_id TEXT,
+    plan_id TEXT,
+    patch_id TEXT,
     resolved_by TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -459,6 +463,9 @@ CREATE TABLE IF NOT EXISTS change_blueprints (
     title TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
     annotation_ids_json TEXT NOT NULL DEFAULT '[]',
+    plan_id TEXT,
+    patch_id TEXT,
+    strategy_id TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'preview',
     created_by TEXT NOT NULL DEFAULT 'user',
     applied_at TEXT,

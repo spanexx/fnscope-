@@ -31,6 +31,8 @@ const {
   normalizeSkillList,
   normalizePlanList,
   planProgress,
+  planCoverage,
+  normalizeGoalState,
   patchStatusLabel,
   latestPlan,
   skillName,
@@ -6931,6 +6933,31 @@ test('goal, skill and plan payloads normalize plan-by-patch data', () => {
   assert.equal(plan.patches.length, 2);
   assert.equal(plan.patches[1].status, 'planned');
   assert.deepEqual(planProgress(plan), { done: 1, total: 2 });
+  assert.deepEqual(plan.patches[0].goalRefs, []);
+  const state = normalizeGoalState({ activeGoalId: 'goal_1', activeSkillId: 'builtin-default', activeStrategyId: 'surgical-change' });
+  assert.equal(state.activeStrategyId, 'surgical-change');
+  assert.equal(normalizeGoalState({}).activeStrategyId, 'feature-pipeline');
+  const detailedAreas = normalizeGoalDetail({
+    goal: list.goals[0],
+    areas: [{ id: 'goal_area_1', title: 'Rooms', quote: 'Reserve rooms' }],
+    plans: [{
+      id: 'plan_1', goalId: 'goal_1', goalRevision: 3, title: 'Plan',
+      patches: [{
+        id: 'p1', title: 'Rooms', status: 'done',
+        goalRefs: ['Reserve rooms', { quote: 'Reserve', areaId: 'goal_area_1' }],
+      }],
+    }],
+  });
+  assert.equal(detailedAreas.areas.length, 1);
+  assert.deepEqual(detailedAreas.plans[0].patches[0].goalRefs, [
+    { quote: 'Reserve rooms' },
+    { quote: 'Reserve', areaId: 'goal_area_1' },
+  ]);
+  assert.deepEqual(
+    planCoverage(detailedAreas.plans[0], detailedAreas.areas, 3),
+    { covered: 1, total: 1, percent: 100, stale: false }
+  );
+  assert.equal(planCoverage(detailedAreas.plans[0], detailedAreas.areas, 4).stale, true);
   assert.equal(patchStatusLabel('in_progress'), 'in progress');
 
   const skills = normalizeSkillList({
@@ -7308,8 +7335,11 @@ test('watcher helpers label verdicts, summarize findings and stage prompts', () 
   assert.deepEqual(watcherDisplayFindings(undefined, undefined), []);
   assert.deepEqual(watcherDisplayFindings(haltRun, stored), findings);
 
-  // The default allowlist is the canonical 18 read-only tools; mutating tools stay out.
-  assert.equal(READ_ONLY_WATCHER_TOOLS.length, 18);
+  // The default allowlist is the canonical 20 read-only tools; mutating tools stay out.
+  assert.equal(READ_ONLY_WATCHER_TOOLS.length, 20);
+  assert.ok(READ_ONLY_WATCHER_TOOLS.includes('strategy.list'));
+  assert.ok(READ_ONLY_WATCHER_TOOLS.includes('strategy.get'));
+  assert.equal(READ_ONLY_WATCHER_TOOLS.includes('strategy.select'), false);
   assert.ok(READ_ONLY_WATCHER_TOOLS.includes('workspace.read_file'));
   assert.ok(READ_ONLY_WATCHER_TOOLS.includes('workspace.list_dir'));
   assert.equal(READ_ONLY_WATCHER_TOOLS.includes('workspace.listDir'), false);

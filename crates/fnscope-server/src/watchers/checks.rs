@@ -12,7 +12,7 @@ use std::path::Path;
 pub fn run_checks(
     store: &Store,
     root: &Path,
-    _profile: &WatcherProfile,
+    profile: &WatcherProfile,
 ) -> anyhow::Result<Vec<WatcherFinding>> {
     let snapshot = store.blueprint_snapshot(root)?;
     let unreviewed = store
@@ -24,7 +24,7 @@ pub fn run_checks(
         .map(|counts| counts.active)
         .unwrap_or(0);
     let inspection = fnscope_core::inspect_blueprint(&snapshot, unreviewed, active_annotations, "");
-    Ok(inspection
+    let mut findings: Vec<WatcherFinding> = inspection
         .issues
         .into_iter()
         .map(|issue| {
@@ -47,7 +47,17 @@ pub fn run_checks(
             };
             finding(severity, issue.id, title, issue.detail)
         })
-        .collect())
+        .collect();
+    match profile.id.as_str() {
+        fnscope_model::PLANNING_WATCHER_ID => {
+            findings.extend(super::planning_checks::planning_findings(store, root));
+        }
+        fnscope_model::FLOW_WATCHER_ID => {
+            findings.extend(super::flow_checks::flow_findings(store, root));
+        }
+        _ => {}
+    }
+    Ok(findings)
 }
 
 /// Turns findings into a verdict; audit-only watchers never stage a prompt.

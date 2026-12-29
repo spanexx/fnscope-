@@ -3,9 +3,9 @@
 # belongs under its own module, not ui/src/lib. Tighten/remove entries as waves land.
 apps/desktop/src-tauri/src/terminal.rs	923	size
 crates/fnscope-agent/src/controller/mod.rs	905	size
-crates/fnscope-agent/src/controller/tests.rs	1533	size
+crates/fnscope-agent/src/controller/tests.rs	1529	size
 crates/fnscope-agent/src/flow.rs	1143	size
-crates/fnscope-agent/src/tool.rs	1504	size
+crates/fnscope-agent/src/tool.rs	1479	size
 crates/fnscope-cli/src/cli.rs	2124	size
 crates/fnscope-cli/src/main.rs	4655	size
 crates/fnscope-cli/src/mcp.rs	1995	size
@@ -19,7 +19,7 @@ crates/fnscope-core/src/codegen.rs	1567	size
 crates/fnscope-core/src/scan.rs	1278	size
 crates/fnscope-core/src/scope_boundary.rs	600	size
 crates/fnscope-enrich/src/lib.rs	1307	size
-crates/fnscope-model/src/lib.rs	3339	size
+crates/fnscope-model/src/lib.rs	3155	size
 ui/src/ai/AiSettingsDialog.tsx	1133	size
 ui/src/ai/ProviderProfilesPanel.tsx	817	size
 ui/src/annotations/AnnotationsContext.tsx	574	size
@@ -36,7 +36,7 @@ ui/src/assistant/BlueprintIssuesModal.tsx	642	size
 ui/src/assistant/exportSession.ts	516	size
 ui/src/assistant/LiveOperatorHud.tsx	532	size
 ui/src/assistant/streamFormat.ts	852	size
-ui/src/goals/GoalDialog.tsx	1224	size
+ui/src/goals/GoalDialog.tsx	1088	size
 ui/src/invoke/InvokeDrawer.tsx	583	size
 ui/src/schemas/SchemaInspector.tsx	834	size
 ui/src/state/uiState.ts	654	size
@@ -45,15 +45,15 @@ ui/src/views/NodeView.tsx	1436	size
 ui/src/views/schema/SchemaLayer.tsx	1192	size
 ui/src/views/SplitSelection.tsx	535	size
 ui/src/views/StorySelection.tsx	469	size
-crates/fnscope-server/src/agent/catalog.rs	1091	size
-crates/fnscope-server/src/agent/code_manifest.rs	780	size
+crates/fnscope-server/src/agent/catalog.rs	1072	size
+crates/fnscope-server/src/agent/code_manifest.rs	779	size
 crates/fnscope-server/src/agent/code_mode.rs	2592	size
 crates/fnscope-server/src/agent/mcp_bridge.rs	943	size
 crates/fnscope-server/src/agent/model.rs	1325	size
-crates/fnscope-server/src/agent/opencode.rs	6165	size
+crates/fnscope-server/src/agent/opencode.rs	6117	size
 crates/fnscope-server/src/agent/permission.rs	1086	size
 crates/fnscope-server/src/agent/run/mod.rs	600	size
-crates/fnscope-server/src/agent/tools/goal.rs	1349	size
+crates/fnscope-server/src/agent/tools/goal.rs	1181	size
 crates/fnscope-server/src/ai_settings.rs	1656	size
 crates/fnscope-server/src/assistant.rs	3046	size
 crates/fnscope-server/src/lib.rs	934	size

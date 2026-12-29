@@ -112,7 +112,12 @@ async fn watcher_profile_update_sets_and_clears_model_overrides() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let (_, listed) = get_json(app.clone(), "/api/watchers").await;
-    let row = &listed["watchers"][0];
+    let row = listed["watchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id.as_str())
+        .expect("created profile");
     assert_eq!(row["model"], "model-b");
     assert_eq!(row["thinking"], "high");
     assert_eq!(
@@ -132,7 +137,12 @@ async fn watcher_profile_update_sets_and_clears_model_overrides() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let (_, listed) = get_json(app.clone(), "/api/watchers").await;
-    let row = &listed["watchers"][0];
+    let row = listed["watchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id.as_str())
+        .expect("created profile");
     assert!(row["model"].is_null());
     assert!(row["thinking"].is_null());
     assert_eq!(row["mode"], "auto_continue");
@@ -163,7 +173,13 @@ async fn watcher_profile_update_sets_and_clears_model_overrides() {
         "a blank mode must not silently reset the watcher"
     );
     let (_, listed) = get_json(app, "/api/watchers").await;
-    assert_eq!(listed["watchers"][0]["mode"], "audit_only");
+    let row = listed["watchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id.as_str())
+        .expect("created profile");
+    assert_eq!(row["mode"], "audit_only");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

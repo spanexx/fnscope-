@@ -46,7 +46,7 @@ impl Store {
                 continue;
             };
             if folder.starts_with('.')
-                || folder == DEFAULT_SKILL_ID
+                || fnscope_model::is_builtin_skill_id(&folder)
                 || folder.starts_with("fnscope-")
             {
                 continue;

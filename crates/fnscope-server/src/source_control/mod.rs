@@ -3,6 +3,7 @@
 
 mod blueprints;
 mod changes_routes;
+pub(crate) mod preview;
 mod routes;
 
 pub(crate) use blueprints::*;

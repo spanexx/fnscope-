@@ -99,8 +99,9 @@ over writing one-off shell one-liners for those languages. Other languages may u
 - Goal tools: `goal.get`/`goal.list` return structured details; `goal.proposeEdit` records a \
 proposed revision for the user's approval.\n\
 - Skill tools: read the active skill with `skill.get` and browse with `skill.list`.\n\
-- Plan tools: save ordered per-patch plans with `plan.upsert`, and inspect them with \
-`plan.list`/`plan.get`.\n\
+- Plan tools: save ordered per-patch plans with `plan.upsert`, quoting goal areas in \
+`goalRefs`; inspect them with `plan.list`/`plan.get`. Use `strategy.list`/`strategy.get` and \
+`strategy.select` to read or switch the inbuilt feature-pipeline / surgical-change flow.\n\
 - Screen tools (`ui.*` and `app.*`) can change views, focus, open drawers and capture the \
 viewport; read the returned snapshot before describing what is visible.\n\
 - Blueprint triage: `workspace.inspectBlueprint` returns the five deterministic checks \

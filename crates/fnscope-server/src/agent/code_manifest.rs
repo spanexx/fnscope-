@@ -25,16 +25,16 @@ const INDEX_HEADER: &str =
     "// [mut]=mutates [ui]=UI-only; str=string bool=boolean num=number obj=object";
 
 /// Build-mode opening: the one tool, the mutation policy and the writing rule.
-const BUILD_INTRO: &str = "Code Mode (build, `code.run` only): `[mut]` runs; permissions apply. ONE JavaScript script per task/phase: `await` calls, ids in locals, return one JSON summary - no schema dumps or full lists.";
+const BUILD_INTRO: &str = "Code Mode (build): `[mut]` runs; permissions apply. ONE script/task: `await` calls, ids in locals, return one JSON summary, no dumps.";
 /// Plan-mode opening: identical rule, but mutating calls are pre-denied.
-const PLAN_INTRO: &str = "Code Mode (plan, `code.run` only): `[mut]` blocked; reads and `[ui]` run. ONE JavaScript script per task/phase: `await` calls, ids in locals, return one JSON summary - no schema dumps or full lists.";
+const PLAN_INTRO: &str = "Code Mode (plan): `[mut]` blocked; reads and `[ui]` run. ONE script/task: `await` calls, ids in locals, return one JSON summary, no dumps.";
 
 /// Cross-tool scripting rules; schemas live in the index, not in this text.
 const CALL_RULES: &str = "- try/catch risky calls; `err`: kind, hint, message.\n\
-- Index = argument truth; `fnscope.describe` only if unclear/invalid.\n\
-- Multi-step workflows, gotchas, return shapes (including `workspace.read_file`): `await fnscope.skill.get({skillId:'fnscope-code'})` once; skip reads.\n\
+- Index = arg truth; `fnscope.describe` if unclear/invalid.\n\
+- Recipes/gotchas: `await fnscope.skill.get({skillId:'fnscope-code'})` once; skip simple reads.\n\
 - QuickJS: no fs/network/process/imports.\n\
-- SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call(name,args)`; `fnscope.list()`->`[{name,mutating}]`; `fnscope.index`.";
+- SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call`; `fnscope.list()`->`[{name,mutating}]`; `fnscope.index`.";
 
 /// Renders the complete `code.run` description: terse usage rules plus the
 /// auto-generated compact typed signature index filtered by the session allowlist.
@@ -88,10 +88,9 @@ fn namespace_of(name: &str) -> &str {
 
 /// One signature line with its return hint, mutating marker and UI-only marker.
 fn render_tool(spec: &ToolSpec, origin: Option<ToolOrigin>) -> String {
-    // API workbench payloads are nested records described by the tool schema and
-    // the workbench context; render only their top-level arguments so the Code
-    // Mode index keeps room for every other tool.
-    let base_depth = if namespace_of(&spec.name) == "api" {
+    // API/change payloads have nested records; render only top-level args.
+    let namespace = namespace_of(&spec.name);
+    let base_depth = if namespace == "api" || namespace == "change" {
         2
     } else {
         0

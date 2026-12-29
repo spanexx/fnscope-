@@ -78,22 +78,51 @@ impl Store {
             .map(|id| id.trim().to_owned())
             .filter(|id| !id.is_empty())
             .collect();
+        let plan_id = input
+            .plan_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let patch_id = input
+            .patch_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let strategy_id = input.strategy_id.trim();
         let id = new_assistant_id("change");
         let now = Utc::now().to_rfc3339();
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let project_id = Self::project_id_in(&transaction, root)?;
+        if let Some(linked_patch) = patch_id {
+            let Some(linked_plan) = plan_id else {
+                bail!("change blueprint patchId requires planId: {linked_patch}");
+            };
+            let Some(plan) = Self::load_plan(&transaction, project_id, linked_plan)? else {
+                bail!("unknown plan: {linked_plan}");
+            };
+            if !plan.patches.iter().any(|patch| patch.id == linked_patch) {
+                bail!("unknown patch {linked_patch} in plan {linked_plan}");
+            }
+        } else if let Some(linked_plan) = plan_id {
+            if Self::load_plan(&transaction, project_id, linked_plan)?.is_none() {
+                bail!("unknown plan: {linked_plan}");
+            }
+        }
         transaction.execute(
             "INSERT INTO change_blueprints
-             (project_id, id, title, summary, annotation_ids_json, status, created_by,
-              applied_at, promoted_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'preview', 'user', NULL, NULL, ?6, ?6)",
+             (project_id, id, title, summary, annotation_ids_json, plan_id, patch_id,
+              strategy_id, status, created_by, applied_at, promoted_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'preview', 'user', NULL, NULL, ?9, ?9)",
             params![
                 project_id,
                 id,
                 title,
                 input.summary.trim(),
                 serde_json::to_string(&annotation_ids)?,
+                plan_id,
+                patch_id,
+                strategy_id,
                 now,
             ],
         )?;
@@ -132,6 +161,9 @@ impl Store {
             title: title.to_owned(),
             summary: input.summary.trim().to_owned(),
             annotation_ids,
+            plan_id: plan_id.map(str::to_owned),
+            patch_id: patch_id.map(str::to_owned),
+            strategy_id: strategy_id.to_owned(),
             status: "preview".to_owned(),
             patches,
             created_by: "user".to_owned(),
@@ -150,7 +182,8 @@ impl Store {
         let row = connection
             .query_row(
                 "SELECT id, title, summary, annotation_ids_json, status, created_by,
-                        applied_at, promoted_at, created_at, updated_at
+                        applied_at, promoted_at, created_at, updated_at, plan_id, patch_id,
+                        strategy_id
                  FROM change_blueprints WHERE project_id = ?1 AND id = ?2",
                 params![project_id, id],
                 |row| {
@@ -165,6 +198,9 @@ impl Store {
                         row.get::<_, Option<String>>(7)?,
                         row.get::<_, String>(8)?,
                         row.get::<_, String>(9)?,
+                        row.get::<_, Option<String>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                        row.get::<_, String>(12)?,
                     ))
                 },
             )
@@ -180,6 +216,9 @@ impl Store {
             promoted_at,
             created_at,
             updated_at,
+            plan_id,
+            patch_id,
+            strategy_id,
         )) = row
         else {
             return Ok(None);
@@ -210,6 +249,9 @@ impl Store {
             title,
             summary,
             annotation_ids: serde_json::from_str(&annotation_ids_json).unwrap_or_default(),
+            plan_id,
+            patch_id,
+            strategy_id,
             status,
             patches,
             created_by,
@@ -381,51 +423,5 @@ impl Store {
         transaction.commit()?;
         drop(connection);
         self.get_change_blueprint(root, id)
-    }
-
-    /// Links one annotation to a Change Blueprint without changing its status.
-    pub fn link_annotation_change(
-        &self,
-        root: &Path,
-        annotation_id: &str,
-        change_id: &str,
-    ) -> Result<()> {
-        let mut connection = self.lock();
-        let transaction = connection.transaction()?;
-        let project_id = Self::project_id_in(&transaction, root)?;
-        let before_annotation =
-            artifact_snapshot(&transaction, project_id, "annotation", annotation_id)?;
-        transaction.execute(
-            "UPDATE annotations SET change_id = ?1, updated_at = ?2
-             WHERE project_id = ?3 AND id = ?4",
-            params![
-                change_id,
-                Utc::now().to_rfc3339(),
-                project_id,
-                annotation_id
-            ],
-        )?;
-        if let Some((title, after_text)) =
-            artifact_snapshot(&transaction, project_id, "annotation", annotation_id)?
-        {
-            let before_text = before_annotation.as_ref().map(|(_, text)| text.as_str());
-            record_artifact_change_in(
-                &transaction,
-                project_id,
-                "annotation",
-                annotation_id,
-                &title,
-                if before_text.is_some() {
-                    "modified"
-                } else {
-                    "added"
-                },
-                before_text,
-                Some(&after_text),
-                "user",
-            )?;
-        }
-        transaction.commit()?;
-        Ok(())
     }
 }

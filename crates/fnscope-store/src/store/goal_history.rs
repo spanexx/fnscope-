@@ -124,6 +124,7 @@ impl Store {
             let next_state = GoalState {
                 active_goal_id: next,
                 active_skill_id: state.active_skill_id,
+                active_strategy_id: state.active_strategy_id,
             };
             let now = Utc::now().to_rfc3339();
             Self::write_goal_state(&tx, project_id, &next_state, &now)?;

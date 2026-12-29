@@ -4149,3 +4149,87 @@ This section extends sections 26, 27 and 40 without renaming any route, verb or 
   browser connection pool available for UI-command fetches/acks. `terminal.send` approval
   previews use the catalog `input` field. No new HTTP route or tool name is introduced.
 
+## 63. Planning Watcher, quoted goal plan links and inbuilt implementation strategies (2026-12-29, schema 34, additive)
+
+This section extends sections 46, 49, 53 and 59 without renaming any existing route, tool or field.
+
+### Schema 34 (additive migration)
+- `plan_patches.goal_refs_json TEXT NOT NULL DEFAULT '[]'`.
+- `annotations.plan_id TEXT`, `annotations.patch_id TEXT` (optional plan/patch links).
+- `change_blueprints.plan_id TEXT`, `patch_id TEXT`, `strategy_id TEXT NOT NULL DEFAULT ''`.
+- `project_goal_state.active_strategy_id TEXT NOT NULL DEFAULT 'feature-pipeline'`.
+Existing rows load with empty links/default strategy; `forget` behavior is unchanged.
+
+### Goal areas and plan goal quotes (`fnscope_model`)
+- `goal_areas(&GoalRecord) -> Vec<GoalArea { id, title, quote }>` deterministically splits
+  the approved goal: list/numbered lines if any, else headings if any, else blank-line
+  paragraphs; every constraint joins the list; a title-only goal yields one area. Ids are
+  `goal_area_<12 hex>` content hashes.
+- `GoalRef { quote, areaId? }` deserializes from a string or object. `plan.upsert` patches
+  accept `goalRefs: [GoalRef]`; `save_plan` rejects empty quotes and quotes that do not
+  appear (whitespace-normalized) in the active goal intent/constraints, and checks an
+  optional `areaId` exists and contains the quote. `dependsOn` still validates inside the
+  same payload; its error now names the supplied patch ids.
+- `goal.get` and `GET /api/scopes/{id}/goals/{goal_id}` include `areas`; goal context
+  injects only the pointer and active strategy id.
+- `plan_progress(&GoalRecord, &PlanRecord) -> PlanProgress { donePatches, totalPatches,
+  patchPercent, coveredAreas, totalAreas, coveragePercent }` is the shared deterministic
+  progress/coverage calculation.
+
+### Built-in watcher profiles
+- Two code-owned profiles are seeded idempotently with mode `nudge`, read-only tools,
+  persistent sessions and the existing blueprint checks: `builtin-planning`
+  (fnscope planning supervisor) and `builtin-flow` (fnscope implementation-flow
+  supervisor). `list_watcher_profiles` includes them; delete is rejected; mode and
+  thresholds remain editable through the existing profile API/UI; `profile_view` adds
+  `builtin: bool`.
+- Deterministic planning findings (`builtin-planning`): `planning-goal-missing` (warn),
+  `planning-plan-missing` (warn), `planning-plan-stale` (warn when plan.goalRevision !=
+  goal.revision), `planning-goal-uncovered:<areaId>` (warn), `planning-patch-no-goalref:<id>`
+  (warn), `planning-invalid-goalref:<id>` (warn), `planning-progress` (info, percentages)
+  and `planning-goal-coverage` (info). Its read-only LLM wake may add industry-standard and
+  novel-feature suggestions as info findings only; info-only findings never escalate.
+- Deterministic implementation-flow findings (`builtin-flow`):
+  `flow-strategy-unknown` (warn), `flow-plan-missing` (warn for pipeline),
+  `flow-change-no-strategy:<id>` (warn), `flow-change-unlinked:<id>` (warn: pipeline needs
+  planId+patchId, surgical needs annotationIds or planId/patchId),
+  `flow-change-unknown-plan:<id>` / `flow-change-unknown-patch:<id>` (error),
+  `flow-task-unknown-plan:<id>` / `flow-task-unknown-patch:<id>` (error),
+  `flow-task-unlinked:<id>` (warn for in_progress/completed pipeline tasks),
+  `flow-patch-no-work:<id>` (warn for in_progress patch with no linked non-rejected change
+  and no open linked task), `flow-annotation-unlinked:<id>` (warn for agent notes),
+  `flow-annotation-unknown-plan/patch` (error), `flow-change-strategy-mismatch:<id>` (info)
+  and `flow-patch-progress-stale:<patchId>` (info when an applied change's patch is not
+  done). Watchers stay read-only and advisory.
+
+### Inbuilt execution strategies and detachable manifests
+- `ExecutionStrategy { id, name, description, instructions, kind, watcherMode, workflow,
+  builtin }` with two code-owned builtins: `feature-pipeline` (`kind: pipeline`) and
+  `surgical-change` (`kind: surgical`). Both are also builtin skills materialized under
+  `.agents/skills/<id>/SKILL.md` and visible through `skill.list`/`skill.get`.
+- Custom manifests load from `<project>/.agents/strategies/*.json` with the same fields;
+  invalid ids/names/instructions or id collisions are ignored. Skill adoption skips every
+  builtin id including the two strategy skills.
+- `project_goal_state.active_strategy_id` defaults to `feature-pipeline`; invalid values
+  are rejected atomically by `set_goal_state_with_strategy`/`set_active_strategy`. `GET /api/strategies?scopeId=`
+  returns `{ strategies, activeStrategyId }` (without scopeId: builtins + default).
+  `PUT /api/scopes/{id}/goal-state` accepts `activeStrategyId`.
+  Tools `strategy.list`, `strategy.get`, `strategy.select` expose and switch it; select is
+  mutating and denied in plan mode.
+
+### Work links and guarded changes
+- Tool `todo_write` and `TaskItem` gain optional `planId`, `patchId`, `goalRef` fields
+  (persisted in `TasksUpdated` and shown in the active-task line). OpenCode todo
+  conversions preserve links echoed by `fnscope_todo_write` observations.
+- `annotation.note` accepts optional `planId`/`patchId`; annotations persist/load both
+  links and `Annotation` JSON includes them when present.
+- Change Blueprint preview HTTP input and the new tools `change.preview`, `change.list`,
+  `change.get` accept/return `planId`, `patchId`, `strategyId`; `change.preview` validates
+  hunks through the same `source_control::preview` helper as the HTTP route and never
+  writes files. A linked `patchId` requires `planId` and both must exist in the stored
+  plan. Apply/promote/resolve authority is unchanged (user route only). `change.preview`
+  is mutating; its preview is not applied by agents.
+- UI: `PlanTab` shows active implementation strategy selector, plan progress and goal
+  coverage percentages, stale goal-revision state and per-patch quoted `goalRefs`;
+  `GoalDialog` delegates to `PlanTab`; watcher UI hides delete for builtin profiles and
+  understands `builtin`.

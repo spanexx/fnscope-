@@ -42,6 +42,7 @@ pub(crate) use core::update_goal;
 pub(crate) use core::update_skill;
 pub(crate) use helpers::delete_plan;
 pub(crate) use helpers::get_goal_state;
+pub(crate) use helpers::list_strategies;
 pub(crate) use helpers::plan_detail;
 pub(crate) use helpers::put_goal_state;
 pub(crate) use helpers::save_plan;

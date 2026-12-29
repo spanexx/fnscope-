@@ -60,6 +60,11 @@ export default function WatcherProfileEditor(props: WatcherProfileEditorProps) {
         <div className="mb-3">
           <h4 className="text-[13px] font-medium text-ink">
             {profile ? `Edit ${profile.name}` : 'New watcher'}
+            {profile?.builtin ? (
+              <span className="ml-2 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-[0.08em] text-muted">
+                built-in
+              </span>
+            ) : null}
           </h4>
           <p className="mt-0.5 text-[12px] text-muted">
             Read-only rules for this project; profile changes apply wherever it is enabled.
@@ -349,7 +354,7 @@ export default function WatcherProfileEditor(props: WatcherProfileEditorProps) {
         dirty={dirty}
         busy={busy !== null}
       >
-        {profile ? (
+        {profile && !profile.builtin ? (
           <Button
             type="button"
             variant="ghost"

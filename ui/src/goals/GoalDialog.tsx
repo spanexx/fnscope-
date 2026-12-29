@@ -24,6 +24,7 @@ import IconButton from '../components/IconButton';
 import MarkdownPreviewModal from '../components/MarkdownPreviewModal';
 import { INPUT, LABEL, TEXTAREA } from '../components/formStyles';
 import MarkdownEditor from './MarkdownEditor';
+import PlanTab from './PlanTab';
 import {
   approveGoalRevision,
   createSkill,
@@ -42,10 +43,7 @@ import {
   goalMarkdownBody,
   normalizeGoalState,
   parseGoalText,
-  patchStatusLabel,
   plainSummary,
-  planProgress,
-  skillName,
   type SkillRecord,
   type GoalDetailResult,
   type GoalRecord,
@@ -72,16 +70,14 @@ interface GoalDialogProps {
 type Tab = 'goal' | 'skill' | 'plan' | 'types' | 'annotations';
 type GoalFormMode = 'view' | 'edit' | 'create';
 
-const EMPTY_STATE: GoalState = { activeGoalId: null, activeSkillId: 'builtin-default' };
+const EMPTY_STATE: GoalState = {
+  activeGoalId: null,
+  activeSkillId: 'builtin-default',
+  activeStrategyId: 'feature-pipeline',
+};
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function patchTone(status: string): 'ok' | 'warn' | 'neutral' {
-  if (status === 'done') return 'ok';
-  if (status === 'in_progress') return 'warn';
-  return 'neutral';
 }
 
 function parseConstraints(text: string): string[] {
@@ -789,156 +785,24 @@ export default function GoalDialog({
               onOpenDraft={onOpenDraft}
             />
           ) : null}
-          {tab === 'plan' ? (
-            <div
-              role="tabpanel"
-              id="fnscope-goal-panel-plan"
-              aria-labelledby="fnscope-goal-tab-plan"
-              className="space-y-5"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-[15px] font-semibold text-ink">
-                    Plans for {activeGoal ? activeGoal.title : projectLabel}
-                  </h3>
-                  <p className="mt-1 max-w-[640px] text-[12.5px] leading-5 text-muted">
-                    Active skill:{' '}
-                    <span className="text-ink">
-                      {activeSkill ? activeSkill.name : activeSkillIdNow}
-                    </span>
-                    . Each plan is an ordered list of patches; patch rows link to the real schemas
-                    and drafts in this project.
-                  </p>
-                </div>
-                {onAskAssistant ? (
-                  <Button
-                    variant="primary"
-                    size="md"
-                    disabled={busy || !activeGoal}
-                    onClick={askAssistant}
-                    title="Open the assistant to plan from the active goal and skill"
-                  >
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
-                    Ask assistant to plan
-                  </Button>
-                ) : null}
-              </div>
-
-              {planList.length === 0 ? (
-                <section className="rounded-xl border border-dashed border-line-strong bg-bg px-6 py-8 text-center">
-                  <span className="mx-auto grid h-11 w-11 place-items-center rounded-full border border-accent/25 bg-accent/10 text-accent">
-                    <Layers className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                  <h4 className="mt-3 text-[15px] font-semibold text-ink">
-                    No plan saved for this project yet
-                  </h4>
-                  <p className="mx-auto mt-1.5 max-w-[560px] text-[13px] leading-5 text-muted">
-                    Ask the assistant to plan from the goal. It reads the active skill, breaks the
-                    goal into ordered patches and saves them here with the schemas and drafts each
-                    patch touches.
-                  </p>
-                  {onAskAssistant ? (
-                    <div className="mt-4 flex justify-center">
-                      <Button
-                        variant="primary"
-                        size="md"
-                        disabled={busy || !activeGoal}
-                        onClick={askAssistant}
-                      >
-                        <Sparkles className="h-4 w-4" aria-hidden="true" />
-                        Ask assistant to plan
-                      </Button>
-                    </div>
-                  ) : null}
-                </section>
-              ) : (
-                <div className="space-y-4">
-                  {planList.map((plan) => {
-                    const progress = planProgress(plan);
-                    return (
-                      <section key={plan.id} className="rounded-xl border border-line bg-bg p-5">
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <h4 className="text-[15px] font-semibold text-ink">{plan.title}</h4>
-                              <Badge tone="neutral">
-                                {progress.done}/{progress.total} patches done
-                              </Badge>
-                              <Badge tone="info">
-                                skill {skillName(skills, plan.skillId)}
-                              </Badge>
-                              <Badge tone="neutral">goal revision {plan.goalRevision}</Badge>
-                            </div>
-                            {plan.summary ? (
-                              <p className="mt-1.5 text-[13px] leading-5 text-muted">
-                                {plan.summary}
-                              </p>
-                            ) : null}
-                          </div>
-                          <span className="font-mono text-[10.5px] text-faint">{plan.id}</span>
-                        </div>
-                        <ol className="mt-4 space-y-3">
-                          {plan.patches.map((patch, index) => (
-                            <li
-                              key={patch.id || `${plan.id}-${index}`}
-                              className="rounded-lg border border-line bg-surface px-4 py-3"
-                            >
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-line-strong bg-bg font-mono text-[11px] text-muted">
-                                  {index + 1}
-                                </span>
-                                <Badge tone={patchTone(patch.status)}>
-                                  {patchStatusLabel(patch.status)}
-                                </Badge>
-                                <span className="text-[13.5px] font-medium text-ink">
-                                  {patch.title}
-                                </span>
-                              </div>
-                              {patch.summary ? (
-                                <p className="mt-2 whitespace-pre-wrap pl-8 text-[13px] leading-5 text-muted">
-                                  {patch.summary}
-                                </p>
-                              ) : null}
-                              {patch.dependsOn.length ? (
-                                <p className="mt-1.5 pl-8 font-mono text-[10.5px] text-faint">
-                                  depends on {patch.dependsOn.join(', ')}
-                                </p>
-                              ) : null}
-                              {patch.schemaIds.length || patch.draftIds.length ? (
-                                <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-8">
-                                  {patch.schemaIds.map((schemaId) => (
-                                    <button
-                                      key={schemaId}
-                                      type="button"
-                                      onClick={() => openSchema(schemaId)}
-                                      title={`Open schema ${schemaId}`}
-                                      className="inline-flex items-center gap-1 rounded-md border border-info/30 bg-info/10 px-2 py-1 font-mono text-[11px] text-info hover:bg-info/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                                    >
-                                      schema {schemaId}
-                                    </button>
-                                  ))}
-                                  {patch.draftIds.map((draftId) => (
-                                    <button
-                                      key={draftId}
-                                      type="button"
-                                      onClick={() => openDraft(draftId)}
-                                      title={`Open draft ${draftId}`}
-                                      className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent/10 px-2 py-1 font-mono text-[11px] text-accent hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                                    >
-                                      draft {draftId}
-                                    </button>
-                                  ))}
-                                </div>
-                              ) : null}
-                            </li>
-                          ))}
-                        </ol>
-                      </section>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+          {tab === 'plan' && scope ? (
+            <PlanTab
+              scope={scope}
+              activeGoal={activeGoal}
+              goalAreas={detail?.areas ?? []}
+              activeStrategyId={goalState.activeStrategyId}
+              activeSkillLabel={activeSkill ? activeSkill.name : activeSkillIdNow}
+              planList={planList}
+              skills={skills}
+              busy={busy}
+              onAskAssistant={onAskAssistant}
+              askAssistant={askAssistant}
+              openSchema={openSchema}
+              openDraft={openDraft}
+              onStrategyChanged={(strategyId) =>
+                setGoalState((prev) => ({ ...prev, activeStrategyId: strategyId }))
+              }
+            />
           ) : null}
         </div>
       </section>

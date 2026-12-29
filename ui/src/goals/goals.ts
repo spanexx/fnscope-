@@ -1,7 +1,6 @@
 /**
- * Goal, skill and per-patch plan shapes plus tolerant normalizers for the
- * additive goal/skill/plan HTTP routes. Pure helpers live here so the UI
- * tests can bundle them without React.
+ * Goal, skill and per-patch plan shapes plus tolerant normalizers. Pure
+ * helpers live here so the UI tests can bundle them without React.
  */
 
 export type PlanPatchStatus = 'planned' | 'in_progress' | 'done';
@@ -43,6 +42,34 @@ export interface SkillRecord {
 export interface GoalState {
   activeGoalId: string | null;
   activeSkillId: string;
+  activeStrategyId: string;
+}
+
+export interface GoalArea {
+  id: string;
+  title: string;
+  quote: string;
+}
+
+export interface GoalRef {
+  quote: string;
+  areaId?: string;
+}
+
+export interface ExecutionStrategy {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  kind: string;
+  watcherMode: string;
+  workflow: string[];
+  builtin: boolean;
+}
+
+export interface StrategyListResult {
+  strategies: ExecutionStrategy[];
+  activeStrategyId: string;
 }
 
 export interface PlanPatch {
@@ -53,6 +80,7 @@ export interface PlanPatch {
   schemaIds: string[];
   draftIds: string[];
   dependsOn: string[];
+  goalRefs: GoalRef[];
 }
 
 export interface PlanRecord {
@@ -79,6 +107,7 @@ export interface SkillListResult {
 
 export interface GoalDetailResult {
   goal: GoalRecord | null;
+  areas: GoalArea[];
   revisions: GoalRevision[];
   plans: PlanRecord[];
 }
@@ -221,7 +250,30 @@ export function normalizeGoalState(value: unknown): GoalState {
   return {
     activeGoalId: typeof activeGoal === 'string' && activeGoal ? activeGoal : null,
     activeSkillId: text(raw.activeSkillId, 'builtin-default') || 'builtin-default',
+    activeStrategyId: text(raw.activeStrategyId, 'feature-pipeline') || 'feature-pipeline',
   };
+}
+
+/** Tolerant normalizer for one deterministic goal area. */
+export function normalizeGoalArea(value: unknown): GoalArea | null {
+  if (!isRecord(value)) return null;
+  const id = text(value.id).trim();
+  const quote = text(value.quote).trim();
+  if (!id || !quote) return null;
+  return { id, title: text(value.title, quote), quote };
+}
+
+/** Accepts a goalRef string or `{quote, areaId?}` object. */
+export function normalizeGoalRef(value: unknown): GoalRef | null {
+  if (typeof value === 'string') {
+    const quote = value.trim();
+    return quote ? { quote } : null;
+  }
+  if (!isRecord(value)) return null;
+  const quote = text(value.quote).trim();
+  if (!quote) return null;
+  const areaId = text(value.areaId).trim();
+  return areaId ? { quote, areaId } : { quote };
 }
 
 export function normalizePlanPatch(value: unknown): PlanPatch | null {
@@ -237,6 +289,9 @@ export function normalizePlanPatch(value: unknown): PlanPatch | null {
     schemaIds: list(value.schemaIds),
     draftIds: list(value.draftIds),
     dependsOn: list(value.dependsOn),
+    goalRefs: Array.isArray(value.goalRefs)
+      ? value.goalRefs.map(normalizeGoalRef).filter((item): item is GoalRef => Boolean(item))
+      : [],
   };
 }
 
@@ -273,6 +328,9 @@ export function normalizeGoalDetail(raw: unknown): GoalDetailResult {
   const record = isRecord(raw) ? raw : {};
   return {
     goal: normalizeGoalRecord(record.goal),
+    areas: Array.isArray(record.areas)
+      ? record.areas.map(normalizeGoalArea).filter((area): area is GoalArea => Boolean(area))
+      : [],
     revisions: Array.isArray(record.revisions)
       ? record.revisions
           .map(normalizeGoalRevision)
@@ -316,6 +374,27 @@ export function planProgress(plan: PlanRecord): { done: number; total: number } 
   return {
     done: plan.patches.filter((patch) => patch.status === 'done').length,
     total: plan.patches.length,
+  };
+}
+
+/** Deterministic patch completion and quoted goal coverage for one plan. */
+export function planCoverage(
+  plan: PlanRecord,
+  areas: GoalArea[],
+  activeGoalRevision: number
+): { covered: number; total: number; percent: number; stale: boolean } {
+  const norm = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+  const quotes = plan.patches.flatMap((patch) => patch.goalRefs.map((ref) => norm(ref.quote)));
+  const covered = areas.filter((area) => {
+    const target = norm(area.quote);
+    return quotes.some((quote) => quote.length > 0 && target.includes(quote));
+  }).length;
+  const total = areas.length;
+  return {
+    covered,
+    total,
+    percent: total ? Math.floor((covered * 100) / total) : 0,
+    stale: Boolean(activeGoalRevision) && plan.goalRevision !== activeGoalRevision,
   };
 }
 

@@ -184,6 +184,26 @@ impl Store {
                 draft_ids.push(draft_id.to_owned());
             }
             let depends_on = normalize_string_list(raw.depends_on.clone());
+            let mut goal_refs = Vec::new();
+            for reference in &raw.goal_refs {
+                let quote = reference.quote.trim();
+                if quote.is_empty() {
+                    bail!("patch {id} has an empty goalRef quote");
+                }
+                let normalized = fnscope_model::GoalRef {
+                    quote: quote.to_owned(),
+                    area_id: reference
+                        .area_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned),
+                };
+                if let Some(error) = fnscope_model::goal_ref_error(&goal, &normalized) {
+                    bail!("patch {id} has invalid goalRef: {error}");
+                }
+                goal_refs.push(normalized);
+            }
             patches.push(PlanPatch {
                 id,
                 title: title.to_owned(),
@@ -192,6 +212,7 @@ impl Store {
                 schema_ids,
                 draft_ids,
                 depends_on,
+                goal_refs,
             });
         }
         for patch in &patches {
@@ -200,7 +221,11 @@ impl Store {
                     bail!("patch {} cannot depend on itself", patch.id);
                 }
                 if !patch_ids.contains(dependency) {
-                    bail!("patch {} depends on unknown patch: {dependency}", patch.id);
+                    let supplied = patch_ids.iter().cloned().collect::<Vec<_>>().join(", ");
+                    bail!(
+                        "patch {} depends on unknown patch: {dependency} (define that id on a patch in the same plan.upsert payload; supplied patch ids: {supplied})",
+                        patch.id
+                    );
                 }
             }
         }
@@ -256,8 +281,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO plan_patches
                  (project_id, plan_id, id, position, title, summary, status, schema_ids_json,
-                  draft_ids_json, depends_on_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                  draft_ids_json, depends_on_json, goal_refs_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     project_id,
                     plan_id,
@@ -269,6 +294,7 @@ impl Store {
                     serde_json::to_string(&patch.schema_ids)?,
                     serde_json::to_string(&patch.draft_ids)?,
                     serde_json::to_string(&patch.depends_on)?,
+                    serde_json::to_string(&patch.goal_refs)?,
                 ],
             )?;
         }

@@ -33,6 +33,10 @@ pub fn render(context: &GoalContext) -> String {
         )),
         None => out.push_str("\n- Latest plan: none yet; save one with `plan.upsert`."),
     }
+    out.push_str(&format!(
+        "\n- Active execution strategy: `{}`; read it with `strategy.get` before implementing and route edits through its guarded workflow.",
+        context.state.active_strategy_id
+    ));
     if !context.proposals.is_empty() {
         out.push_str(&format!(
             "\n- Pending goal edit proposals: {} awaiting user approval (call `goal.get` for details).",
@@ -40,10 +44,11 @@ pub fn render(context: &GoalContext) -> String {
         ));
     }
     out.push_str(
-        "\n- Rules: plan from the approved goal and active skill; use `goal.list`/`goal.get` and \
-`plan.list`/`plan.get` when you need details; you may only propose goal edits with \
-`goal.proposeEdit` (the user approves them); do not edit the goal file directly; save ordered \
-per-patch plans with `plan.upsert`.",
+        "\n- Rules: plan from the approved goal and active skill; quote goal areas in each patch \
+goalRefs; use `goal.list`/`goal.get` and `plan.list`/`plan.get` when you need details; you may \
+only propose goal edits with `goal.proposeEdit` (the user approves them); do not edit the goal \
+file directly; save ordered per-patch plans with `plan.upsert`; follow the active execution \
+strategy and link tasks/annotations/change blueprints to planId/patchId.",
     );
     out
 }
@@ -84,6 +89,7 @@ mod tests {
                     schema_ids: vec!["schema_1".to_owned()],
                     draft_ids: vec!["draft_1".to_owned()],
                     depends_on: vec![],
+                    goal_refs: vec![],
                 }],
                 ..PlanRecord::default()
             }),

@@ -6,6 +6,8 @@
 
 pub mod ab;
 pub mod catalog;
+mod catalog_examples;
+mod catalog_strategy;
 pub(crate) mod code_manifest;
 mod code_manifest_hints;
 pub mod code_mode;
@@ -19,6 +21,7 @@ pub mod mcp_bridge;
 pub(crate) mod mode;
 pub mod model;
 pub mod opencode;
+mod opencode_tasks;
 pub mod permission;
 pub mod process;
 pub mod run;

@@ -33,10 +33,20 @@ pub(crate) fn parse_tasks(args: &Value) -> Result<Vec<TaskItem>, String> {
                 "task {id} status must be pending, in_progress or completed"
             ));
         }
+        let optional = |key: &str| {
+            item.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
         tasks.push(TaskItem {
             id: id.to_owned(),
             title: title.chars().take(160).collect(),
             status: status.to_owned(),
+            plan_id: optional("planId"),
+            patch_id: optional("patchId"),
+            goal_ref: optional("goalRef"),
         });
     }
     Ok(tasks)
@@ -58,8 +68,44 @@ pub(super) fn with_tasks(
             "in_progress" => "[~]",
             _ => "[ ]",
         };
-        text.push_str(&format!("\n- {mark} {} ({})", task.title, task.id));
+        let mut link = String::new();
+        if let Some(plan_id) = task.plan_id.as_deref() {
+            link.push_str(&format!(" plan={plan_id}"));
+        }
+        if let Some(patch_id) = task.patch_id.as_deref() {
+            link.push_str(&format!(" patch={patch_id}"));
+        }
+        if let Some(goal_ref) = task.goal_ref.as_deref() {
+            link.push_str(&format!(" goal=\"{goal_ref}\""));
+        }
+        text.push_str(&format!("\n- {mark} {} ({}){link}", task.title, task.id));
     }
     out.push(TranscriptMessage::system(text));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_tasks_round_trips_plan_patch_and_goal_links() {
+        let args = json!({ "tasks": [{
+            "id": "t1",
+            "title": "Implement patch",
+            "status": "in_progress",
+            "planId": "plan_1",
+            "patchId": "p1",
+            "goalRef": "Build API"
+        }]});
+        let tasks = parse_tasks(&args).expect("parse tasks");
+        assert_eq!(tasks[0].plan_id.as_deref(), Some("plan_1"));
+        assert_eq!(tasks[0].patch_id.as_deref(), Some("p1"));
+        assert_eq!(tasks[0].goal_ref.as_deref(), Some("Build API"));
+        let restored: Vec<TaskItem> =
+            serde_json::from_value(serde_json::to_value(&tasks).expect("serialize"))
+                .expect("deserialize");
+        assert_eq!(restored, tasks);
+    }
 }

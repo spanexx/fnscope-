@@ -38,6 +38,7 @@ export interface WatcherProfileView {
   id: string;
   name: string;
   enabled: boolean;
+  builtin?: boolean;
   engineId: string;
   model?: string | null;
   thinking?: string | null;

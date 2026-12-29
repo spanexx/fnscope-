@@ -1034,11 +1034,7 @@ fn an_invalid_ui_block_is_a_repairable_failure_not_a_deferral() {
 #[test]
 fn session_tasks_are_carried_into_the_first_prompt() {
     let config = ControllerConfig {
-        initial_tasks: vec![TaskItem {
-            id: "t1".to_owned(),
-            title: "Ship it".to_owned(),
-            status: "completed".to_owned(),
-        }],
+        initial_tasks: vec![TaskItem::new("t1", "Ship it", "completed")],
         ..ControllerConfig::default()
     };
     let mut model = Scripted::new(vec![ModelReply::Final("Done.".to_owned())]);

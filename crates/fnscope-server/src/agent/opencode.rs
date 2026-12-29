@@ -5,6 +5,7 @@
 //! It reuses the existing `AgentEvent` store/broadcast stream so the browser drawer
 //! and exports keep working unchanged.
 
+use super::opencode_tasks::{tasks_from_tool_output, todos_to_tasks};
 use crate::agent::permission::{self, ServerPermission};
 use crate::agent::process::hide_console;
 use crate::agent::run::AgentTurnResult;
@@ -1801,6 +1802,8 @@ pub(crate) fn tool_is_mutating(tool: &str, input: &Value) -> bool {
         | "goal_proposeEdit"
         | "plan_upsert"
         | "plan_delete"
+        | "strategy_select"
+        | "change_preview"
         | "bash"
         | "write"
         | "edit"
@@ -1936,57 +1939,6 @@ fn clip_label(text: &str, limit: usize) -> String {
                 .collect::<String>()
         )
     }
-}
-
-/// Converts OpenCode todo items to fnscope task rows.
-fn todos_to_tasks(todos: &[Value]) -> Vec<TaskItem> {
-    todos
-        .iter()
-        .enumerate()
-        .filter_map(|(index, todo)| {
-            let title = todo
-                .get("content")
-                .or_else(|| todo.get("title"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|title| !title.is_empty())?
-                .to_owned();
-            let status = match todo.get("status").and_then(Value::as_str) {
-                Some("completed") => "completed",
-                Some("in_progress") => "in_progress",
-                _ => "pending",
-            }
-            .to_owned();
-            Some(TaskItem {
-                id: format!("todo-{}", index + 1),
-                title,
-                status,
-            })
-        })
-        .collect()
-}
-
-/// Reads the fnscope task list returned by a `todo_write` observation.
-fn tasks_from_tool_output(parsed: Option<&Value>) -> Option<Vec<TaskItem>> {
-    let tasks = parsed?.get("data")?.get("tasks")?.as_array()?;
-    let mapped: Vec<TaskItem> = tasks
-        .iter()
-        .filter_map(|task| {
-            let id = task.get("id")?.as_str()?.trim().to_owned();
-            let title = task.get("title")?.as_str()?.trim().to_owned();
-            if id.is_empty() || title.is_empty() {
-                return None;
-            }
-            let status = match task.get("status").and_then(Value::as_str) {
-                Some("completed") => "completed",
-                Some("in_progress") => "in_progress",
-                _ => "pending",
-            }
-            .to_owned();
-            Some(TaskItem { id, title, status })
-        })
-        .collect();
-    Some(mapped)
 }
 
 /// Summarizes a tool result for the scope's observation row.

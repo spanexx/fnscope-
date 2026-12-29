@@ -126,6 +126,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/goal-state",
             get(goals::get_goal_state).put(goals::put_goal_state),
         )
+        .route("/api/strategies", get(goals::list_strategies))
         .route(
             "/api/scopes/{id}/types",
             get(types::list_types).post(types::create_type),

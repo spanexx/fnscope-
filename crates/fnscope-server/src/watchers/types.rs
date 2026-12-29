@@ -31,7 +31,7 @@ pub const REPEATED_PROMPT_KEY: &str = "watcher-repeated-prompt";
 pub const NO_PROGRESS_KEY: &str = "watcher-no-progress";
 
 /// Read-only tools a watcher may use by default.
-pub const DEFAULT_WATCHER_TOOLS: [&str; 18] = [
+pub const DEFAULT_WATCHER_TOOLS: [&str; 20] = [
     "goal.get",
     "goal.list",
     "skill.get",
@@ -49,6 +49,8 @@ pub const DEFAULT_WATCHER_TOOLS: [&str; 18] = [
     "workspace.traceSymbol",
     "plan.list",
     "plan.get",
+    "strategy.list",
+    "strategy.get",
     "annotation.list",
 ];
 
