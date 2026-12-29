@@ -161,3 +161,7 @@ The default adapter is OpenAI-compatible chat completions:
   assistant turns through `ReactMarkdown` with `remarkGfm`, with `data-live-reply-markdown`
   and `data-live-thread-markdown` hooks; user messages stay plain pre-wrap; HUD passes
   `reply.content` to the surface and compact styling lives in `.hud-markdown`.
+
+- Highlight scrolling: `scrollElementIntoViewInList` in `ui/src/assistant/scroll.ts`
+  centers a transcript row inside `listRef` only, never scrolling ancestors; the
+  workbench dock rule adds `overflow: clip`.

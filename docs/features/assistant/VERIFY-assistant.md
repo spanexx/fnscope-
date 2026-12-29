@@ -201,3 +201,8 @@ changed.
   `<strong>Bold</strong>` and no raw `| Step |` text; HUD thread assistant turns use
   `[data-live-thread-markdown]` (4 turns: user/assistant/user/assistant). Click-away still closes the
   full assistant (`open=true` -> `data-open=false` after outside pointerdown).
+
+- Dock scroll fix: source assertions confirm `AssistantPanel` no longer calls
+  `scrollIntoView(` and uses `scrollElementIntoViewInList(listRef.current, node)`;
+  `scroll.ts` exports the list-only centering helper; `.ws-assistant-dock` overlay uses
+  `overflow: clip`; UI tests 252 pass.

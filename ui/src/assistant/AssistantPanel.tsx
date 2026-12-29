@@ -85,7 +85,7 @@ import {
   exportSessionFilename,
   renderSessionMarkdown,
 } from './exportSession';
-import { isNearBottom } from './scroll';
+import { isNearBottom, scrollElementIntoViewInList } from './scroll';
 import { useAssistantClickAway } from './useAssistantClickAway';
 export interface AssistantPanelProps {
   /** Whether the persistent right dock is visible. */
@@ -724,7 +724,7 @@ export default function AssistantPanel({
     highlightedRef.current = highlightSeq;
     stickToBottom.current = false;
     setShowJump(true);
-    node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    scrollElementIntoViewInList(listRef.current, node);
     setFlashedSeq(highlightSeq);
     const timer = window.setTimeout(() => {
       setFlashedSeq((current) => (current === highlightSeq ? null : current));
