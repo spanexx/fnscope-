@@ -1,6 +1,7 @@
 mod agent_session_routes;
 mod agent_ui_routes;
 mod ai_routes;
+mod api_workbench;
 mod blueprint_routes;
 mod draft_routes;
 mod file_paths;
@@ -20,6 +21,7 @@ mod workspace_routes;
 pub(crate) use self::agent_session_routes::*;
 pub(crate) use self::agent_ui_routes::*;
 pub(crate) use self::ai_routes::*;
+pub(crate) use self::api_workbench::*;
 pub(crate) use self::blueprint_routes::*;
 pub(crate) use self::draft_routes::*;
 pub(crate) use self::file_paths::peek_root;
