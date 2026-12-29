@@ -13,7 +13,9 @@ import {
   Sun,
   Target,
   Terminal,
+  Waypoints,
 } from 'lucide-react';
+import { ApiWorkbench } from '../apiworkbench';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import BrandMark from './BrandMark';
@@ -91,6 +93,7 @@ export default function TopBar({
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
   const mac = isMacDesktop();
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [apiOpen, setApiOpen] = useState(false);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const workspaceItems: Array<{
     id: 'goal' | 'annotations' | 'skill' | 'types' | 'plan';
@@ -127,6 +130,7 @@ export default function TopBar({
   };
 
   return (
+    <>
     <header
       className={`ws-topbar${mac ? ' ws-topbar-macos' : ''}`}
       role="banner"
@@ -247,6 +251,17 @@ export default function TopBar({
       ) : null}
 
       <IconButton
+        label="API workbench"
+        aria-expanded={apiOpen}
+        active={apiOpen}
+        disabled={!activeScope}
+        onClick={() => setApiOpen(true)}
+        title="Open the API workbench: endpoints, scenarios and load simulation"
+      >
+        <Waypoints className="h-4 w-4" aria-hidden="true" />
+      </IconButton>
+
+      <IconButton
         label="Terminal"
         aria-expanded={terminalOpen}
         active={terminalOpen}
@@ -282,5 +297,13 @@ export default function TopBar({
 
       <WindowControls />
     </header>
+    {apiOpen && activeScope ? (
+      <ApiWorkbench
+        scopeId={activeScope.id}
+        scopeLabel={activeScope.label}
+        onClose={() => setApiOpen(false)}
+      />
+    ) : null}
+    </>
   );
 }
