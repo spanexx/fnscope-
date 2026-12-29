@@ -8449,6 +8449,13 @@ test('assistant click-away, HUD tasks dropdown and docked stickers are wired', (
   assert.match(hook, /\[data-tasks-sticker\]/);
   assert.match(hook, /\[data-watcher-sticker\]/);
   assert.match(hook, /window\.addEventListener\('pointerdown', onPointerDown, true\)/);
+  // Scrolling to a highlighted reply must stay inside the transcript list, never scroll the dock.
+  assert.equal(panel.includes('scrollIntoView('), false);
+  assert.match(panel, /scrollElementIntoViewInList\(listRef\.current, node\)/);
+  const scroll = read('src/assistant/scroll.ts');
+  assert.match(scroll, /export function scrollElementIntoViewInList/);
+  const css = read('src/input.css');
+  assert.match(css, /overflow: clip/);
   // Tasks open as a dropdown in the reply footer, not as a tall peek above the composer.
   assert.match(reply, /data-live-tasks-toggle/);
   assert.match(reply, /data-live-tasks-dropdown/);

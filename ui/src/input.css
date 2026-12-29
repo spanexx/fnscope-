@@ -1584,6 +1584,7 @@ html[data-api-workbench='true'] .ws-assistant-dock[data-open='true'] {
   z-index: 130;
   width: min(440px, 94vw);
   flex-basis: auto;
+  overflow: clip;
   box-shadow: -24px 0 60px rgb(var(--shadow) / 0.28);
 }
 html[data-api-workbench='true'] .ws-assistant-resizer { display: none; }

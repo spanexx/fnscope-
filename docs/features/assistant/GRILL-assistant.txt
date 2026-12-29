@@ -83,3 +83,12 @@ Addendum 2026-12-29 (click-away, tasks dropdown, docked stickers):
   content instead of the plain spoken summary.
   WHY: user screenshot showed raw markdown table pipes in the operator reply.
   SOURCE: user report "the operator seem not to have a Markdown preview".
+
+- [agent decision] Highlight scrolling uses `scrollElementIntoViewInList(list, node)`
+  (centers inside the transcript list via `list.scrollTo`) instead of
+  `node.scrollIntoView`, and the workbench-overlay assistant dock uses
+  `overflow: clip`.
+  WHY: when opening the full assistant from the HUD at a highlighted reply near
+  the bottom, scrollIntoView propagated vertical scroll to the overflow-hidden dock,
+  shifting the whole panel up with blank space below until refresh.
+  SOURCE: user report "wtf happened it went all up and corrected after refresh".

@@ -104,3 +104,7 @@ Files changed:
 - HUD markdown preview: added ReactMarkdown/remarkGfm to `LiveOperatorReply.tsx`, raw reply
   content in `LiveOperatorHud.tsx`, and `.assistant-markdown.hud-markdown` compact table/scroll
   styles in `ui/src/input.css`.
+
+- Highlight scrolling: replaced `node.scrollIntoView` in `AssistantPanel.tsx` with
+  `scrollElementIntoViewInList` (`scroll.ts`); added `overflow: clip` to the
+  `html[data-api-workbench='true'] .ws-assistant-dock[data-open='true']` rule.

@@ -23,3 +23,19 @@ export function isNearBottom(
 export function distanceFromBottom(metrics: ScrollMetrics): number {
   return Math.max(0, metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight);
 }
+
+/**
+ * Centers one transcript row inside its own list scroller without scrolling
+ * ancestor panels (scrollIntoView can shift an overflow-hidden dock upward).
+ */
+export function scrollElementIntoViewInList(
+  list: HTMLElement | null,
+  node: HTMLElement
+): void {
+  if (!list) return;
+  const listRect = list.getBoundingClientRect();
+  const nodeRect = node.getBoundingClientRect();
+  const target =
+    list.scrollTop + (nodeRect.top - listRect.top) - (list.clientHeight - nodeRect.height) / 2;
+  list.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+}
