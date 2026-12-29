@@ -234,6 +234,14 @@ const {
   pendingChips,
 } = await bundle('src/assistant/hud.ts', 'assistant-hud');
 const {
+  EMPTY_WORKBENCH_SELECTION,
+  MAX_WORKBENCH_CONTEXT_CHARS,
+  buildWorkbenchContext,
+  getWorkbenchSelection,
+  setWorkbenchSelection,
+  subscribeWorkbenchSelection,
+} = await bundle('src/apiworkbench/contextBridge.ts', 'api-workbench-context');
+const {
   COMPLETION_HOLD_MS,
   deriveLiveStatus,
   liveStatusVisible,
@@ -999,6 +1007,103 @@ test('live operator reply surface keeps replies readable and threads bounded', (
   assert.match(workbench, /document\.documentElement\.dataset\.apiWorkbench = 'true'/);
   assert.match(css, /html\[data-api-workbench='true'\] \.ws-assistant-dock\[data-open='true'\]/);
   assert.match(css, /z-index: 130/);
+});
+
+test('workbench live context is a bounded index with selection and on-demand detail', () => {
+  const selection = {
+    ...EMPTY_WORKBENCH_SELECTION,
+    endpointId: 'ep_1',
+    endpointDirty: true,
+    draftMethod: 'POST',
+    draftPath: '/bookStay',
+    draftBodyChars: 94,
+  };
+  const endpoints = [
+    {
+      id: 'ep_1',
+      name: 'Book stay',
+      method: 'POST',
+      path: '/bookStay',
+      description: '',
+      headers: [{ key: 'X-Secret', value: 'v', enabled: true }],
+      body: `{"long":"${'x'.repeat(500)}"}`,
+      authProfileId: 'auth_1',
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+  const scenarios = [
+    {
+      id: 'sc_1',
+      name: 'Happy path stay',
+      description: '',
+      steps: [
+        { id: 's1', name: 'health', method: 'GET', path: '/', headers: [], body: 'secret body text', captures: [], assertions: [] },
+        { id: 's2', name: 'book', method: 'POST', path: '/bookStay', headers: [], body: 'secret body text', captures: [], assertions: [] },
+      ],
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+  const input = {
+    scopeLabel: 'testfnscope',
+    tab: 'endpoints',
+    baseUrl: 'http://127.0.0.1:3000',
+    variables: { baseUrl: 'http://127.0.0.1:3000' },
+    endpoints,
+    scenarios,
+    authProfiles: [{ id: 'auth_1', name: 'Staff', kind: 'bearer', secretSet: true, createdAt: '', updatedAt: '' }],
+    reports: {
+      sc_1: {
+        ok: false,
+        passedSteps: 1,
+        failedSteps: 1,
+        skippedSteps: 0,
+        assertionsPassed: 0,
+        assertionsFailed: 1,
+        durationMs: 16,
+        totalSteps: 2,
+        variables: {},
+        steps: [
+          { id: 's1', name: 'health', method: 'GET', path: '/', state: 'failed', status: 200, durationMs: 2, error: 'status eq 200 failed', assertions: [], captures: {} },
+        ],
+      },
+    },
+    loadReport: null,
+    liveOperatorEnabled: true,
+    selection,
+  };
+  const note = buildWorkbenchContext(input);
+  assert.ok(note.length <= MAX_WORKBENCH_CONTEXT_CHARS);
+  assert.match(note, /API workbench live context/);
+  assert.match(note, /you are in the API workbench/);
+  assert.match(note, /bookStay/);
+  assert.match(note, /Happy path stay/);
+  assert.match(note, /"endpointId":"ep_1"/);
+  assert.match(note, /"failedStep":"GET \/: status eq 200 failed"/);
+  assert.equal(note.includes('secret body text'), false);
+  assert.equal(note.includes('X-Secret'), false);
+  assert.equal(note.includes('xxxxxx'), false);
+
+  // Selection store dedups identical writes and notifies only on change.
+  let calls = 0;
+  const off = subscribeWorkbenchSelection(() => { calls += 1; });
+  setWorkbenchSelection({ endpointId: 'ep_2' });
+  setWorkbenchSelection({ endpointId: 'ep_2' });
+  assert.equal(getWorkbenchSelection().endpointId, 'ep_2');
+  assert.equal(calls, 1);
+  off();
+  setWorkbenchSelection({ endpointId: 'ep_3' });
+  assert.equal(calls, 1);
+  setWorkbenchSelection({ ...EMPTY_WORKBENCH_SELECTION });
+
+  const source = (relative) => readFileSync(join(root, relative), 'utf8');
+  const endpointsTab = source('src/apiworkbench/EndpointsTab.tsx');
+  const scenariosTab = source('src/apiworkbench/ScenariosTab.tsx');
+  const workbench = source('src/apiworkbench/ApiWorkbench.tsx');
+  assert.match(endpointsTab, /setWorkbenchSelection\(\{/);
+  assert.match(scenariosTab, /setWorkbenchSelection\(\{ scenarioId: active\?\.id/);
+  assert.match(workbench, /selection: workbenchSelection/);
 });
 
 test('live operator reply picks the newest answer and only consent chips', () => {

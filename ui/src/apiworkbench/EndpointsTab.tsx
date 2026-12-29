@@ -4,6 +4,7 @@ import type { ApiEndpoint, ApiHeader, ApiRequestSpec, ApiScenario, AuthProfile, 
 import { HTTP_METHODS } from './types';
 import ResponseView from './ResponseView';
 import VariablesPanel from './VariablesPanel';
+import { setWorkbenchSelection } from './contextBridge';
 import { ResizeHandle, useResizableColumns } from './resizable';
 import { AuthLock, EmptyHint, IconAction, MethodBadge, fieldClass } from './ui';
 
@@ -52,6 +53,17 @@ export default function EndpointsTab({
   const [note, setNote] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const cols = useResizableColumns();
+
+  useEffect(() => {
+    setWorkbenchSelection({
+      endpointId: creating ? '' : selectedId,
+      endpointDirty: dirty,
+      endpointCreating: creating,
+      draftMethod: draft.method,
+      draftPath: draft.path,
+      draftBodyChars: draft.body.length,
+    });
+  }, [creating, selectedId, dirty, draft.method, draft.path, draft.body]);
 
   const applyEndpoint = (endpoint: ApiEndpoint) => {
     setSelectedId(endpoint.id);

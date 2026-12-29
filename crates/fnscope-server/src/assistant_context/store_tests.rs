@@ -106,6 +106,70 @@ fn prepare_fixture<'a>(
     .expect("prepare must succeed")
 }
 
+#[test]
+fn live_workbench_context_replaces_saved_workbench_summary() {
+    let fixture = fixture();
+    let endpoint = fnscope_store::ApiEndpoint {
+        id: String::new(),
+        name: "Rooms".to_owned(),
+        request: fnscope_store::ApiRequestSpec {
+            method: "GET".to_owned(),
+            path: "/rooms".to_owned(),
+            ..Default::default()
+        },
+        description: String::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    fixture
+        .store
+        .save_api_endpoint(&fixture.root, &endpoint)
+        .expect("save endpoint");
+    let with_live = prepare(PrepareInput {
+        graph: &fixture.graph,
+        store: Some(&fixture.store),
+        root: Some(fixture.root.as_path()),
+        scope_label: "Demo",
+        fn_id: "",
+        include: &[],
+        context_refs: &[],
+        screen_snapshot: None,
+        active_context: None,
+        workbench_context: Some("API workbench live context: activeTab=endpoints"),
+        focus: None,
+        quoted_ranges: &[],
+    })
+    .expect("prepare live workbench");
+    let live_assembled = finish(with_live);
+    assert!(live_assembled
+        .context
+        .contains("API workbench live context"));
+    assert!(!live_assembled
+        .context
+        .contains("API workbench saved records"));
+
+    let without_live = prepare(PrepareInput {
+        graph: &fixture.graph,
+        store: Some(&fixture.store),
+        root: Some(fixture.root.as_path()),
+        scope_label: "Demo",
+        fn_id: "",
+        include: &[],
+        context_refs: &[],
+        screen_snapshot: None,
+        active_context: None,
+        workbench_context: None,
+        focus: None,
+        quoted_ranges: &[],
+    })
+    .expect("prepare saved workbench");
+    let saved_assembled = finish(without_live);
+    assert!(saved_assembled
+        .context
+        .contains("API workbench saved records"));
+    assert!(saved_assembled.context.contains("GET /rooms"));
+}
+
 fn finish(prepared: Prepared) -> Assembled {
     finish_with(
         prepared,

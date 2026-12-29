@@ -121,6 +121,35 @@ fn tools_create_inspect_and_delete_scenario_records() {
     assert_eq!(listed.data["authProfiles"][0]["secretSet"], json!(true));
     assert!(listed.data["authProfiles"][0].get("secret").is_none());
 
+    let one_scenario = registry.execute(&call(
+        "api.listWorkbench",
+        json!({ "scenarioId": scenario_id }),
+    ));
+    assert!(one_scenario.ok, "{}", one_scenario.summary);
+    assert_eq!(
+        one_scenario.data["scenarios"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let one_endpoint = registry.execute(&call(
+        "api.listWorkbench",
+        json!({ "endpointId": endpoint_id }),
+    ));
+    assert!(one_endpoint.ok, "{}", one_endpoint.summary);
+    assert_eq!(
+        one_endpoint.data["endpoints"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let missing = registry.execute(&call(
+        "api.listWorkbench",
+        json!({ "scenarioId": "missing" }),
+    ));
+    assert!(!missing.ok);
+    assert!(
+        missing.summary.contains("unknown scenario"),
+        "{}",
+        missing.summary
+    );
+
     let summary =
         crate::assistant_context::saved_workbench_summary(&store, &root).expect("saved summary");
     assert!(summary.contains("POST /checkInGuest"));

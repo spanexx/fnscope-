@@ -4,6 +4,7 @@ import type { ApiScenario, AuthProfile, HttpOutcome, ScenarioReport, ScenarioSte
 import ScenarioReportPanel from './ScenarioReportPanel';
 import ScenarioStepCard from './ScenarioStepCard';
 import VariablesPanel from './VariablesPanel';
+import { setWorkbenchSelection } from './contextBridge';
 import { ResizeHandle, useResizableColumns } from './resizable';
 import { EmptyHint, IconAction, fieldClass } from './ui';
 
@@ -83,6 +84,10 @@ export default function ScenariosTab({
   }, [active?.id]);
 
   const report = active ? reports[active.id] ?? null : null;
+
+  useEffect(() => {
+    setWorkbenchSelection({ scenarioId: active?.id ?? '', stepId: selectedStepId, scenarioDirty: dirty });
+  }, [active?.id, selectedStepId, dirty]);
   const filtered = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     if (!needle) return scenarios;

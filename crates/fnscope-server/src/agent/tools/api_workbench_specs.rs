@@ -108,8 +108,14 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
     vec![
         def(
             "api.listWorkbench",
-            "List the API workbench for this project: saved endpoints, scenarios, masked auth profiles and limits.",
-            object(json!({}), &[]),
+            "List the API workbench for this project: saved endpoints, scenarios, masked auth profiles and limits. Pass endpointId or scenarioId to fetch one full record (steps, bodies, assertions, captures); omit both for all.",
+            object(
+                json!({
+                    "endpointId": { "type": "string" },
+                    "scenarioId": { "type": "string" }
+                }),
+                &[],
+            ),
         ),
         def(
             "api.upsertEndpoint",
