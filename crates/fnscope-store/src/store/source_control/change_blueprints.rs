@@ -111,6 +111,21 @@ impl Store {
                 ],
             )?;
         }
+        if let Some((title_text, after_text)) =
+            artifact_snapshot(&transaction, project_id, "change_blueprint", &id)?
+        {
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "change_blueprint",
+                &id,
+                &title_text,
+                "added",
+                None,
+                Some(&after_text),
+                "user",
+            )?;
+        }
         transaction.commit()?;
         Ok(ChangeBlueprint {
             id,
@@ -302,6 +317,7 @@ impl Store {
         if !exists {
             return Ok(None);
         }
+        let before_change = artifact_snapshot(&transaction, project_id, "change_blueprint", id)?;
         match status.as_str() {
             "applied" => {
                 transaction.execute(
@@ -346,6 +362,22 @@ impl Store {
                 )?;
             }
         }
+        if let Some((title_text, after_text)) =
+            artifact_snapshot(&transaction, project_id, "change_blueprint", id)?
+        {
+            let before_text = before_change.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "change_blueprint",
+                id,
+                &title_text,
+                "modified",
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
         transaction.commit()?;
         drop(connection);
         self.get_change_blueprint(root, id)
@@ -358,9 +390,12 @@ impl Store {
         annotation_id: &str,
         change_id: &str,
     ) -> Result<()> {
-        let connection = self.lock();
-        let project_id = Self::project_id_in(&connection, root)?;
-        connection.execute(
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let project_id = Self::project_id_in(&transaction, root)?;
+        let before_annotation =
+            artifact_snapshot(&transaction, project_id, "annotation", annotation_id)?;
+        transaction.execute(
             "UPDATE annotations SET change_id = ?1, updated_at = ?2
              WHERE project_id = ?3 AND id = ?4",
             params![
@@ -370,6 +405,27 @@ impl Store {
                 annotation_id
             ],
         )?;
+        if let Some((title, after_text)) =
+            artifact_snapshot(&transaction, project_id, "annotation", annotation_id)?
+        {
+            let before_text = before_annotation.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "annotation",
+                annotation_id,
+                &title,
+                if before_text.is_some() {
+                    "modified"
+                } else {
+                    "added"
+                },
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 }

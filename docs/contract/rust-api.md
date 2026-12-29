@@ -3955,3 +3955,71 @@ Native action labels use quiet verbs (`Read  path [offset= limit=]`, `Edit  path
 payloads (`{ changes: [...] }`) render as a grouped file card; a single `path` stays compatible.
 No event kind, route response shape or existing `data`-first payload is removed.
 
+## 60. Source Control module, artifact events and scrollable diff popover (2026-12-28, additive)
+
+The scattered change ledger, Change Blueprints and change-feed UI helpers move into
+black-box `source_control` modules at each layer. Existing schema 25 tables, existing
+`Store` methods, `/api/scopes/{id}/changes` and `/change-blueprints` routes, and UI
+`data-change-popover` selectors keep their names and shapes.
+
+Store schema 32 (additive):
+
+```rust
+pub struct SourceControlArtifactChange {
+    pub id: String,           // sca_<hex>
+    pub project_id: String,   // owning project row, text for the API
+    pub kind: String,         // blueprint|change_blueprint|schema|draft|goal|skill|annotation
+    pub artifact_id: String,
+    pub title: String,        // e.g. "Schema · Order"
+    pub change_kind: String,  // added|modified|removed
+    pub subtitle: String,     // e.g. "field added", "step added", "created"
+    pub diff_text: Option<String>,
+    pub source: String,
+    pub reviewed_at: Option<String>,
+    pub created_at: String,
+}
+```
+
+- Table `source_control_artifacts` (project FK cascade, index on `(project_id,
+  created_at)`), deleted by `forget`, newest 200 rows retained per project.
+- `list_source_control_artifacts(root, limit)` and
+  `mark_source_control_artifacts_reviewed(root, Option<&[id]>)`.
+- Store mutations for project blueprints, Change Blueprints, schemas, drafts, goals,
+  skills and annotations record one artifact row inside the same transaction (scanned
+  imports and non-mutating reads do not). Diffs are bounded `--- previous / +++ current`
+  line diffs; subtitles derive from the first added line when possible.
+- Existing `fnscope_store::GraphChangeEvent`, `GraphFunctionChange`,
+  `GraphChangeSummary` are exported from `store::source_control` (facade re-exports at
+  crate root); existing ledger behavior is unchanged.
+
+Server route (additive):
+
+- `GET /api/scopes/{id}/source-control?limit=` returns
+  `{ events, changes, artifacts, counts: { changedFiles, changedBlueprints, pending, total } }`
+  with the same event/change row shapes as `/changes` plus artifact rows.
+- `POST /api/scopes/{id}/source-control/review` takes
+  `{ artifactIds?: string[], functionIds?: string[], all?: bool }` and returns
+  `{ reviewed }`.
+
+UI module `ui/src/source-control` (facade `index.ts`):
+
+- `changeFeed` and Change Blueprint helpers moved; old paths re-export the facade.
+- `ProvenanceStrip` adds `SourceControlTrigger` (`data-source-control-trigger`, count
+  badge). Clicking toggles the overlay drawer `SourceControlDrawer`
+  (`data-source-control-drawer`, backdrop, `Esc`/X close, `Changes`/`History` tabs,
+  `CHANGED BLUEPRINTS`, `CHANGED FILES`, scrollable diff viewer, quiet footer).
+- `ChangeDiffPopover` keeps `data-change-popover`: bounded vertical/horizontal scroll
+  (`overflow-y-auto`, `overflow-x-auto`, slim scrollbar, bottom fade hint), line-number
+  gutter, Split/Unified toggle, and an `Open in Source Control` link focused on the
+  file. Footer reports `Scrollable · 1 of N hunk(s)`.
+- Pure `sourceControlModel` groups graph rows by file with A/M/D badges and line counts;
+  `diffModel` parses unified/split rows.
+- `SourceControlDrawer` has a left-edge resize separator (`data-source-control-resizer`,
+  `role="separator"`, ArrowLeft/ArrowRight keyboard resize) persisted as
+  `fnscope-source-control-width` in localStorage.
+- `sourceControlForFile(response, path)` returns pending/accepted function ids and counts;
+  `FileEditorHeader` renders `data-file-source-control-state` (`N unreviewed` / `Accepted`,
+  `data-file-source-control-open`, `data-file-source-control-accept`), and
+  `fileEditorDecorations` adds `cm-sc-pending-line` / `cm-sc-accepted-line` for changed
+  function spans. Accept calls the source-control review route with those function ids.
+

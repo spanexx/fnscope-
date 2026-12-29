@@ -1,6 +1,6 @@
 import type { Crumb } from '../components/BreadcrumbBar';
 import type { BlueprintFinding, BlueprintSeverity } from '../blueprints/blueprintCheck';
-import type { ChangeMark } from '../blueprints/changeFeed';
+import type { ChangeMark } from '../source-control';
 import type { InvocationVisual } from '../invoke/invocation';
 import type { NodeDirection } from './nodeViewModel';
 import type { ScopeBoundaryView, ScopeLevel } from '../scope/scopeBoundary';
@@ -70,6 +70,8 @@ export interface CanvasViewProps {
   onReviewChange?: (functionId: string) => void;
   /** Mark every project change reviewed. */
   onClearChanges?: () => void;
+  /** Open the Source Control drawer focused on one changed file. */
+  onOpenSourceControl?: (filePath: string) => void;
   /** Persisted Node canvas direction. */
   nodeDirection: NodeDirection;
   /** Change the persisted Node canvas direction. */

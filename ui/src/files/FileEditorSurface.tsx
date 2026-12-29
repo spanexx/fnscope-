@@ -1,7 +1,12 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import FileEditor, { type FileChangeSignal } from '../components/FileEditor';
 import { normalizePath } from '../explorer';
-import type { EditorReveal } from './editorReveal';
+import { functionLineRange, type EditorReveal } from './editorReveal';
+import type {
+  SourceControlHostController,
+  SourceControlLineRange,
+} from '../source-control';
+import { sourceControlForFile } from '../source-control';
 import type { FnGraph, ScopeDescriptor, ScopeFileEntry } from '../types/index';
 import FileWorkspacePanel from './FileWorkspacePanel';
 
@@ -23,6 +28,7 @@ interface FileEditorSurfaceProps {
   onOpenFunction: (id: string) => void;
   onOpenFile: (path: string) => void;
   onDirtyChange: (dirty: boolean) => void;
+  sourceControl: SourceControlHostController;
 }
 
 /**
@@ -47,10 +53,38 @@ export default function FileEditorSurface({
   onOpenFunction,
   onOpenFile,
   onDirtyChange,
+  sourceControl,
 }: FileEditorSurfaceProps) {
   const hasFunctions = Boolean(
     graph?.functions.some((fn) => normalizePath(fn.filePath) === normalizePath(openFile))
   );
+  const fileSummary = useMemo(
+    () => sourceControlForFile(sourceControl.data, openFile),
+    [sourceControl.data, openFile]
+  );
+  const sourceControlRanges = useMemo<SourceControlLineRange[]>(() => {
+    if (!graph) return [];
+    const target = normalizePath(openFile);
+    const pending = new Set(fileSummary.pendingFunctionIds);
+    const reviewed = new Set(fileSummary.reviewedFunctionIds);
+    const ranges: SourceControlLineRange[] = [];
+    for (const fn of graph.functions) {
+      if (normalizePath(fn.filePath) !== target) continue;
+      const range = functionLineRange(fn);
+      if (pending.has(fn.id)) ranges.push({ ...range, status: 'pending' });
+      else if (reviewed.has(fn.id)) ranges.push({ ...range, status: 'accepted' });
+    }
+    return ranges;
+  }, [graph, openFile, fileSummary]);
+  const sourceControlFile = {
+    pendingCount: fileSummary.pendingCount,
+    reviewedCount: fileSummary.reviewedCount,
+    totalCount: fileSummary.totalCount,
+    onOpen: () => sourceControl.openFile(openFile),
+    ...(fileSummary.pendingFunctionIds.length
+      ? { onReview: () => sourceControl.reviewFile(fileSummary.pendingFunctionIds) }
+      : {}),
+  };
   const editor = (
     <FileEditor
       key={`${scope.id}:${openFile}`}
@@ -59,6 +93,8 @@ export default function FileEditorSurface({
       hasFunctions={hasFunctions}
       reveal={reveal}
       changeSignal={changeSignal}
+      sourceControl={sourceControlFile}
+      sourceControlRanges={sourceControlRanges}
       detached={detached}
       onToggleDetach={canDetach ? onToggleDetach : undefined}
       onClose={onClose}

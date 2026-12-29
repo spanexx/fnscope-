@@ -397,7 +397,7 @@ const {
   normalizeChangeBlueprint,
   normalizeChangeList,
   patchPreviewLine,
-} = await bundle('src/blueprints/changeBlueprints.ts', 'change-blueprints');
+} = await bundle('src/source-control/changeBlueprints.ts', 'change-blueprints');
 const {
   changeBadgeLabel,
   changeBadgeTone,
@@ -409,7 +409,19 @@ const {
   marksFromChanges,
   mergeChangeMarks,
   parseGraphChanged,
-} = await bundle('src/blueprints/changeFeed.ts', 'change-feed');
+} = await bundle('src/source-control/changeFeed.ts', 'change-feed');
+const {
+  artifactRows,
+  groupChangedFiles,
+  historyRows,
+  initialSelection,
+  sourceControlForFile,
+  sourceControlModel,
+} = await bundle('src/source-control/sourceControlModel.ts', 'source-control-model');
+const { buildSplitRows, diffStats, parseUnifiedDiff } = await bundle(
+  'src/source-control/diffModel.ts',
+  'diff-model'
+);
 const {
   buildSessionExport,
   collectThinking,
@@ -9411,4 +9423,261 @@ test('session inbox normalizes pending rows and calls admission, steer and cance
   assert.match(queue, /data-pending-input=\{item\.id\}/);
   assert.match(queue, /Steer queued message/);
   assert.match(queue, /Remove queued message/);
+});
+
+test('source control model groups changed files, artifacts and focuses rows', () => {
+  const response = {
+    events: [
+      { id: 'evt_1', source: 'watcher', revision: 4, changedPaths: ['src/order.ts'] },
+    ],
+    changes: [
+      {
+        id: 'c1',
+        eventId: 'evt_1',
+        revision: 4,
+        functionId: 'fn_order',
+        functionName: 'createOrder',
+        filePath: 'src/order.ts',
+        changeKind: 'modified',
+        addedLines: 24,
+        removedLines: 8,
+        diffText: '--- previous\n+++ current\n@@ -1,2 +1,2 @@\n-old\n+new\n',
+        changedStepIds: [],
+        createdAt: '2026-12-28T10:00:00Z',
+      },
+      {
+        id: 'c2',
+        eventId: 'evt_1',
+        revision: 4,
+        functionId: 'fn_total',
+        functionName: 'total',
+        filePath: 'src/order.ts',
+        changeKind: 'modified',
+        addedLines: 2,
+        removedLines: 1,
+        diffText: '',
+        changedStepIds: [],
+        createdAt: '2026-12-28T10:00:01Z',
+      },
+      {
+        id: 'c3',
+        eventId: 'evt_1',
+        revision: 4,
+        functionId: 'fn_new',
+        functionName: 'newFn',
+        filePath: 'src/new.ts',
+        changeKind: 'added',
+        addedLines: 41,
+        removedLines: 0,
+        diffText: '--- previous\n+++ current\n+const x = 1\n',
+        changedStepIds: [],
+        createdAt: '2026-12-28T10:00:02Z',
+      },
+    ],
+    artifacts: [
+      {
+        id: 'sca_1',
+        projectId: '1',
+        kind: 'schema',
+        artifactId: 'schema_order',
+        title: 'Schema · Order',
+        changeKind: 'modified',
+        subtitle: 'field added',
+        diffText: '--- previous\n+++ current\n+field total: number\n',
+        source: 'user',
+        createdAt: '2026-12-28T10:01:00Z',
+      },
+      {
+        id: 'sca_2',
+        projectId: '1',
+        kind: 'draft',
+        artifactId: 'draft_1',
+        title: 'Draft · process_order',
+        changeKind: 'added',
+        subtitle: 'created',
+        source: 'user',
+        createdAt: '2026-12-28T10:02:00Z',
+      },
+    ],
+    counts: { changedFiles: 2, changedBlueprints: 2, pending: 4, total: 4 },
+  };
+  const files = groupChangedFiles(response);
+  assert.equal(files.length, 2);
+  const order = files.find((row) => row.path === 'src/order.ts');
+  assert.equal(order.badge, 'M');
+  assert.equal(order.addedLines, 26);
+  assert.equal(order.removedLines, 9);
+  assert.equal(order.rows.length, 2);
+  assert.equal(order.diffText.includes('+new'), true);
+  const added = files.find((row) => row.path === 'src/new.ts');
+  assert.equal(added.badge, 'A');
+  assert.equal(added.addedLines, 41);
+
+  const model = sourceControlModel(response);
+  assert.equal(model.total, 4);
+  assert.equal(model.pending, 4);
+  assert.equal(model.artifacts[0].badge, 'M');
+  assert.equal(model.artifacts[1].badge, 'A');
+  assert.equal(model.artifacts[0].typeChip, 'blueprint change');
+  assert.equal(files[0].typeChip, 'file change');
+  assert.equal(initialSelection(model, { kind: 'artifact', id: 'sca_2' }).row.id, 'sca_2');
+  assert.equal(
+    initialSelection(model, { kind: 'file', id: 'src/new.ts' }).row.path,
+    'src/new.ts'
+  );
+  assert.equal(initialSelection(model, null).kind, 'artifact');
+  assert.equal(historyRows(response).length, 3);
+  assert.equal(artifactRows(response.artifacts).length, 2);
+});
+
+test('diff model parses unified rows, split pairing and hunk counts', () => {
+  const diff = [
+    '--- previous',
+    '+++ current',
+    '@@ -1,3 +1,3 @@',
+    ' context',
+    '-old line',
+    '+new line one',
+    '+new line two',
+    ' tail',
+  ].join('\n');
+  const stats = diffStats(diff);
+  assert.equal(stats.added, 2);
+  assert.equal(stats.removed, 1);
+  assert.equal(stats.hunks, 1);
+  assert.equal(stats.rows.length, 8);
+  const rows = parseUnifiedDiff(diff);
+  assert.equal(rows[0].type, 'meta');
+  const del = rows.find((row) => row.type === 'del');
+  assert.equal(del.oldLine, 2);
+  assert.equal(del.newLine, null);
+  const adds = rows.filter((row) => row.type === 'add');
+  assert.equal(adds[1].newLine, 3);
+  const split = buildSplitRows(rows);
+  const paired = split.find((pair) => pair.left?.type === 'del');
+  assert.equal(paired.right?.type, 'add');
+  assert.equal(paired.right.text, 'new line one');
+  assert.equal(diffStats('').hunks, 0);
+});
+
+test('source control reports per-file pending and accepted state for the editor', () => {
+  const reviewResponse = {
+    events: [],
+    changes: [
+      {
+        id: 'c1',
+        eventId: 'e1',
+        revision: 3,
+        functionId: 'fn_pending',
+        functionName: 'pendingFn',
+        filePath: 'src/study/grading.ts',
+        changeKind: 'formatted',
+        addedLines: 28,
+        removedLines: 1,
+        diffText: '@@ -1 +1 @@',
+        changedStepIds: [],
+        createdAt: '2026-12-28T10:00:00Z',
+      },
+      {
+        id: 'c2',
+        eventId: 'e1',
+        revision: 3,
+        functionId: 'fn_accepted',
+        functionName: 'acceptedFn',
+        filePath: 'src/study/grading.ts',
+        changeKind: 'modified',
+        addedLines: 2,
+        removedLines: 2,
+        diffText: '@@ -1 +1 @@',
+        changedStepIds: [],
+        reviewedAt: '2026-12-28T10:05:00Z',
+        createdAt: '2026-12-28T10:00:00Z',
+      },
+      {
+        id: 'c3',
+        eventId: 'e1',
+        revision: 3,
+        functionId: 'fn_other',
+        functionName: 'other',
+        filePath: 'src/other.ts',
+        changeKind: 'added',
+        addedLines: 1,
+        removedLines: 0,
+        changedStepIds: [],
+        createdAt: '2026-12-28T10:00:00Z',
+      },
+    ],
+    artifacts: [],
+    counts: { changedFiles: 2, changedBlueprints: 0, pending: 2, total: 2 },
+  };
+  const pending = sourceControlForFile(reviewResponse, 'src/study/grading.ts');
+  assert.equal(pending.pendingCount, 1);
+  assert.equal(pending.reviewedCount, 1);
+  assert.equal(pending.totalCount, 2);
+  assert.deepEqual(pending.pendingFunctionIds, ['fn_pending']);
+  assert.deepEqual(pending.reviewedFunctionIds, ['fn_accepted']);
+  assert.equal(pending.pendingAddedLines, 28);
+  assert.equal(pending.pendingRemovedLines, 1);
+  assert.equal(pending.status, 'pending');
+  const clean = sourceControlForFile(reviewResponse, 'src/none.ts');
+  assert.equal(clean.status, 'clean');
+  const acceptedOnly = sourceControlForFile(
+    { ...reviewResponse, changes: [reviewResponse.changes[1]] },
+    'src/study/grading.ts'
+  );
+  assert.equal(acceptedOnly.status, 'accepted');
+  assert.equal(acceptedOnly.pendingCount, 0);
+});
+
+test('source control drawer, trigger and popover wire scroll and status bar', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const drawer = read('src/source-control/SourceControlDrawer.tsx');
+  const resize = read('src/source-control/useDrawerResize.ts');
+  const trigger = read('src/source-control/SourceControlTrigger.tsx');
+  const popover = read('src/source-control/ChangeDiffPopover.tsx');
+  const viewer = read('src/source-control/DiffViewer.tsx');
+  const strip = read('src/components/ProvenanceStrip.tsx');
+  const app = read('src/App.tsx');
+  const surface = read('src/files/FileEditorSurface.tsx');
+  const editor = read('src/components/FileEditor.tsx');
+  const header = read('src/components/FileEditorHeader.tsx');
+  const decorations = read('src/components/fileEditorDecorations.ts');
+  const support = read('src/components/fileEditorSupport.ts');
+  assert.match(drawer, /data-source-control-drawer/);
+  assert.match(drawer, /data-source-control-tab/);
+  assert.match(drawer, /CHANGED BLUEPRINTS/);
+  assert.match(drawer, /CHANGED FILES/);
+  assert.match(drawer, /Tracked locally by fnscope/);
+  assert.match(drawer, /Escape/);
+  assert.match(drawer, /data-source-control-resizer/);
+  assert.match(drawer, /useDrawerResize/);
+  assert.match(drawer, /data-source-control-review-file/);
+  assert.match(resize, /pointermove/);
+  assert.match(resize, /startX - event\.clientX|startX - /);
+  assert.match(resize, /aria|ArrowLeft/);
+  assert.match(trigger, /data-source-control-trigger/);
+  assert.match(trigger, /Source Control/);
+  assert.match(strip, /SourceControlTrigger/);
+  assert.match(app, /<SourceControlHost/);
+  assert.match(app, /useSourceControlHost/);
+  assert.match(app, /useCanvasChangeSync/);
+  assert.match(popover, /Open in Source Control/);
+  assert.match(popover, /Split/);
+  assert.match(popover, /Scrollable/);
+  assert.match(viewer, /overflow-y-auto/);
+  assert.match(viewer, /overflow-x-auto/);
+  assert.match(viewer, /data-diff-fade/);
+  assert.match(viewer, /data-diff-scroll/);
+  assert.match(surface, /sourceControlForFile/);
+  assert.match(surface, /sourceControlRanges/);
+  assert.match(surface, /reviewFile/);
+  assert.match(editor, /sourceControlRanges/);
+  assert.match(editor, /setSourceControlRanges/);
+  assert.match(header, /data-file-source-control-state/);
+  assert.match(header, /data-file-source-control-open/);
+  assert.match(header, /data-file-source-control-accept/);
+  assert.match(header, /Accepted/);
+  assert.match(decorations, /cm-sc-pending-line/);
+  assert.match(decorations, /cm-sc-accepted-line/);
+  assert.match(support, /sourceControlExtension/);
 });

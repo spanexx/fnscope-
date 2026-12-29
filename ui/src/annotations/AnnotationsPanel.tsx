@@ -40,7 +40,7 @@ import {
 } from './annotations';
 import type { DraftFnRecord, SchemaRecord, ScopeDescriptor } from '../types/index';
 import type { TypeDefinition } from '../types/typeDefs';
-import ChangeBlueprintsPanel from './ChangeBlueprintsPanel';
+import { ChangeBlueprintsPanel } from '../source-control';
 
 interface AnnotationsPanelProps {
   scope: ScopeDescriptor | null;

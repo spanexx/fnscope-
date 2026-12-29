@@ -166,23 +166,24 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/scopes/{id}/change-blueprints",
-            get(changes::list_change_blueprints).post(changes::create_change_blueprint),
+            get(source_control::list_change_blueprints)
+                .post(source_control::create_change_blueprint),
         )
         .route(
             "/api/scopes/{id}/change-blueprints/{change_id}",
-            get(changes::change_blueprint_detail),
+            get(source_control::change_blueprint_detail),
         )
         .route(
             "/api/scopes/{id}/change-blueprints/{change_id}/apply",
-            post(changes::apply_change_blueprint),
+            post(source_control::apply_change_blueprint),
         )
         .route(
             "/api/scopes/{id}/change-blueprints/{change_id}/promote",
-            post(changes::promote_change_blueprint),
+            post(source_control::promote_change_blueprint),
         )
         .route(
             "/api/scopes/{id}/change-blueprints/{change_id}/reject",
-            post(changes::reject_change_blueprint),
+            post(source_control::reject_change_blueprint),
         )
         .route("/api/scopes/{id}/breadcrumbs", get(scoped_breadcrumbs))
         .route("/api/scopes/{id}/files", get(list_scope_files))
@@ -277,10 +278,21 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/sessions/{session_id}/events",
             get(scoped_agent_session_events),
         )
-        .route("/api/scopes/{id}/changes", get(scoped_project_changes))
+        .route(
+            "/api/scopes/{id}/changes",
+            get(source_control::scoped_project_changes),
+        )
         .route(
             "/api/scopes/{id}/changes/review",
-            post(scoped_review_changes),
+            post(source_control::scoped_review_changes),
+        )
+        .route(
+            "/api/scopes/{id}/source-control",
+            get(source_control::scoped_source_control),
+        )
+        .route(
+            "/api/scopes/{id}/source-control/review",
+            post(source_control::scoped_review_source_control),
         )
         .route(
             "/api/watchers",
@@ -315,7 +327,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/watchers/{watcher_id}/chat",
             post(scoped_watcher_chat),
         )
-        .route("/api/scopes/{id}/findings", get(scoped_findings))
+        .route(
+            "/api/scopes/{id}/findings",
+            get(source_control::scoped_findings),
+        )
         .route("/api/scopes/{id}/agent/tools", get(scoped_agent_tools))
         .route(
             "/api/scopes/{id}/agent/tools/call",

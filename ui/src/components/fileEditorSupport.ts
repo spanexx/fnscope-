@@ -36,7 +36,7 @@ import { html } from '@codemirror/lang-html';
 import { sql } from '@codemirror/lang-sql';
 import { tags as t } from '@lezer/highlight';
 import { fileNumberFoldGutter } from './fileEditorGutter';
-import { functionHighlightExtension } from './fileEditorDecorations';
+import { functionHighlightExtension, sourceControlExtension } from './fileEditorDecorations';
 
 /** CodeMirror theme bound to fnscope's Paper/Graphite CSS palette tokens. */
 export const fileEditorTheme = EditorView.theme({
@@ -110,6 +110,13 @@ export const fileEditorTheme = EditorView.theme({
     color: 'rgb(var(--ink))',
     border: '1px solid rgb(var(--line))',
     borderRadius: '4px',
+  },
+  '.cm-sc-pending-line': {
+    backgroundColor: 'rgb(var(--warn) / 0.08)',
+    boxShadow: 'inset 2px 0 0 rgb(var(--warn))',
+  },
+  '.cm-sc-accepted-line': {
+    boxShadow: 'inset 2px 0 0 rgb(var(--ok) / 0.55)',
   },
   '.cm-fn-line-gutter .cm-gutterElement': {
     minWidth: '2.2em',
@@ -224,6 +231,7 @@ export function fileEditorExtensions(
     crosshairCursor(),
     history(),
     functionHighlightExtension(),
+    sourceControlExtension(),
     indentOnInput(),
     bracketMatching(),
     search({ top: true }),
