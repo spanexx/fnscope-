@@ -120,8 +120,9 @@ impl Store {
         let _ = self.adopt_skill_files(root)?;
         let id = new_assistant_id("skill");
         let now = Utc::now().to_rfc3339();
-        let connection = self.lock();
-        let project_id = Self::project_id_in(&connection, root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let project_id = Self::project_id_in(&transaction, root)?;
         let candidate = SkillRecord {
             id: id.clone(),
             name: name.to_owned(),
@@ -134,7 +135,7 @@ impl Store {
         }
         let existing = {
             let mut statement =
-                connection.prepare("SELECT id, name FROM skills WHERE project_id = ?1")?;
+                transaction.prepare("SELECT id, name FROM skills WHERE project_id = ?1")?;
             let rows = statement.query_map([project_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?;
@@ -154,12 +155,29 @@ impl Store {
                 bail!("a skill with the same folder name `{slug}` already exists");
             }
         }
-        connection.execute(
+        transaction.execute(
             "INSERT INTO skills
              (project_id, id, name, description, instructions, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
             params![project_id, id, name, description.trim(), instructions, now],
         )?;
+        if let Some((title, after_text)) =
+            artifact_snapshot(&transaction, project_id, "skill", &id)?
+        {
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "skill",
+                &id,
+                &title,
+                "added",
+                None,
+                Some(&after_text),
+                "user",
+            )?;
+        }
+        transaction.commit()?;
+        drop(connection);
         let skill = SkillRecord {
             id,
             name: name.to_owned(),
@@ -194,8 +212,9 @@ impl Store {
             bail!("skill name and instructions are required");
         }
         let now = Utc::now().to_rfc3339();
-        let connection = self.lock();
-        let project_id = Self::project_id_in(&connection, root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let project_id = Self::project_id_in(&transaction, root)?;
         let candidate = SkillRecord {
             id: skill_id.to_owned(),
             name: name.to_owned(),
@@ -207,7 +226,7 @@ impl Store {
             bail!("skill name conflicts with a built-in skill folder `{slug}`");
         }
         let existing = {
-            let mut statement = connection
+            let mut statement = transaction
                 .prepare("SELECT id, name FROM skills WHERE project_id = ?1 AND id <> ?2")?;
             let rows = statement.query_map(params![project_id, skill_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -228,14 +247,15 @@ impl Store {
                 bail!("a skill with the same folder name `{slug}` already exists");
             }
         }
-        let previous_name: Option<String> = connection
+        let previous_name: Option<String> = transaction
             .query_row(
                 "SELECT name FROM skills WHERE project_id = ?1 AND id = ?2",
                 params![project_id, skill_id],
                 |row| row.get(0),
             )
             .optional()?;
-        let changed = connection.execute(
+        let before_skill = artifact_snapshot(&transaction, project_id, "skill", skill_id)?;
+        let changed = transaction.execute(
             "UPDATE skills SET name = ?1, description = ?2, instructions = ?3, updated_at = ?4
              WHERE project_id = ?5 AND id = ?6",
             params![
@@ -250,11 +270,33 @@ impl Store {
         if changed == 0 {
             return Ok(None);
         }
-        let created_at: String = connection.query_row(
+        if let Some((title, after_text)) =
+            artifact_snapshot(&transaction, project_id, "skill", skill_id)?
+        {
+            let before_text = before_skill.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "skill",
+                skill_id,
+                &title,
+                if before_text.is_some() {
+                    "modified"
+                } else {
+                    "added"
+                },
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
+        let created_at: String = transaction.query_row(
             "SELECT created_at FROM skills WHERE project_id = ?1 AND id = ?2",
             params![project_id, skill_id],
             |row| row.get(0),
         )?;
+        transaction.commit()?;
+        drop(connection);
         let skill = SkillRecord {
             id: skill_id.to_owned(),
             name: name.to_owned(),
@@ -306,11 +348,25 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
+        let before_skill = artifact_snapshot(&tx, project_id, "skill", skill_id)?;
         let deleted = tx.execute(
             "DELETE FROM skills WHERE project_id = ?1 AND id = ?2",
             params![project_id, skill_id],
         )?;
         if deleted > 0 {
+            if let Some((title, before_text)) = before_skill {
+                record_artifact_change_in(
+                    &tx,
+                    project_id,
+                    "skill",
+                    skill_id,
+                    &title,
+                    "removed",
+                    Some(&before_text),
+                    None,
+                    "user",
+                )?;
+            }
             let mut state = Self::load_goal_state(&tx, project_id)?;
             if state.active_skill_id == skill_id {
                 state.active_skill_id = DEFAULT_SKILL_ID.to_owned();

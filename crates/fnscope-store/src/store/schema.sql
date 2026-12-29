@@ -514,6 +514,21 @@ CREATE INDEX IF NOT EXISTS graph_function_changes_project_revision
     ON graph_function_changes(project_id, revision);
 CREATE INDEX IF NOT EXISTS graph_function_changes_event
     ON graph_function_changes(event_id);
+CREATE TABLE IF NOT EXISTS source_control_artifacts (
+    id TEXT PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    change_kind TEXT NOT NULL,
+    subtitle TEXT NOT NULL DEFAULT '',
+    diff_text TEXT,
+    source TEXT NOT NULL DEFAULT 'user',
+    reviewed_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS source_control_artifacts_project_created
+    ON source_control_artifacts(project_id, created_at);
 CREATE TABLE IF NOT EXISTS watcher_profiles (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

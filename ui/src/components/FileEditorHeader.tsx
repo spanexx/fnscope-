@@ -4,12 +4,22 @@ import {
   ExternalLink,
   Eye,
   FileCode,
+  GitBranch,
   Loader2,
   Network,
   PanelBottom,
   PenLine,
   X,
 } from 'lucide-react';
+
+/** Compact Source Control state for the open file shown next to the file path. */
+export interface FileSourceControlHeaderState {
+  pendingCount: number;
+  reviewedCount: number;
+  totalCount: number;
+  onOpen?: () => void;
+  onReview?: () => void;
+}
 import Badge from './Badge';
 import IconButton from './IconButton';
 
@@ -23,6 +33,7 @@ interface FileEditorHeaderProps {
   detached: boolean;
   markdown: boolean;
   markdownPreview: boolean;
+  sourceControl?: FileSourceControlHeaderState;
   onToggleMarkdownPreview: () => void;
   onToggleDetach?: () => void;
   onClose: () => void;
@@ -40,6 +51,7 @@ export default function FileEditorHeader({
   detached,
   markdown,
   markdownPreview,
+  sourceControl,
   onToggleMarkdownPreview,
   onToggleDetach,
   onClose,
@@ -78,6 +90,43 @@ export default function FileEditorHeader({
           )}
           <span>{markdownPreview ? 'Edit' : 'Preview'}</span>
         </button>
+      ) : null}
+      {sourceControl && sourceControl.totalCount > 0 ? (
+        <span
+          data-file-source-control-state
+          data-file-source-control-pending={sourceControl.pendingCount}
+          className={`inline-flex shrink-0 items-center overflow-hidden rounded border text-[10px] font-medium ${
+            sourceControl.pendingCount > 0
+              ? 'border-warn/45 bg-warn/10 text-warn'
+              : 'border-ok/40 bg-ok/10 text-ok'
+          }`}
+        >
+          <button
+            type="button"
+            data-file-source-control-open
+            onClick={sourceControl.onOpen}
+            title={`Open Source Control for this file (${sourceControl.pendingCount} unreviewed, ${sourceControl.reviewedCount} accepted)`}
+            className="inline-flex items-center gap-1 px-1.5 py-1 transition-colors hover:bg-raised/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <GitBranch className="h-3 w-3" aria-hidden="true" />
+            <span data-file-source-control-label>
+              {sourceControl.pendingCount > 0
+                ? `${sourceControl.pendingCount} unreviewed`
+                : 'Accepted'}
+            </span>
+          </button>
+          {sourceControl.pendingCount > 0 && sourceControl.onReview ? (
+            <button
+              type="button"
+              data-file-source-control-accept
+              onClick={sourceControl.onReview}
+              title="Accept this file's pending changes (mark reviewed)"
+              className="border-l border-current/25 px-1.5 py-1 transition-colors hover:bg-raised/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              Accept
+            </button>
+          ) : null}
+        </span>
       ) : null}
       <Badge tone="neutral">{language}</Badge>
       {saving ? (

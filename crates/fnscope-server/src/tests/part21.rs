@@ -83,6 +83,64 @@ async fn file_route_concurrent_saves_serialize_compare_and_swap() {
 }
 
 #[tokio::test]
+async fn source_control_route_lists_artifacts_and_reviews_them() {
+    let dir = temp_project("source-control-route");
+    let project = dir.join("project");
+    std::fs::create_dir_all(project.join("src")).expect("project src");
+    let (state, app, scope_id) = file_project_app(&project, &dir.join("fnscope.db"));
+    state
+        .rescan
+        .rescan(&scope_id, "manual")
+        .expect("register project");
+    let store = state.registry.store().expect("store");
+    store
+        .create_goal(
+            &project,
+            "Ship orders",
+            "Let customers order",
+            Vec::new(),
+            "",
+        )
+        .expect("create goal");
+
+    let (status, body) = get_json(
+        app.clone(),
+        &format!("/api/scopes/{scope_id}/source-control?limit=50"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let artifacts = body["artifacts"].as_array().expect("artifacts array");
+    assert!(artifacts
+        .iter()
+        .any(|row| row["kind"] == "goal" && row["changeKind"] == "added"));
+    assert!(body["counts"]["changedBlueprints"].as_u64().unwrap_or(0) >= 1);
+    assert!(body["events"].is_array() && body["changes"].is_array());
+
+    let review = Request::builder()
+        .method("POST")
+        .uri(format!("/api/scopes/{scope_id}/source-control/review"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "all": true }).to_string()))
+        .expect("review request");
+    let response = call(app.clone(), review).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let reviewed: Value = body_json(response).await;
+    assert!(reviewed["reviewed"].as_u64().unwrap_or(0) >= 1);
+
+    let (_, after) = get_json(
+        app.clone(),
+        &format!("/api/scopes/{scope_id}/source-control?limit=50"),
+    )
+    .await;
+    assert!(after["artifacts"]
+        .as_array()
+        .expect("artifacts after review")
+        .iter()
+        .all(|row| row.get("reviewedAt").is_some()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn file_route_line_shift_save_publishes_exactly_one_event() {
     let dir = temp_project("file-line-shift");
     let project = dir.join("project");

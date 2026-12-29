@@ -69,6 +69,7 @@ impl Store {
         let Some((name, description, origin, source_file)) = existing else {
             return Ok(DeleteSchemaOutcome::NotFound);
         };
+        let before_schema = artifact_snapshot(&transaction, project_id, "schema", schema_id)?;
         let fields = load_schema_fields(&transaction, project_id, schema_id)?;
         let relations = load_schema_relations(&transaction, project_id, schema_id)?;
 
@@ -159,6 +160,19 @@ impl Store {
             "DELETE FROM function_schema_links WHERE project_id = ?1 AND schema_id = ?2",
             params![project_id, schema_id],
         )?;
+        if let Some((title, before_text)) = before_schema {
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "schema",
+                schema_id,
+                &title,
+                "removed",
+                Some(&before_text),
+                None,
+                "user",
+            )?;
+        }
         transaction.commit()?;
         Ok(DeleteSchemaOutcome::Deleted(SchemaRecord {
             id: schema_id.to_owned(),

@@ -94,6 +94,7 @@ impl Store {
         if exists.is_none() {
             return Ok(false);
         }
+        let before_goal = artifact_snapshot(&tx, project_id, "goal", goal_id)?;
         tx.execute(
             "DELETE FROM plan_patches WHERE project_id = ?1
              AND plan_id IN (SELECT id FROM plans WHERE project_id = ?1 AND goal_id = ?2)",
@@ -126,6 +127,19 @@ impl Store {
             };
             let now = Utc::now().to_rfc3339();
             Self::write_goal_state(&tx, project_id, &next_state, &now)?;
+        }
+        if let Some((title, before_text)) = before_goal {
+            record_artifact_change_in(
+                &tx,
+                project_id,
+                "goal",
+                goal_id,
+                &title,
+                "removed",
+                Some(&before_text),
+                None,
+                "user",
+            )?;
         }
         tx.commit()?;
         drop(connection);

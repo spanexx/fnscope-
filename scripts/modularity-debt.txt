@@ -24,9 +24,8 @@ ui/src/ai/AiSettingsDialog.tsx	1133	size
 ui/src/ai/ProviderProfilesPanel.tsx	817	size
 ui/src/annotations/AnnotationsContext.tsx	574	size
 ui/src/annotations/AnnotationsPanel.tsx	609	size
-ui/src/annotations/ChangeBlueprintsPanel.tsx	464	size
 ui/src/api.ts	3091	size
-ui/src/App.tsx	3510	size
+ui/src/App.tsx	3486	size
 ui/src/assistant/agentEvents.ts	719	size
 ui/src/assistant/AssistantComposer.tsx	768	size
 ui/src/assistant/AssistantHeader.tsx	580	size
@@ -42,7 +41,7 @@ ui/src/invoke/InvokeDrawer.tsx	583	size
 ui/src/schemas/SchemaInspector.tsx	834	size
 ui/src/state/uiState.ts	654	size
 ui/src/terminal/Terminal.tsx	1337	size
-ui/src/views/NodeView.tsx	1440	size
+ui/src/views/NodeView.tsx	1436	size
 ui/src/views/schema/SchemaLayer.tsx	1192	size
 ui/src/views/SplitSelection.tsx	535	size
 ui/src/views/StorySelection.tsx	469	size

@@ -53,6 +53,7 @@ impl Store {
             |row| row.get(0),
         )?;
         let errors = serde_json::to_string(&draft.errors).context("encoding draft errors")?;
+        let before_draft = artifact_snapshot(&transaction, project_id, "draft", &draft.id)?;
         transaction.execute(
             "INSERT INTO draft_functions
              (project_id, id, position, kind, name, module, description, returns, errors_json,
@@ -72,6 +73,22 @@ impl Store {
             ],
         )?;
         insert_draft_children(&transaction, project_id, &draft)?;
+        if let Some((title, after_text)) =
+            artifact_snapshot(&transaction, project_id, "draft", &draft.id)?
+        {
+            let before_text = before_draft.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "draft",
+                &draft.id,
+                &title,
+                "added",
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
         transaction.commit()?;
         Ok(CreateDraftOutcome::Created(draft))
     }
@@ -106,6 +123,7 @@ impl Store {
             )?,
         };
         let errors = serde_json::to_string(&draft.errors).context("encoding draft errors")?;
+        let before_draft = artifact_snapshot(&transaction, project_id, "draft", &draft.id)?;
         transaction.execute(
             "INSERT INTO draft_functions
              (project_id, id, position, kind, name, module, description, returns, errors_json,
@@ -145,6 +163,26 @@ impl Store {
             params![project_id, draft.id],
         )?;
         insert_draft_children(&transaction, project_id, &draft)?;
+        if let Some((title, after_text)) =
+            artifact_snapshot(&transaction, project_id, "draft", &draft.id)?
+        {
+            let before_text = before_draft.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "draft",
+                &draft.id,
+                &title,
+                if before_text.is_some() {
+                    "modified"
+                } else {
+                    "added"
+                },
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
         transaction.commit()?;
         Ok(draft)
     }
@@ -304,6 +342,7 @@ impl Store {
         draft.inputs = load_draft_inputs(&transaction, project_id, fn_id)?;
         draft.steps = load_draft_steps(&transaction, project_id, fn_id)?;
         draft.edges = load_draft_edges(&transaction, project_id, fn_id)?;
+        let before_draft = artifact_snapshot(&transaction, project_id, "draft", fn_id)?;
         transaction.execute(
             "DELETE FROM draft_fn_inputs WHERE project_id = ?1 AND fn_id = ?2",
             params![project_id, fn_id],
@@ -320,6 +359,19 @@ impl Store {
             "DELETE FROM draft_functions WHERE project_id = ?1 AND id = ?2",
             params![project_id, fn_id],
         )?;
+        if let Some((title, before_text)) = before_draft {
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "draft",
+                fn_id,
+                &title,
+                "removed",
+                Some(&before_text),
+                None,
+                "user",
+            )?;
+        }
         transaction.commit()?;
         Ok(DeleteDraftOutcome::Deleted(draft))
     }

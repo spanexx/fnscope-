@@ -1,9 +1,13 @@
 import React from 'react';
 import { indexFunctions } from '../graph/graph';
 import { resolveSelection } from '../state/selection';
-import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../blueprints/changeFeed';
-import type { ChangeMark } from '../blueprints/changeFeed';
-import { CHANGE_TONE_CLASS } from '../components/ChangeDiffPopover';
+import {
+  CHANGE_TONE_CLASS,
+  changeBadgeLabel,
+  changeBadgeTone,
+  changeSourceLabel,
+  type ChangeMark,
+} from '../source-control';
 import HeaderCard from './HeaderCard';
 import InspectSwitcher from './InspectSwitcher';
 import { InputsSection, OutputsSection, TriggeredBySection } from './Panels';

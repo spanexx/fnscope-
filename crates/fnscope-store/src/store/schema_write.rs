@@ -51,6 +51,7 @@ impl Store {
             [project_id],
             |row| row.get(0),
         )?;
+        let before_schema = artifact_snapshot(&transaction, project_id, "schema", &schema.id)?;
         transaction.execute(
             "INSERT INTO schemas
              (project_id, id, position, name, description, origin, source_file, updated_at)
@@ -67,6 +68,26 @@ impl Store {
             ],
         )?;
         insert_schema_children(&transaction, project_id, &schema)?;
+        if let Some((title, after_text)) =
+            artifact_snapshot(&transaction, project_id, "schema", &schema.id)?
+        {
+            let before_text = before_schema.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "schema",
+                &schema.id,
+                &title,
+                if before_text.is_some() {
+                    "modified"
+                } else {
+                    "added"
+                },
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
         transaction.commit()?;
         Ok(CreateSchemaOutcome::Created(schema))
     }
@@ -99,6 +120,7 @@ impl Store {
                 |row| row.get(0),
             )?,
         };
+        let before_schema = artifact_snapshot(&transaction, project_id, "schema", &schema.id)?;
         transaction.execute(
             "INSERT INTO schemas
              (project_id, id, position, name, description, origin, source_file, updated_at)
@@ -129,6 +151,26 @@ impl Store {
             params![project_id, schema.id],
         )?;
         insert_schema_children(&transaction, project_id, &schema)?;
+        if let Some((title, after_text)) =
+            artifact_snapshot(&transaction, project_id, "schema", &schema.id)?
+        {
+            let before_text = before_schema.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "schema",
+                &schema.id,
+                &title,
+                if before_text.is_some() {
+                    "modified"
+                } else {
+                    "added"
+                },
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
         transaction.commit()?;
         Ok(schema)
     }

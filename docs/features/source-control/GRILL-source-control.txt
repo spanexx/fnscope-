@@ -1,0 +1,107 @@
+GRILL — Source Control module, status-bar drawer and scrollable diff popover
+Pack: source-control
+Route: feature-pipeline (new capability)
+Date: 2026-12-28
+Status: Locked
+
+GOAL CONTRACT
+Outcome: fnscope has one Source Control domain that tracks both file-backed
+changes and database-only artifacts (blueprints, schemas, drafts, goals,
+skills, annotations), opened from the bottom status bar as a Source Control
+overlay drawer, and the Node View diff popover scrolls cleanly.
+Evidence: Rust store/server tests for the facade, ledger and artifact events;
+UI helper tests for grouping and drawer model; UI source checks and build;
+check-culture and check-modularity; live browser proof of the status-bar
+trigger, drawer, changed-blueprint and changed-file rows, diff scrolling, and
+clean console.
+Scope: crates/fnscope-store, crates/fnscope-server, ui/src, ui/dist,
+docs/contract/rust-api.md, docs/features/source-control, docs/drift.md,
+scripts/modularity-debt.txt, .reports/goal-source-control.md.
+Out of scope: Git executable integration, commits/staging/push, remote repos,
+breaking changes to existing routes or schema 25 ledger shapes.
+Authority: design decisions delegated by the user; commit, push, PR and merge
+remain human gates; agents do not commit.
+
+## User request (verbatim)
+
+> Implement the Source Control module (source_control), the bottom status bar
+> entry + overlay drawer, and the scrollable Node View diff popover redesign.
+> Inspect the real repository files first before editing. Do not invent Git
+> integration where none exists — fnscope's own change ledger (schema 25) and
+> Change Blueprints are the seed of this module.
+
+> make sure to use goal, stacked delivery, recursive improvement and browser
+> test skills to handle this implementation, make the decisions and document
+> ask requested in goal skill use the Blackbox skills in this repo to
+> modularize source control. This is in fact a new feature so feature pipeline
+
+## Locked answers
+
+[agent decision] Source Control owns fnscope-native change history; Git is not
+a dependency.
+WHY: fnscope starts from blueprints, schemas, drafts, goals, skills and
+annotations that live in SQLite before any file exists. A git-only model would
+miss them, and the repo has no git integration to preserve.
+SOURCE: user request; live repository inspection (no git2/gix/Command git in
+product code).
+
+[agent decision] Wave 1 is a behavior-preserving extraction into black-box
+modules at all three layers.
+WHY: the modularity culture requires one-responsibility facades and a behavior
+freeze during moves; moving first keeps the existing ledger/routes/selectors
+stable while creating the seam for artifact events.
+SOURCE: AGENTS.md; docs/concepts/modularity.md; blackbox-module-planning.
+
+[agent decision] Wave 2 adds one additive table `source_control_artifacts`
+and one additive route `GET /api/scopes/{id}/source-control`.
+WHY: existing `/changes` JSON and schema 25 stay byte-compatible; the new route
+returns the unified view the drawer needs without changing existing clients.
+SOURCE: user request (additive schema only, no breaking changes).
+
+[agent decision] Track artifact mutations inside store methods, not route
+handlers.
+WHY: routes, CLI and agent tools all pass through the store; recording there
+covers every surface with one facade and one transaction.
+SOURCE: blackbox modularity boundary rule.
+
+[agent decision] The drawer opens from the bottom ProvenanceStrip status bar
+with label `Source Control` and a pending-count badge; Esc, X and backdrop
+close it.
+WHY: the user asked for a status-bar icon like Local only, invoke: simulate,
+Live Operator; the overlay keeps the canvas visible and avoids a route change.
+SOURCE: user request; provided mockup.
+
+[agent decision] The Node View diff popover keeps `data-change-popover` and
+adds bounded vertical/horizontal scrolling, Split/Unified toggle, line-number
+gutter and an `Open in Source Control` link.
+WHY: the bug report showed clipped diff lines with no reachable scroll; the
+existing selectors/tests stay stable while the UX is fixed.
+SOURCE: user bug report and screenshot; user redesign instructions.
+
+## Accepted UX shape
+
+- Status bar trigger: branch/changes icon, `Source Control`, pending badge N.
+- Drawer: right ~60%, backdrop dim, header title + `<N> changed` + X, tabs
+  `Changes` and `History`, left grouped scroll list `CHANGED BLUEPRINTS` and
+  `CHANGED FILES`, right diff viewer with type chip and quiet footer
+  `Tracked locally by fnscope — includes blueprints and schemas, not only Git files.`
+- Popover: bounded body with visible slim scrollbars, bottom fade hint, header
+  amber status pill + metadata + `Split | Unified` + X, line-number gutter and
+  red/green bars, footer `Mark reviewed`, `Clear all`,
+  `Open in Source Control →`, and `Scrollable · N of N hunk`.
+
+[agent decision] The Source Control drawer is resizable by dragging its left
+edge (and with Left/Right arrow keys on the separator), clamped to 360px..window
+width and persisted in localStorage.
+WHY: the user asked to drag the drawer to expand so wide diffs and long paths
+stay readable; a drag handle on the left edge matches the right-side drawer
+geometry.
+SOURCE: user follow-up request.
+
+[agent decision] The file editor shows per-file Source Control state: pending
+vs accepted change counts in the header, an Accept action that marks the file's
+pending function rows reviewed, and inline amber pending / green accepted line
+decorations for changed function spans.
+WHY: the user asked to introduce Source Control awareness into the file editor
+so new code is visibly flagged until reviewed or accepted.
+SOURCE: user follow-up request; existing change-ledger reviewed_at semantics.
