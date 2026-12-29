@@ -1,8 +1,6 @@
 //! Native tool schemas for the existing fnscope action catalog.
 //!
-//! These are advertised to the provider so the model does not guess nested
-//! payloads. P2 still defers non-filesystem execution to the UI chip runner;
-//! P4 moves mutation tools server-side.
+//! These are advertised to the provider so the model does not guess nested payloads.
 
 use fnscope_agent::{
     flow_run_spec, invoke_fn_spec, todo_write_spec, upsert_draft_spec, upsert_schema_spec, ToolSpec,
@@ -121,6 +119,7 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "annotation.get"
             ) || spec.name.starts_with("ui.")
                 || spec.name.starts_with("app.")
+                || spec.name == "api.listWorkbench"
         })
         .collect()
 }
@@ -909,6 +908,7 @@ fn all_tools() -> Vec<ToolSpec> {
     ];
     // One typed source for the nested payloads; the hand-written literals above
     // stay as the directory entry only until the remaining tools are migrated.
+    catalog.extend(crate::agent::tools::api_workbench::specs());
     for typed in [
         upsert_schema_spec(),
         upsert_draft_spec(),

@@ -329,8 +329,7 @@ async fn answer_in_scope_with_turn(
         .collect();
 
     let store = state.registry.store();
-    // One typed assembler builds, dedupes and validates every context section
-    // before this turn is archived; budget and spill are applied in `finish`.
+    // One typed assembler builds, dedupes and validates every section before archiving.
     let prepared = match assistant_context::prepare(assistant_context::PrepareInput {
         graph: &graph,
         store: store.as_ref(),
@@ -341,6 +340,7 @@ async fn answer_in_scope_with_turn(
         context_refs: &request.context_refs,
         screen_snapshot: request.screen_snapshot.as_ref(),
         active_context: request.active_context.as_deref(),
+        workbench_context: request.workbench_context.as_deref(),
         focus: request.focus.as_deref(),
         quoted_ranges: &request.quoted_ranges,
     }) {

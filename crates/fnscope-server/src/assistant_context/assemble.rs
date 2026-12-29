@@ -20,7 +20,7 @@ use super::scope::build_scope_context;
 use super::screen::build_snapshot_section;
 use super::sections::{
     char_offset, Coverage, Section, Target, RANK_BREADCRUMBS, RANK_FOCUS, RANK_GOAL_POINTER,
-    RANK_QUOTES, RANK_REPLY, RANK_SELECTED, RANK_SNAPSHOT, RANK_TERMINAL,
+    RANK_QUOTES, RANK_REPLY, RANK_SELECTED, RANK_SNAPSHOT, RANK_TERMINAL, RANK_WORKBENCH,
 };
 use super::AssistantContextSummary;
 
@@ -52,6 +52,7 @@ pub struct PrepareInput<'a> {
     pub context_refs: &'a [ContextRef],
     pub screen_snapshot: Option<&'a ScreenSnapshot>,
     pub active_context: Option<&'a str>,
+    pub workbench_context: Option<&'a str>,
     pub focus: Option<&'a str>,
     pub quoted_ranges: &'a [QuotedFileRange],
 }
@@ -223,6 +224,35 @@ pub fn prepare(input: PrepareInput<'_>) -> Result<Prepared, String> {
         &mut deduped,
         &mut sections,
     );
+
+    if let Some(workbench) = input
+        .workbench_context
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        sections.push(Section::new(
+            "workbench-context",
+            Target::View("api-workbench".to_owned()),
+            "API workbench context",
+            RANK_FOCUS,
+            1,
+            workbench.to_owned(),
+            Vec::new(),
+        ));
+    }
+    if let (Some(store), Some(root)) = (input.store, input.root) {
+        if let Some(body) = super::workbench::saved_summary(store, root) {
+            sections.push(Section::new(
+                "workbench-saved",
+                Target::View("api-workbench".to_owned()),
+                "API workbench saved records",
+                RANK_WORKBENCH,
+                0,
+                body,
+                Vec::new(),
+            ));
+        }
+    }
 
     if let Some(focus) = input.focus.map(str::trim).filter(|focus| !focus.is_empty()) {
         sections.push(Section::new(

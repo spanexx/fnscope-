@@ -83,6 +83,9 @@ pub struct AssistantRequest {
     /// Compact snapshot of the active screen; prompt-only, never archived.
     #[serde(default)]
     pub screen_snapshot: Option<ScreenSnapshot>,
+    /// Live API workbench state (tab, variables, last reports); prompt-only.
+    #[serde(default)]
+    pub workbench_context: Option<String>,
     /// Explicit context targets attached by the composer; prompt-only, never archived.
     #[serde(default)]
     pub context_refs: Vec<fnscope_model::ContextRef>,
@@ -101,11 +104,8 @@ pub struct AssistantRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScreenView {
-    /// Story view.
     Story,
-    /// Map view.
     Map,
-    /// Split view.
     Split,
     /// Raw view.
     Raw,
@@ -576,7 +576,7 @@ pub fn system_prompt() -> &'static str {
      impact check runs against external callers and tests; if it reports errors, repair those \
      callers before finishing. For a stateful TypeScript or JavaScript class, workspace.invokeFn \
      accepts className, receiverArgs and a calls array of {method,args} rows and runs them live \
-     when live:true."
+     when live:true. For the API workbench use api.listWorkbench, api.upsertEndpoint, api.deleteEndpoint, api.upsertScenario, api.deleteScenario, api.upsertAuth, api.deleteAuth, api.sendRequest, api.runScenario and api.loadTest instead of shell curl; these tools change the same workbench records."
 }
 
 /// Validates a browser data URL before it reaches the provider.

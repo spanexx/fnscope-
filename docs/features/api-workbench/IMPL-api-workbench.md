@@ -40,6 +40,26 @@ UI (`ui/src/apiworkbench/`):
 6. Browser lane: hospitality mock API, pass/fail/auth/load scenarios, screenshots.
 7. Tests, gates, docs, film.
 
+## Second slice — assistant full power, context, modern playground, motion
+Files added:
+- `crates/fnscope-server/src/agent/tools/api_workbench.rs` — 10 `api.*` tool handlers.
+- `crates/fnscope-server/src/agent/tools/api_workbench_specs.rs` — catalog schemas + mutating classifier.
+- `crates/fnscope-server/src/agent/tools/api_workbench_tests.rs` — tool + context tests.
+- `crates/fnscope-server/src/assistant_context/workbench.rs` — saved workbench context section.
+- `ui/src/apiworkbench/contextBridge.ts` — live workbench state → assistant request.
+- `ui/src/apiworkbench/WorkbenchHeader.tsx` — glass top bar, icon-only tabs/actions.
+- `ui/src/apiworkbench/WorkbenchAssistant.tsx` — docked assistant in the workbench.
+Files changed:
+- `agent/tools/mod.rs`, `agent/catalog.rs`, `agent/run/mod.rs`, `agent/opencode.rs`,
+  `agent/permission.rs` (via classifier), `assistant.rs`, `assistant_context/*`,
+  `lib.rs`, `scripts/modularity-debt.txt` (tightened AssistantProvider ceiling).
+- `ui/src/apiworkbench/*` (modern styling, icon-only actions, drag/reorder/minimize,
+  response tab, running/result animations), `ui/src/input.css` (`api-*` modern
+  classes + motion keyframes), `ui/src/assistant/AssistantProvider.tsx`
+  (`workbenchContext` payload), `LiveOperatorHud.tsx` z-index above overlay,
+  `ui/src/types/assistant.ts`.
+- `ui/dist/*` rebuilt.
+
 ## Trade-offs
 - Scenario steps run sequentially (simplicity/determinism) rather than in parallel.
 - Secrets are stored in local SQLite (local-first store) and masked from all HTTP

@@ -355,6 +355,7 @@ fn malformed_quotes_are_rejected_before_any_output() {
         context_refs: &[],
         screen_snapshot: None,
         active_context: None,
+        workbench_context: None,
         focus: None,
         quoted_ranges: &empty_path,
     })
@@ -373,6 +374,7 @@ fn malformed_quotes_are_rejected_before_any_output() {
         context_refs: &[],
         screen_snapshot: None,
         active_context: None,
+        workbench_context: None,
         focus: None,
         quoted_ranges: &overflow,
     })
@@ -401,10 +403,34 @@ fn unknown_selected_function_is_rejected_before_any_output() {
         context_refs: &[],
         screen_snapshot: None,
         active_context: None,
+        workbench_context: None,
         focus: None,
         quoted_ranges: &[],
     })
     .err()
     .expect("unknown function must fail");
     assert!(error.contains("unknown function in this scope: missing"));
+}
+
+#[test]
+fn workbench_context_is_rendered_as_its_own_section() {
+    let graph = graph();
+    let prepared = prepare(PrepareInput {
+        graph: &graph,
+        store: None,
+        root: None,
+        scope_label: "Demo",
+        fn_id: "target",
+        include: &[],
+        context_refs: &[],
+        screen_snapshot: None,
+        active_context: None,
+        workbench_context: Some("API workbench live context: activeTab=scenarios variables={}"),
+        focus: None,
+        quoted_ranges: &[],
+    })
+    .expect("workbench context prepares");
+    let assembled = finish_plain(prepared);
+    assert!(assembled.context.contains("API workbench live context"));
+    assert!(assembled.context.contains("activeTab=scenarios"));
 }

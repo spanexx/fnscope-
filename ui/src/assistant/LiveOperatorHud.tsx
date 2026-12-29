@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { subscribeWorkbenchContext, workbenchContextNote } from '../apiworkbench/contextBridge';
 import {
   ArrowUpRight,
   ChevronDown,
@@ -65,13 +66,7 @@ function viewportSize(): { width: number; height: number } {
   return { width: window.innerWidth, height: window.innerHeight };
 }
 
-/**
- * Minimized, draggable Live Operator checkpoint. The expanded surface is not a
- * detached card: it stays anchored beside the checkpoint, grows upward (or flips
- * below when near the top), and lets only the reply/progress area scroll. The
- * shared composer stays pinned to the bottom and grows up/down from its own grip,
- * so working output can never push the input off-screen.
- */
+/** Minimized draggable Live Operator checkpoint: expands upward without hiding its composer. */
 export default function LiveOperatorHud({
   enabled,
   position,
@@ -81,6 +76,7 @@ export default function LiveOperatorHud({
   onOpenSettings,
 }: LiveOperatorHudProps) {
   const assistant = useAssistant();
+  const workbenchNote = useSyncExternalStore(subscribeWorkbenchContext, workbenchContextNote, workbenchContextNote);
   const [expanded, setExpanded] = useState(false);
   const [peekOpen, setPeekOpen] = useState(false);
   const [viewport, setViewport] = useState(viewportSize);
@@ -354,7 +350,7 @@ export default function LiveOperatorHud({
     <div
       ref={rootRef}
       data-live-operator
-      className="fixed z-50"
+      className="fixed z-[120]"
       style={{ left: shown.x, top: shown.y }}
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return;
@@ -470,7 +466,7 @@ export default function LiveOperatorHud({
                     ? 'Tell fnscope what to change…'
                     : 'Open a project first'
               }
-              ariaLabel={assistant.fn ? `Ask about ${assistant.fn.name}` : 'Live Operator question'}
+              ariaLabel={workbenchNote ? 'API workbench Live Operator' : assistant.fn ? `Ask about ${assistant.fn.name}` : 'Live Operator question'}
               disabled={!assistant.scope}
               sendLabel="Send to Live Operator"
               sendIcon="send"

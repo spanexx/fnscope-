@@ -10,11 +10,11 @@ export const accentButtonClass =
   'inline-flex items-center gap-1.5 rounded-md border border-accent/50 bg-accent px-3 py-1.5 text-[12px] font-semibold text-accent-ink transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-default disabled:opacity-45';
 
 const METHOD_TONES: Record<string, string> = {
-  GET: 'border-ok/35 bg-ok/15 text-ok',
-  POST: 'border-warn/40 bg-warn/15 text-warn',
-  PUT: 'border-[#7c5cff]/40 bg-[#7c5cff]/15 text-[#7c5cff] dark:text-[#b7a4ff]',
-  PATCH: 'border-[#0f8c8c]/40 bg-[#0f8c8c]/15 text-[#0f8c8c] dark:text-[#6fd6d6]',
-  DELETE: 'border-err/40 bg-err/15 text-err',
+  GET: 'border-ok bg-ok text-white',
+  POST: 'border-warn bg-warn text-white',
+  PUT: 'border-[#7c5cff] bg-[#7c5cff] text-white',
+  PATCH: 'border-[#0f8c8c] bg-[#0f8c8c] text-white',
+  DELETE: 'border-err bg-err text-white',
   HEAD: 'border-line-strong bg-raised text-muted',
   OPTIONS: 'border-line-strong bg-raised text-muted',
 };
@@ -24,20 +24,20 @@ export function MethodBadge({ method, tone }: { method: string; tone?: 'normal' 
   const base = METHOD_TONES[upper] ?? 'border-line-strong bg-raised text-muted';
   if (tone === 'failed') {
     return (
-      <span className="inline-flex min-w-[52px] items-center justify-center rounded border border-err/50 bg-err px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wide text-white">
+      <span className="inline-flex h-[22px] min-w-[54px] items-center justify-center rounded-[4px] border border-err bg-err px-1.5 font-mono text-[10.5px] font-bold tracking-wide text-white">
         {upper}
       </span>
     );
   }
   if (tone === 'skipped') {
     return (
-      <span className="inline-flex min-w-[52px] items-center justify-center rounded border border-line-strong bg-raised px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wide text-faint">
+      <span className="inline-flex h-[22px] min-w-[54px] items-center justify-center rounded-[4px] border border-line-strong bg-raised px-1.5 font-mono text-[10.5px] font-bold tracking-wide text-faint">
         {upper}
       </span>
     );
   }
   return (
-    <span className={`inline-flex min-w-[52px] items-center justify-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wide ${base}`}>
+    <span className={`inline-flex h-[22px] min-w-[54px] items-center justify-center rounded-[4px] border px-1.5 font-mono text-[10.5px] font-bold tracking-wide ${base}`}>
       {upper}
     </span>
   );
@@ -99,3 +99,29 @@ export function StatusPill({ status, statusText, ok }: { status: number | null |
 export function EmptyHint({ children }: { children: React.ReactNode }) {
   return <p className="px-1 py-6 text-center text-[12px] leading-5 text-faint">{children}</p>;
 }
+
+interface IconActionProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  label: string;
+  variant?: 'default' | 'primary' | 'ghost' | 'danger';
+  size?: 'md' | 'sm';
+  loading?: boolean;
+}
+
+/** Icon-only action button with an accessible name and tooltip; modern, compact and tactile. */
+export function IconAction({ label, variant = 'default', size = 'md', loading, className = '', children, title, ...rest }: IconActionProps) {
+  const variantClass = variant === 'default' ? '' : variant;
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={title ?? label}
+      className={`api-icon-btn ${variantClass} ${size === 'sm' ? 'sm' : ''} ${className}`}
+      {...rest}
+    >
+      {loading ? <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" /> : children}
+    </button>
+  );
+}
+
+export const fieldClass = 'api-field';
+export const cardClass = 'api-card';

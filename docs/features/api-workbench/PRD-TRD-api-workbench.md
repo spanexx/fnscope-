@@ -81,6 +81,47 @@ button. Tabs: Endpoints, Load, Scenarios, History.
   input, save/delete with inline confirm.
 - Base URL and variables persist per scope in localStorage.
 
+## Assistant power and live context (2026-12-29 addendum)
+
+Assistant tools (catalog `api.*`, registered in `build_registry_with_code`):
+- `api.listWorkbench` — endpoints, scenarios, masked auth profiles, limits.
+- `api.upsertEndpoint`, `api.deleteEndpoint`.
+- `api.upsertScenario`, `api.deleteScenario`.
+- `api.upsertAuth` (omitted secret keeps stored secret), `api.deleteAuth`.
+- `api.sendRequest` — saved endpoint or inline request + baseUrl/variables.
+- `api.runScenario` — saved scenario id/name + baseUrl/variables/stopOnFailure.
+- `api.loadTest` — request + virtualUsers/concurrency/durationMs/rampMs.
+Mutating tools are classified through `tool_is_mutating` (full access executes;
+limited asks; plan denies), and every handler calls the same engine/store methods
+as the HTTP routes.
+
+Assistant context:
+- `AssistantRequest.workbenchContext` carries live UI state (tab, baseUrl,
+  variables, endpoints, scenarios, auth profiles, last scenario reports, last
+  load report) while the workbench is mounted; assembled as a prompt section.
+- `assistant_context/workbench.rs` always adds saved workbench records from the
+  store (method/path/name for endpoints, scenarios + steps, masked auth names),
+  so even a closed workbench is known to the assistant.
+- The workbench embeds `AssistantPanel` in a right dock; the Sparkles header icon
+  toggles it. Live Operator HUD sits above the overlay (`z-[120]`).
+- While the assistant dock is open, the workbench polls records every 2.5 s by
+  fingerprint and refreshes when the assistant created or changed them.
+
+Workbench UX addendum:
+- Steps: drag handle (HTML5 DnD), move up/down icon buttons, expand/minimize
+  toggle (clicking the selected expanded step collapses it; `Minimize` chevron
+  also collapses), collapsed cards retain the report status chips.
+- Right panel tabs: `Report | Response | Variables | Curl`. `Response` shows the
+  last single-step run outcome, or the selected step's response from the last
+  scenario report; the inline step preview under the list was removed.
+- Scenario running animation: top indeterminate sweep track, staggered card
+  pulse while running, result enter/pop animations, animated verdict pill; a
+  minimum 420 ms run-all / 320 ms run-step visibility window; honours
+  `prefers-reduced-motion`.
+- Visual language: rounded glass cards, compact segmented icon-only tab bar,
+  icon-only action buttons with aria-label/title tooltips, modern focus rings
+  and hover lift; all existing `data-*` hooks preserved.
+
 ## Constraints / invariants
 - New source files stay under the 450-line modularity cap.
 - No absolute paths in code or docs.

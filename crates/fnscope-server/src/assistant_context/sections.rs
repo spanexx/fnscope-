@@ -20,6 +20,8 @@ pub(crate) const RANK_BREADCRUMBS: u16 = 35;
 pub(crate) const RANK_SNAPSHOT: u16 = 40;
 /// Terminal digest.
 pub(crate) const RANK_TERMINAL: u16 = 45;
+/// API workbench saved records.
+pub(crate) const RANK_WORKBENCH: u16 = 48;
 /// Goal workspace pointer.
 pub(crate) const RANK_GOAL_POINTER: u16 = 50;
 

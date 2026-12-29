@@ -252,6 +252,8 @@ export interface AssistantRequest {
   terminalDigest?: string;
   /** Hidden Active context block for the prompt tail; never archived or rendered. */
   activeContext?: string;
+  /** Live API workbench state (tab, variables, reports); prompt-only and never archived. */
+  workbenchContext?: string;
   /** Hidden mention/focus block for the prompt tail; never archived or rendered. */
   focus?: string;
   /** Opt into the server-owned ReAct loop. */

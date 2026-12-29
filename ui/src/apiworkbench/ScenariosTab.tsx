@@ -1,19 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, CircleAlert, Play, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
-import type {
-  ApiScenario,
-  AuthProfile,
-  HttpOutcome,
-  ScenarioReport,
-  ScenarioStep,
-} from './types';
-import ResponseView from './ResponseView';
+import { Check, CircleAlert, Play, Plus, RotateCcw, Save, Search, Trash2 } from 'lucide-react';
+import type { ApiScenario, AuthProfile, HttpOutcome, ScenarioReport, ScenarioStep } from './types';
 import ScenarioReportPanel from './ScenarioReportPanel';
 import ScenarioStepCard from './ScenarioStepCard';
 import VariablesPanel from './VariablesPanel';
-import { EmptyHint, accentButtonClass, buttonClass, inputClass } from './ui';
+import { ResizeHandle, useResizableColumns } from './resizable';
+import { EmptyHint, IconAction, fieldClass } from './ui';
 
 interface Props {
+  tabs?: React.ReactNode;
   scenarios: ApiScenario[];
   active: ApiScenario | null;
   reports: Record<string, ScenarioReport>;
@@ -43,32 +38,25 @@ function newStep(): ScenarioStep {
     body: '',
     authProfileId: null,
     captures: [],
-    assertions: [
-      { id: `as_${stamp}`, kind: 'status', path: '', op: 'eq', expected: 200, label: '' },
-    ],
+    assertions: [{ id: `as_${stamp}`, kind: 'status', path: '', op: 'eq', expected: 200, label: '' }],
   };
 }
 
-/** Workflow editor: scenario rail, ordered step cards and the live run report. */
+function reorder<T>(items: T[], from: number, to: number): T[] {
+  const next = items.slice();
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
+/** Workflow editor: scenario rail, draggable/minimizable step cards and the live run report. */
 export default function ScenariosTab({
-  scenarios,
-  active,
-  reports,
-  authProfiles,
-  variables,
-  baseUrl,
-  running,
-  onVariablesChange,
-  onSelect,
-  onNew,
-  onPatch,
-  onSave,
-  onDelete,
-  onRun,
-  onRunStep,
-  onReset,
+  tabs, scenarios, active, reports, authProfiles, variables, baseUrl, running,
+  onVariablesChange, onSelect, onNew, onPatch, onSave, onDelete, onRun, onRunStep, onReset,
 }: Props) {
   const [selectedStepId, setSelectedStepId] = useState('');
+  const [expandedStepId, setExpandedStepId] = useState('');
+  const [editingStepId, setEditingStepId] = useState('');
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,14 +64,22 @@ export default function ScenariosTab({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [filter, setFilter] = useState('');
   const [stepResult, setStepResult] = useState<{ stepId: string; outcome: HttpOutcome } | null>(null);
+  const [dragState, setDragState] = useState<{ index: number; dropIndex: number | null } | null>(null);
+  const cols = useResizableColumns();
+  const dragIndex = dragState?.index ?? null;
+  const dropIndex = dragState?.dropIndex ?? null;
 
   useEffect(() => {
-    setSelectedStepId(active?.steps[0]?.id ?? '');
+    const first = active?.steps[0]?.id ?? '';
+    setSelectedStepId(first);
+    setExpandedStepId(first);
+    setEditingStepId('');
     setDirty(false);
     setError(null);
     setNote(null);
     setConfirmDelete(false);
     setStepResult(null);
+    setDragState(null);
   }, [active?.id]);
 
   const report = active ? reports[active.id] ?? null : null;
@@ -95,11 +91,11 @@ export default function ScenariosTab({
 
   if (!active) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center" data-scenarios-empty>
-        <p className="text-[13px] text-muted">No scenario selected. Create one to chain requests with captures and assertions.</p>
-        <button type="button" className={accentButtonClass} onClick={onNew}>
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" /> New scenario
-        </button>
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center" data-scenarios-empty>
+        <p className="max-w-[320px] text-[13px] leading-6 text-muted">No scenario selected. Create one to chain requests with captures and assertions.</p>
+        <IconAction label="New scenario" variant="primary" onClick={onNew}>
+          <Plus className="h-4 w-4" aria-hidden="true" />
+        </IconAction>
       </div>
     );
   }
@@ -118,11 +114,107 @@ export default function ScenariosTab({
     const step = newStep();
     patch({ ...active, steps: [...active.steps, step] });
     setSelectedStepId(step.id);
+    setExpandedStepId(step.id);
+    setEditingStepId(step.id);
   };
   const removeStep = (index: number) => {
     const steps = active.steps.filter((_, item) => item !== index);
+    const nextSelected = steps[Math.min(index, steps.length - 1)]?.id ?? '';
     patch({ ...active, steps });
-    setSelectedStepId(steps[Math.min(index, steps.length - 1)]?.id ?? '');
+    setSelectedStepId(nextSelected);
+    setExpandedStepId(nextSelected);
+    setEditingStepId('');
+  };
+  const moveStep = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= active.steps.length) return;
+    patch({ ...active, steps: reorder(active.steps, index, target) });
+  };
+  const beginDrag = (index: number, event: React.PointerEvent<HTMLElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (running || busy) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const cards = () => Array.from(document.querySelectorAll<HTMLElement>('[data-step-list] [data-scenario-step]'));
+    if (cards().length === 0) return;
+    let target: number | null = null;
+    setDragState({ index, dropIndex: null });
+    const previousCursor = document.body.style.cursor;
+    const previousSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'grabbing';
+    document.body.style.userSelect = 'none';
+    const targetAt = (clientY: number): number | null => {
+      const list = document.querySelector<HTMLElement>('[data-step-list]');
+      if (!list) return null;
+      const bounds = list.getBoundingClientRect();
+      if (clientY < bounds.top - 16 || clientY > bounds.bottom + 16) return null;
+      let nearest = index;
+      let best = Number.POSITIVE_INFINITY;
+      cards().forEach((card, cardIndex) => {
+        const rect = card.getBoundingClientRect();
+        const distance = Math.abs(clientY - (rect.top + rect.height / 2));
+        if (distance < best) {
+          best = distance;
+          nearest = cardIndex;
+        }
+      });
+      return nearest;
+    };
+    const onMove = (move: PointerEvent) => {
+      const next = targetAt(move.clientY);
+      if (next !== target) {
+        target = next;
+        setDragState({ index, dropIndex: next });
+      }
+    };
+    const cleanup = () => {
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousSelect;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onCancel);
+    };
+    const finish = () => {
+      cleanup();
+      setDragState(null);
+    };
+    const onUp = (up: PointerEvent) => {
+      const targetIndex = targetAt(up.clientY);
+      finish();
+      if (targetIndex === null || targetIndex === index) return;
+      const steps = reorder(active.steps, index, targetIndex);
+      patch({ ...active, steps });
+      setSelectedStepId(steps[targetIndex].id);
+      setExpandedStepId(steps[targetIndex].id);
+    };
+    const onCancel = () => finish();
+    const onKey = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === 'Escape') finish();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onCancel);
+  };
+  const toggleStep = (id: string) => {
+    if (selectedStepId === id && expandedStepId === id) {
+      setExpandedStepId('');
+      return;
+    }
+    setSelectedStepId(id);
+    setExpandedStepId(id);
+  };
+  const collapseStep = (id: string) => {
+    if (expandedStepId === id) setExpandedStepId('');
+    if (editingStepId === id) setEditingStepId('');
+  };
+  const openStep = (id: string) => {
+    setSelectedStepId(id);
+    setExpandedStepId(id);
+    setEditingStepId('');
   };
   const save = async (): Promise<ApiScenario> => {
     setBusy(true);
@@ -156,9 +248,12 @@ export default function ScenariosTab({
     setError(null);
     setBusy(true);
     try {
+      const startedAt = Date.now();
       const saved = dirty ? await save() : active;
       const step = saved.steps[index];
       const outcome = await onRunStep(step);
+      const remaining = 450 - (Date.now() - startedAt);
+      if (remaining > 0) await new Promise((resolve) => window.setTimeout(resolve, remaining));
       setStepResult({ stepId: step.id, outcome });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -167,10 +262,7 @@ export default function ScenariosTab({
     }
   };
   const removeScenario = async () => {
-    if (!confirmDelete) {
-      setConfirmDelete(true);
-      return;
-    }
+    if (!confirmDelete) return setConfirmDelete(true);
     try {
       await onDelete(active);
     } catch (err) {
@@ -179,72 +271,57 @@ export default function ScenariosTab({
   };
 
   const selectedStep = active.steps.find((step) => step.id === selectedStepId) ?? null;
+  const visualRunning = running || busy;
 
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-[268px_minmax(0,1fr)_392px]" data-scenarios-tab>
-      <aside className="flex min-h-0 flex-col gap-3 overflow-y-auto border-r border-line bg-bg p-3">
-        <input
-          className={inputClass}
-          placeholder="Filter scenarios…"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          aria-label="Filter scenarios"
-        />
-        <div className="flex flex-col gap-1" data-scenario-list>
+    <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: `${cols.left}px minmax(0,1fr) ${cols.right}px` }} data-scenarios-tab data-scenario-running={visualRunning ? 'true' : 'false'}>
+      <aside className="api-rail relative flex min-h-0 flex-col gap-2.5 overflow-y-auto p-3">
+        {tabs}
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
+          <input className={`${fieldClass} !pl-8`} placeholder="Filter scenarios…" value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter scenarios" />
+        </div>
+        <div className="flex flex-col gap-0.5" data-scenario-list>
           {filtered.map((scenario) => {
             const scenarioReport = reports[scenario.id];
-            const scoring = scenarioReport
-              ? scenarioReport.ok
-                ? 'text-ok'
-                : 'text-err'
-              : 'text-faint';
             return (
               <button
                 key={scenario.id}
                 type="button"
                 onClick={() => onSelect(scenario.id)}
                 data-scenario-row={scenario.id}
-                className={`flex items-start justify-between gap-2 rounded-md border px-2.5 py-2 text-left transition-colors ${
-                  scenario.id === active.id
-                    ? 'border-accent/40 bg-accent/10'
-                    : 'border-transparent hover:bg-raised'
+                className={`api-enter group api-rail-row flex w-full items-start justify-between gap-2 py-2 text-left transition-colors ${
+                  scenario.id === active.id ? 'api-rail-row-active' : 'rounded-r-[8px] hover:bg-raised/50'
                 }`}
               >
                 <span className="min-w-0">
                   <span className="block truncate text-[12.5px] font-medium text-ink">{scenario.name}</span>
                   <span className="block text-[10.5px] text-faint">
-                    {scenario.steps.length} steps
-                    {scenarioReport
-                      ? ` · ${Math.round(scenarioReport.durationMs)} ms · ${scenarioReport.ok ? 'passed' : 'failed'}`
-                      : ' · not run'}
+                    {scenario.steps.length} steps{scenarioReport ? ` · ${Math.round(scenarioReport.durationMs)} ms · ${scenarioReport.ok ? 'passed' : 'failed'}` : ' · not run'}
                   </span>
                 </span>
                 {scenarioReport ? (
-                  scenarioReport.ok ? (
-                    <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${scoring}`} aria-label="Passed" />
-                  ) : (
-                    <CircleAlert className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${scoring}`} aria-label="Failed" />
-                  )
-                ) : (
-                  <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full border border-line-strong" aria-label="Not run" />
-                )}
+                  scenarioReport.ok ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok api-pop" aria-label="Passed" /> : <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err api-pop" aria-label="Failed" />
+                ) : <span className="mt-1 h-3 w-3 shrink-0 rounded-full border border-line-strong" aria-label="Not run" />}
               </button>
             );
           })}
         </div>
-        <button type="button" className={`${buttonClass} justify-center border-dashed`} onClick={onNew} data-new-scenario>
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" /> New scenario
+        <button type="button" onClick={onNew} className="api-dashed-btn" data-new-scenario>
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          New scenario
         </button>
-        <div className="border-t border-line pt-3">
+        <div className="api-divider mt-1 pt-3">
           <VariablesPanel baseUrl={baseUrl} variables={variables} onChange={onVariablesChange} />
         </div>
+        <ResizeHandle side="left" active={cols.dragging === 'left'} onPointerDown={cols.startLeft} onDoubleClick={cols.resetLeft} />
       </aside>
 
-      <section className="flex min-h-0 flex-col bg-surface">
-        <div className="flex shrink-0 flex-wrap items-start gap-2 border-b border-line p-3">
-          <div className="min-w-[200px] flex-1">
+      <section className="api-pane flex min-h-0 flex-col">
+        <div className="api-pane-head flex shrink-0 flex-wrap items-center gap-3 px-4 py-3">
+          <div className="min-w-[160px] flex-1">
             <input
-              className="w-full border-none bg-transparent font-serif text-[20px] font-semibold text-ink outline-none placeholder:text-faint"
+              className="api-heading w-full border-none bg-transparent text-[21px] font-semibold text-ink outline-none placeholder:text-faint"
               value={active.name}
               onChange={(event) => patch({ ...active, name: event.target.value })}
               placeholder="Scenario name"
@@ -259,82 +336,71 @@ export default function ScenariosTab({
               aria-label="Scenario description"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className={buttonClass} onClick={() => void save().catch(() => undefined)} disabled={busy} data-save-scenario>
-              <Save className="h-3.5 w-3.5" aria-hidden="true" /> Save
-            </button>
-            <button type="button" className={accentButtonClass} onClick={() => void runAll()} disabled={running || busy} data-run-all>
-              <Play className="h-3.5 w-3.5" aria-hidden="true" /> {running ? 'Running…' : 'Run all'}
-            </button>
-            <button type="button" className={buttonClass} onClick={() => void runStep()} disabled={!selectedStep || running || busy} data-run-all-step>
-              <Play className="h-3.5 w-3.5" aria-hidden="true" /> Run step
-            </button>
-            <button
-              type="button"
-              className={buttonClass}
-              onClick={() => {
-                onReset();
-                setStepResult(null);
-              }}
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Reset
-            </button>
-            <button type="button" className={`${buttonClass} ${confirmDelete ? 'border-err/60 text-err' : 'text-faint hover:text-err'}`} onClick={() => void removeScenario()}>
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> {confirmDelete ? 'Confirm' : 'Delete'}
-            </button>
+          <div className="api-group flex items-center gap-1">
+            <IconAction label="Save scenario" variant="ghost" onClick={() => void save().catch(() => undefined)} disabled={busy} data-save-scenario>
+              <Save className="h-4 w-4" aria-hidden="true" />
+            </IconAction>
+            <IconAction label={running ? 'Running all steps' : 'Run all steps'} variant="primary" onClick={() => void runAll()} loading={running} disabled={running || busy} data-run-all>
+              {!running ? <Play className="h-4 w-4" aria-hidden="true" /> : null}
+            </IconAction>
+            <IconAction label="Run selected step" onClick={() => void runStep()} disabled={!selectedStep || running || busy} data-run-all-step>
+              <Play className="h-4 w-4" aria-hidden="true" />
+            </IconAction>
+            <IconAction label="Reset run report" onClick={() => { onReset(); setStepResult(null); }}>
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            </IconAction>
+            <IconAction label={confirmDelete ? 'Confirm delete scenario' : 'Delete scenario'} variant={confirmDelete ? 'danger' : 'default'} onClick={() => void removeScenario()}>
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </IconAction>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-[11px]">
-          {note ? <span className="text-ok" data-scenario-note>{note}</span> : null}
-          {dirty ? <span className="text-warn">unsaved changes</span> : null}
-          {error ? (
-            <span className="rounded border border-err/40 bg-err/10 px-2 py-1 text-err" data-scenario-error>
-              {error}
-            </span>
-          ) : null}
+        <div className="flex h-7 shrink-0 items-center gap-2 px-4 text-[11px]">
+          {note ? <Check className="h-3.5 w-3.5 text-ok api-pop" aria-label="Saved" data-scenario-note><title>Saved</title></Check> : null}
+          {dirty ? <span className="h-2 w-2 rounded-full bg-warn" title="Unsaved changes" aria-label="Unsaved changes" /> : null}
+          {running ? <span className="font-mono text-[10.5px] text-accent api-shimmer rounded-full px-2 py-0.5">running steps…</span> : null}
+          {error ? <span className="api-enter api-banner-error px-2.5 py-1" data-scenario-error>{error}</span> : null}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-3">
-          <div className="flex flex-col gap-2.5">
+        <div className="shrink-0 px-4">
+          <div className="api-run-track" data-run-track={visualRunning ? 'running' : 'idle'} aria-hidden="true">
+            {visualRunning ? <div className="api-run-sweep" /> : null}
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          <div className="flex flex-col gap-2" data-step-list>
             {active.steps.map((step, index) => (
               <ScenarioStepCard
-                key={step.id || index}
+                key={`${step.id || index}:${report?.steps.find((item) => item.id === step.id)?.state ?? 'idle'}:${running ? 'run' : 'rest'}`}
                 step={step}
                 index={index}
+                total={active.steps.length}
                 selected={step.id === selectedStepId}
+                expanded={step.id === expandedStepId}
+                editing={step.id === editingStepId}
                 authProfiles={authProfiles}
                 reportStep={report?.steps.find((item) => item.id === step.id) ?? null}
                 variables={variables}
-                onSelect={() => setSelectedStepId(step.id)}
+                running={visualRunning}
+                dragging={dragIndex === index}
+                dropTarget={dragIndex !== null && dropIndex === index && dragIndex !== index}
+                onToggle={() => toggleStep(step.id)}
+                onToggleEdit={() => setEditingStepId((current) => (current === step.id ? '' : step.id))}
+                onCollapse={() => collapseStep(step.id)}
                 onChange={(next) => patchStep(index, next)}
                 onRemove={() => removeStep(index)}
+                onMoveUp={() => moveStep(index, -1)}
+                onMoveDown={() => moveStep(index, 1)}
                 onRunStep={() => void runStep()}
-                running={running || busy}
+                onDragHandleDown={(event) => beginDrag(index, event)}
               />
             ))}
-            <button
-              type="button"
-              onClick={addStep}
-              className="flex w-full items-center gap-2 rounded-lg border border-dashed border-line-strong px-3 py-3 text-left text-[12.5px] text-muted transition-colors hover:border-accent/50 hover:text-ink"
-              data-add-step
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>
-                <span className="block font-medium">Add step</span>
-                <span className="block text-[10.5px] text-faint">From endpoint… Duplicate · Raw request</span>
+            <button type="button" onClick={addStep} className="api-dashed-btn !h-auto !flex-col gap-0.5 py-2.5" data-add-step>
+              <span className="inline-flex items-center gap-1.5 text-[12.5px]">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add step
               </span>
+              <span className="text-[10.5px] text-faint">From endpoint · Duplicate · Raw request</span>
             </button>
           </div>
-          {stepResult ? (
-            <div className="mt-3 overflow-hidden rounded-lg border border-line bg-bg" data-step-result>
-              <div className="flex items-center justify-between border-b border-line px-3 py-2 text-[11.5px] font-medium text-muted">
-                <span>Step preview · {stepResult.outcome.method}</span>
-                <button type="button" className="text-faint hover:text-ink" onClick={() => setStepResult(null)}>
-                  Close
-                </button>
-              </div>
-              <ResponseView outcome={stepResult.outcome} requestSpec={selectedStep} compact />
-            </div>
-          ) : null}
         </div>
       </section>
 
@@ -342,11 +408,13 @@ export default function ScenariosTab({
         report={report}
         scenario={active}
         baseUrl={baseUrl}
-        running={running}
+        running={visualRunning}
         selectedStepId={selectedStepId}
+        stepOutcome={stepResult && stepResult.stepId === selectedStepId ? stepResult.outcome : null}
         variables={variables}
         onVariablesChange={onVariablesChange}
-        onSelectStep={setSelectedStepId}
+        onSelectStep={openStep}
+        resizeHandle={<ResizeHandle side="right" active={cols.dragging === 'right'} onPointerDown={cols.startRight} onDoubleClick={cols.resetRight} />}
       />
     </div>
   );

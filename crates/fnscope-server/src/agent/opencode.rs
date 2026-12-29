@@ -1811,7 +1811,7 @@ pub(crate) fn tool_is_mutating(tool: &str, input: &Value) -> bool {
         // A flow executes arbitrary registered steps and a task delegates to a
         // sub-agent with tool access, so both stay conservative.
         "flow_run" | "task" => true,
-        _ => false,
+        _ => crate::agent::tools::api_workbench::is_mutating_suffix(&suffix),
     }
 }
 

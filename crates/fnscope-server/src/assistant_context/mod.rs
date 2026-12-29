@@ -26,6 +26,7 @@ mod sections;
 mod store_tests;
 #[cfg(test)]
 mod tests;
+mod workbench;
 
 /// Longest inline context prompt. Overflow is written to a spill file.
 pub const MAX_INLINE_CONTEXT_CHARS: usize = 40_000;
@@ -83,3 +84,11 @@ pub use assemble::{
 pub use function::build_context;
 pub use refs::{resolve_context_refs, MAX_CONTEXT_REFS};
 pub use scope::build_scope_context;
+
+/// Saved API workbench summary used by both the prompt assembler and tool tests.
+pub fn saved_workbench_summary(
+    store: &std::sync::Arc<fnscope_store::Store>,
+    root: &std::path::Path,
+) -> Option<String> {
+    workbench::saved_summary(store, root)
+}

@@ -1,7 +1,5 @@
 //! Server execution of one agent turn: scope, registry, model adapter, persistence.
-//!
-//! The loop wiring lives here; the event sink, the child harness and the tests
-//! live in sibling modules.
+//! Loop wiring lives here; the sink, harness and tests live in sibling modules.
 
 mod child;
 mod sink;
@@ -17,6 +15,7 @@ use crate::agent::diagnostics::CommandDiagnostics;
 use crate::agent::model::FenceModel;
 use crate::agent::permission::ServerPermission;
 use crate::agent::stream;
+use crate::agent::tools::api_workbench;
 use crate::agent::tools::app::frontend_tools;
 use crate::agent::tools::blueprint::{
     CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, GetDraftTool, GetSchemaTool,
@@ -517,6 +516,7 @@ fn build_registry_with_code(
             root.to_path_buf(),
             Arc::clone(store),
         )));
+        api_workbench::register(&mut registry, root.to_path_buf(), Arc::clone(store));
     }
     registry.register(Box::new(CheckBlueprintTool::new(
         root.to_path_buf(),
