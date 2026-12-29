@@ -365,3 +365,32 @@ export interface GraphChangesResponse {
   changes: GraphFunctionChangeView[];
 }
 
+/** One fnscope-native artifact mutation (blueprint, schema, draft, goal, skill, annotation). */
+export interface SourceControlArtifactView {
+  id: string;
+  projectId: string;
+  kind: string;
+  artifactId: string;
+  title: string;
+  changeKind: string;
+  subtitle: string;
+  diffText?: string;
+  source: string;
+  reviewedAt?: string;
+  createdAt: string;
+}
+
+/** Counts shown in the status bar badge and drawer header. */
+export interface SourceControlCounts {
+  changedFiles: number;
+  changedBlueprints: number;
+  pending: number;
+  total: number;
+}
+
+/** Unified Source Control view: file/function ledger plus artifact changes. */
+export interface SourceControlResponse extends GraphChangesResponse {
+  artifacts: SourceControlArtifactView[];
+  counts: SourceControlCounts;
+}
+

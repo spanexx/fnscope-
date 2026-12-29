@@ -2,11 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import FileEditorBanners from './FileEditorBanners';
-import FileEditorHeader from './FileEditorHeader';
+import FileEditorHeader, { type FileSourceControlHeaderState } from './FileEditorHeader';
 import FileEditorQuoteAction from './FileEditorQuoteAction';
 import FileMarkdownPreview from './FileMarkdownPreview';
 import { ErrorState, LoadingState } from './StatusState';
-import { revealEditorRange } from './fileEditorDecorations';
+import {
+  revealEditorRange,
+  setSourceControlRanges,
+  type SourceControlLineRange,
+} from './fileEditorDecorations';
 import { fileEditorExtensions } from './fileEditorSupport';
 import {
   conflictFromError,
@@ -36,6 +40,8 @@ interface FileEditorProps {
   /** Function span to scroll to and highlight after a double-click open. */
   reveal?: EditorReveal | null;
   changeSignal: FileChangeSignal;
+  sourceControl?: FileSourceControlHeaderState;
+  sourceControlRanges?: SourceControlLineRange[];
   /** True while the editor lives in a floating or native detached surface. */
   detached?: boolean;
   onToggleDetach?: () => void;
@@ -56,6 +62,8 @@ export default function FileEditor({
   hasFunctions,
   reveal = null,
   changeSignal,
+  sourceControl,
+  sourceControlRanges = [],
   detached = false,
   onToggleDetach,
   onClose,
@@ -216,6 +224,14 @@ export default function FileEditor({
     revealEditorRange(view, reveal);
   }, [ready, path, reveal?.fnId, reveal?.startLine, reveal?.endLine]);
 
+  const sourceControlSignature = sourceControlRanges
+    .map((range) => `${range.startLine}-${range.endLine}:${range.status}`)
+    .join(',');
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !ready) return;
+    view.dispatch({ effects: setSourceControlRanges.of(sourceControlRanges) });
+  }, [ready, path, sourceControlSignature]);
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty);
   }, [dirty]);
@@ -384,6 +400,7 @@ export default function FileEditor({
         detached={detached}
         markdown={markdown}
         markdownPreview={markdownPreview}
+        sourceControl={sourceControl}
         onToggleMarkdownPreview={() => setMarkdownPreview((current) => !current)}
         onToggleDetach={onToggleDetach}
         onClose={onClose}

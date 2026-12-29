@@ -133,6 +133,7 @@ impl Store {
             transaction.query_row("SELECT id FROM projects WHERE root = ?1", [&root], |row| {
                 row.get(0)
             })?;
+        let before_blueprint = artifact_snapshot(&transaction, project_id, "blueprint", &root)?;
         transaction.execute(
             "INSERT INTO blueprints
              (project_id, name, language, framework, database, notes, updated_at)
@@ -154,6 +155,27 @@ impl Store {
                 now,
             ],
         )?;
+        if let Some((title, after_text)) =
+            artifact_snapshot(&transaction, project_id, "blueprint", &root)?
+        {
+            let before_text = before_blueprint.as_ref().map(|(_, text)| text.as_str());
+            let change_kind = if before_text.is_some() {
+                "modified"
+            } else {
+                "added"
+            };
+            record_artifact_change_in(
+                &transaction,
+                project_id,
+                "blueprint",
+                &root,
+                &title,
+                change_kind,
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
         transaction.commit()?;
         drop(connection);
         let root_path = Path::new(&root);

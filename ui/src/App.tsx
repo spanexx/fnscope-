@@ -72,7 +72,6 @@ import {
   openWorkspace,
   refreshWorkspace,
   removeScope as removeScopeRequest,
-  reviewProjectChanges,
   scopeEventsUrl,
   updateDraft,
   updateSchema,
@@ -108,14 +107,10 @@ import {
 } from './state/panelRecovery';
 import { indexFunctions, resolveDefaultFunctionId } from './graph/graph';
 import {
-  changeMarksFromEvent,
-  changeSourceLabel,
-  clearJustUpdated,
-  marksFromChanges,
-  mergeChangeMarks,
-  parseGraphChanged,
-  type ChangeMark,
-} from './blueprints/changeFeed';
+  SourceControlHost, useCanvasChangeSync, useSourceControlHost, changeMarksFromEvent,
+  changeSourceLabel, clearJustUpdated, marksFromChanges, mergeChangeMarks,
+  parseGraphChanged, type ChangeMark,
+} from './source-control';
 import type { NodeDirection } from './views/nodeViewModel';
 import { buildSchemaPayload, normalizeSchemaRecord, schemaListsEqual } from './schemas/schema';
 import type { FunctionSchemaLink } from './schemas/schemaLinks';
@@ -1005,6 +1000,8 @@ function WorkspaceApp() {
   const graphError =
     graphLoad.status === 'error' && graphLoad.scopeId === scopeId ? graphLoad : null;
   const compatibility = boot.status === 'ready' ? boot.compatibility : false;
+  const sourceControl = useSourceControlHost(scope);
+  const { reviewChange, clearChanges } = useCanvasChangeSync(scope, setRecentChanges, push);
 
   // Goals live inside projects: dropping the last project closes the goal dialog.
   useEffect(() => {
@@ -1097,6 +1094,7 @@ function WorkspaceApp() {
       setRecentChanges((current) => mergeChangeMarks(current, marks, true));
       void refreshGraph(scope);
       refillFromLedger();
+      window.dispatchEvent(new CustomEvent('fnscope:source-control-changed'));
       if (pulseTimer.current) clearTimeout(pulseTimer.current);
       pulseTimer.current = setTimeout(() => {
         pulseTimer.current = null;
@@ -1130,31 +1128,6 @@ function WorkspaceApp() {
     };
   }, [scope, refreshGraph, push, notifyWorkspacePaths]);
 
-  /** Drop one reviewed badge locally once the server marked its rows. */
-  const reviewChange = useCallback(
-    (functionId: string) => {
-      if (!scope) return;
-      void reviewProjectChanges(scope, { functionIds: [functionId] })
-        .then(() => {
-          setRecentChanges((current) => {
-            if (!current.has(functionId)) return current;
-            const next = new Map(current);
-            next.delete(functionId);
-            return next;
-          });
-        })
-        .catch((error: unknown) => push(errorMessage(error), 'error'));
-    },
-    [scope, push]
-  );
-
-  /** Clear every badge after marking the whole ledger reviewed. */
-  const clearChanges = useCallback(() => {
-    if (!scope) return;
-    void reviewProjectChanges(scope, { all: true })
-      .then(() => setRecentChanges(new Map()))
-      .catch((error: unknown) => push(errorMessage(error), 'error'));
-  }, [scope, push]);
 
   /** A shell block asks the terminal dock to focus its session id. */
   useEffect(() => {
@@ -2871,7 +2844,7 @@ function WorkspaceApp() {
         scope={scope} openFile={openFile} graph={graph} files={workspaceFiles} filesTruncated={filesTruncated}
         selectedId={selectedId} reveal={editorReveal} changeSignal={fileChangeSignal} detached={detachedFile} canDetach={!PANEL_WINDOW}
         onToggleDetach={toggleFileDetach} onClose={closeDrawer} onFocusNode={applyScopeFocus}
-        onSelect={selectFunction} onOpenFunction={openFunctionInEditor} onOpenFile={openFileAt} onDirtyChange={setFileDirty}
+        onSelect={selectFunction} onOpenFunction={openFunctionInEditor} onOpenFile={openFileAt} onDirtyChange={setFileDirty} sourceControl={sourceControl}
       />
     ) : draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
       <DraftInspector
@@ -3091,6 +3064,7 @@ function WorkspaceApp() {
             changedStepIds={changedStepIds}
             onReviewChange={reviewChange}
             onClearChanges={clearChanges}
+            onOpenSourceControl={sourceControl.openFile}
             blueprint={scope?.blueprint}
             view={view}
             onCaller={followCaller}
@@ -3213,6 +3187,7 @@ function WorkspaceApp() {
           activity={activity}
           liveOperatorEnabled={ui.liveOperatorEnabled}
           onToggleLiveOperator={toggleLiveOperator}
+          {...sourceControl.stripProps}
         />
       }
       terminal={panelDocked('terminal') ? terminalContent : null}
@@ -3347,6 +3322,7 @@ function WorkspaceApp() {
         onConfirm={() => void confirmRemoveScope()}
         onCancel={cancelRemoveScope}
       />
+      <SourceControlHost scope={scope} controller={sourceControl} />
       {ui.liveOperatorEnabled && scope ? (
         <LiveOperatorHud
           enabled

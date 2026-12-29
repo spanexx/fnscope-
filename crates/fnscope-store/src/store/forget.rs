@@ -39,6 +39,7 @@ impl Store {
             return Ok(false);
         };
         for table in [
+            "source_control_artifacts",
             "graph_function_changes",
             "graph_change_events",
             "change_blueprint_patches",

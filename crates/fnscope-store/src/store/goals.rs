@@ -93,6 +93,7 @@ impl Store {
         let project_id = Self::project_id_in(&tx, root)?;
         let now = Utc::now().to_rfc3339();
         let id = new_assistant_id("goal");
+        let before_goal = artifact_snapshot(&tx, project_id, "goal", &id)?;
         tx.execute(
             "INSERT INTO goals
              (project_id, id, title, intent, constraints_json, revision, created_at, updated_at)
@@ -121,6 +122,20 @@ impl Store {
             state.active_goal_id = Some(id.clone());
         }
         Self::write_goal_state(&tx, project_id, &state, &now)?;
+        if let Some((title_text, after_text)) = artifact_snapshot(&tx, project_id, "goal", &id)? {
+            let before_text = before_goal.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &tx,
+                project_id,
+                "goal",
+                &id,
+                &title_text,
+                "added",
+                before_text,
+                Some(&after_text),
+                "user",
+            )?;
+        }
         tx.commit()?;
         drop(connection);
         self.sync_goal_file_with(root, activated)?;
@@ -159,6 +174,7 @@ impl Store {
         let Some(existing) = Self::load_goal(&tx, project_id, goal_id)? else {
             return Ok(None);
         };
+        let before_goal = artifact_snapshot(&tx, project_id, "goal", goal_id)?;
         let now = Utc::now().to_rfc3339();
         let next_revision: i64 = tx.query_row(
             "SELECT COALESCE(MAX(revision), 0) + 1 FROM goal_revisions
@@ -198,6 +214,25 @@ impl Store {
                 now,
             ],
         )?;
+        if let Some((title_text, after_text)) = artifact_snapshot(&tx, project_id, "goal", goal_id)?
+        {
+            let before_text = before_goal.as_ref().map(|(_, text)| text.as_str());
+            record_artifact_change_in(
+                &tx,
+                project_id,
+                "goal",
+                goal_id,
+                &title_text,
+                if before_text.is_some() {
+                    "modified"
+                } else {
+                    "added"
+                },
+                before_text,
+                Some(&after_text),
+                author.trim(),
+            )?;
+        }
         tx.commit()?;
         drop(connection);
         self.sync_goal_file(root)?;

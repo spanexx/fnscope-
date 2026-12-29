@@ -1,10 +1,10 @@
-# fnscope — locked Rust integration contract
+# fnscope â€” locked Rust integration contract
 
 Every agent MUST code exactly against this contract. Do not rename types, fields, or functions.
 Serde uses `rename_all = "camelCase"` where noted; `type` fields are renamed explicitly.
 All public structs derive `Clone, Debug, Serialize, Deserialize, PartialEq` unless stated otherwise.
 
-## 1. `fnscope-model` — JSON schema (crate owns its own Cargo.toml + lib.rs)
+## 1. `fnscope-model` â€” JSON schema (crate owns its own Cargo.toml + lib.rs)
 
 ```rust
 pub enum Purity { Pure, SideEffect }          // serde: "pure" | "side-effect"
@@ -112,7 +112,7 @@ identity is `(fnId, stepId)` and traces serialize it as `stepId: "fnId:stepId"`.
 is the stable input id, and `Step.inputIds` links a step to the declared inputs it reads. All three
 additions are optional/defaulted so older manifests and cached graphs still load.
 
-## 2. `fnscope-parser` — shared types (orchestrator owns `src/types.rs` and `src/lib.rs`)
+## 2. `fnscope-parser` â€” shared types (orchestrator owns `src/types.rs` and `src/lib.rs`)
 
 ```rust
 pub enum Lang { TypeScript, Tsx, JavaScript, Jsx }
@@ -150,7 +150,7 @@ pub fn body::analyze(found: &DiscoveredFn, lang: Lang, source: &str, known_names
 
 `known_names` is the list of bare/qualified function names discovered in the whole file set; if a callee name matches one, that step's `callsFnId` must be the **name** (core later maps name -> id).
 
-## 3. `fnscope-core` — scanner (J04 owns whole crate)
+## 3. `fnscope-core` â€” scanner (J04 owns whole crate)
 
 ```rust
 pub struct ScanOptions {
@@ -741,21 +741,21 @@ preserves it.
 
 Routes (additive):
 
-- `POST /api/workspace/create` — body
+- `POST /api/workspace/create` â€” body
   `{"path","name","language","framework"?,"database"?,"notes"?}`. The path may be an
   existing directory or a missing leaf inside an existing parent. `name` must be a single
   normal component (no separators, `.` or `..`). Success `200 {"ok":true,"scopeId",
   "project":<ProjectBlueprint>}` after the registry refresh. `400` for blank
   name/language, unsafe name, a non-directory path or a path that escapes its parent;
   `503` when the store is unavailable. It never scans and never scaffolds source.
-- `GET /api/env/probe` — `200 {"ok":true,"runtimes":[
+- `GET /api/env/probe` â€” `200 {"ok":true,"runtimes":[
   {"id","label","command","ready","version"}]}` for `node`, `python`, `go`, `cargo`,
   `docker`. `ready` is a `PATH`/override lookup (`FNSCOPE_NODE`, `FNSCOPE_PYTHON`,
   `FNSCOPE_GO`, `FNSCOPE_CARGO`); `version` is the first `--version` line or `null`.
   No absolute paths are returned, nothing is installed, and every child call is bounded.
-- `GET /api/scopes/{id}/blueprint` — the `ProjectBlueprint`, `404` for an unknown or
+- `GET /api/scopes/{id}/blueprint` â€” the `ProjectBlueprint`, `404` for an unknown or
   manifest-only scope. `ScopeDescriptor.blueprint` carries the same value when listing.
-- `GET /api/workspace/blueprint?path=<path>` — resolves an existing directory to its
+- `GET /api/workspace/blueprint?path=<path>` â€” resolves an existing directory to its
   canonical root and returns `{"ok":true,"scopeId","project":<ProjectBlueprint>}`;
   `404` when the project or blueprint is absent.
 - With zero stored projects, the store-backed workspace config is valid and
@@ -918,12 +918,12 @@ targets must name an existing schema in the same project (self allowed);
 
 Routes (additive):
 
-- `GET /api/scopes/{id}/schemas` — `200 {"ok":true,"schemas":[<SchemaRecord>]}`.
-- `POST /api/scopes/{id}/schemas` — body `<SchemaRecord>` (id optional); success
+- `GET /api/scopes/{id}/schemas` â€” `200 {"ok":true,"schemas":[<SchemaRecord>]}`.
+- `POST /api/scopes/{id}/schemas` â€” body `<SchemaRecord>` (id optional); success
   `200 {"ok":true,"schema":<SchemaRecord>}`; `409` on a duplicate id; `400` validation.
-- `PUT /api/scopes/{id}/schemas/{schemaId}` — same body; a body id, when present,
+- `PUT /api/scopes/{id}/schemas/{schemaId}` â€” same body; a body id, when present,
   must equal the path id; full replacement of fields/relations; `404` unknown.
-- `DELETE /api/scopes/{id}/schemas/{schemaId}` — `200 {"ok":true,"deleted":"<id>"}`;
+- `DELETE /api/scopes/{id}/schemas/{schemaId}` â€” `200 {"ok":true,"deleted":"<id>"}`;
   `404` unknown; `409` referenced with `referrers`.
 - All four: `404` for an unknown or manifest-only scope, `503` without a store; store
   work runs in `spawn_blocking` and a successful write refreshes the scope registry.
@@ -1299,10 +1299,10 @@ MCP tool (additive): `generate_code`, accepting exactly one of `scopeId` or `pat
 optional `dryRun` and `overwrite`; the result carries the JSON body and failures are
 `isError:true`.
 
-## 22. Scanned schemas and function–schema links (2026-12-09, additive to 0.12.0)
+## 22. Scanned schemas and functionâ€“schema links (2026-12-09, additive to 0.12.0)
 
 Existing codebases can populate the Data Model canvas without manual entry. The scanner
-extracts neutral schema candidates and function→schema touchpoints; the store merges them
+extracts neutral schema candidates and functionâ†’schema touchpoints; the store merges them
 without ever overwriting authored schemas. `FnGraph` and `schemaVersion: "1.0.0"` are
 unchanged: scan artifacts travel beside the graph.
 
@@ -1418,7 +1418,7 @@ pub struct AssistantResponse {
     pub answer: Option<String>,
     pub error: Option<String>,
     pub context: Option<AssistantContextSummary>,
-    // Wave 4 removed the active `actions` field; see §42.
+    // Wave 4 removed the active `actions` field; see Â§42.
 }
 ```
 
@@ -1427,7 +1427,7 @@ scope-level turn renders the project label, function/file counts and a bounded f
 instead of one function's source, callers and steps. An unknown non-empty `fn_id` still returns
 `400`.
 
-**Historical note (superseded by §42).** This section described the pre-Wave-4 fenced
+**Historical note (superseded by Â§42).** This section described the pre-Wave-4 fenced
 `fnscope-actions` envelope. Wave 4 removed the fenced parser, `AssistantActionEnvelope`,
 `ACTION_ALLOWLIST` and the active `AssistantResponse.actions` field. The model now calls only the
 native tools supplied by `ToolDispatcher`; a provider that returns plain prose gets a plain final
@@ -1445,7 +1445,7 @@ user explicitly asks for a shell scaffold.
 
 `AiSettingsView` gains `vision: bool`, derived from a conservative model-name allowlist. Unknown
 or empty model names are text-only. `AssistantRequest` gains `image: Option<String>`, a
-`data:image/png|jpeg|webp;base64,…` URL capped at `MAX_IMAGE_CHARS = 2_800_000` (about 2 MB
+`data:image/png|jpeg|webp;base64,â€¦` URL capped at `MAX_IMAGE_CHARS = 2_800_000` (about 2 MB
 decoded).
 
 An image sent while the configured model is not vision-capable returns `400` before the backend is
@@ -1462,12 +1462,12 @@ the canvas, as a JPEG no wider than 1024 px at quality 0.62.
 The embedded UI cannot call a third-party voice service directly: the CSP is
 `connect-src 'self'`. Three additive routes proxy Speech Spark from the local server.
 
-- `GET /api/voice/status` → `{"available","provider","tts","stt"}`. It probes
+- `GET /api/voice/status` â†’ `{"available","provider","tts","stt"}`. It probes
   `{FNSCOPE_SPEECHSPARK_URL}/api/health` with a 2 s timeout; any failure returns
   `available:false`. The token is never returned.
-- `POST /api/voice/tts` with `{"text","voiceId"?}` → the provider's WAV bytes as `audio/wav`.
+- `POST /api/voice/tts` with `{"text","voiceId"?}` â†’ the provider's WAV bytes as `audio/wav`.
   Text is trimmed and capped at 600 characters.
-- `POST /api/voice/stt?sessionId={id}&sequence={n}` with a raw `audio/wav` body → the provider's
+- `POST /api/voice/stt?sessionId={id}&sequence={n}` with a raw `audio/wav` body â†’ the provider's
   transcript JSON. The body is capped at 512 KiB; the session id is 1-64 ASCII letters, digits,
   dashes or underscores.
 
@@ -1494,19 +1494,19 @@ pub enum SessionStatus { Idle, Running, AwaitingInput, Exited } // "awaiting_inp
 
 Routes (all return 403 unless the listener is bound to a loopback address):
 
-- `POST /api/terminal/sessions` → `SessionView`. `owner` is `user` or `agent`; `command` absent opens
-  an interactive shell. Rows/columns are clamped (2–200, 10–400). At most 32 sessions.
-- `GET /api/terminal/sessions` → `{"sessions":[SessionView]}` oldest first.
-- `POST /api/terminal/sessions/{id}/input` `{"input"}` → 204. Raw bytes, including `\r` and `\x03`.
-- `POST /api/terminal/sessions/{id}/resize` `{"rows","cols"}` → 204.
-- `GET /api/terminal/sessions/{id}/output?lines=25` →
+- `POST /api/terminal/sessions` â†’ `SessionView`. `owner` is `user` or `agent`; `command` absent opens
+  an interactive shell. Rows/columns are clamped (2â€“200, 10â€“400). At most 32 sessions.
+- `GET /api/terminal/sessions` â†’ `{"sessions":[SessionView]}` oldest first.
+- `POST /api/terminal/sessions/{id}/input` `{"input"}` â†’ 204. Raw bytes, including `\r` and `\x03`.
+- `POST /api/terminal/sessions/{id}/resize` `{"rows","cols"}` â†’ 204.
+- `GET /api/terminal/sessions/{id}/output?lines=25` â†’
   `{"sessionId","status","exitCode","command","digest","durationMs","text"}`. `text` is
   ANSI-stripped and capped at 1,200 characters; `digest`/`durationMs` are null until exit.
-- `DELETE /api/terminal/sessions/{id}` → 204; kills the child and removes the session.
-- `GET /api/terminal/sessions/{id}/stream` → SSE. `event: output`, `data:` base64 raw PTY bytes;
+- `DELETE /api/terminal/sessions/{id}` â†’ 204; kills the child and removes the session.
+- `GET /api/terminal/sessions/{id}/stream` â†’ SSE. `event: output`, `data:` base64 raw PTY bytes;
   `event: status`, `data: {"status","exitCode"}`; 15 s keep-alive.
 
-Digest: `"{command} · exit {code} · {durationMs} ms"` plus the newest 5 lines on exit 0 or newest 25
+Digest: `"{command} Â· exit {code} Â· {durationMs} ms"` plus the newest 5 lines on exit 0 or newest 25
 on non-zero, hard-capped at 1,200 characters. Raw PTY output is never sent to the assistant.
 
 The shell is `FNSCOPE_TERMINAL_SHELL`, else `powershell.exe` on Windows, else `$SHELL` or `/bin/sh`.
@@ -1515,9 +1515,9 @@ Command sessions run `-lc <command>` (POSIX), `-Command <command>` (PowerShell) 
 
 ## 27. Session-aware agent terminal verbs (2026-12-09, additive to 0.13.1)
 
-The assistant may now start, answer and inspect §26 PTY sessions through three action verbs in
-addition to `terminal.open`. This section is additive: no §23/§26 route, field or meaning changes,
-and no new HTTP route is introduced — the verbs are action-layer handlers over the §26 API.
+The assistant may now start, answer and inspect Â§26 PTY sessions through three action verbs in
+addition to `terminal.open`. This section is additive: no Â§23/Â§26 route, field or meaning changes,
+and no new HTTP route is introduced â€” the verbs are action-layer handlers over the Â§26 API.
 
 | Verb | Arguments | Class | Handler result |
 | --- | --- | --- | --- |
@@ -1526,10 +1526,10 @@ and no new HTTP route is introduced — the verbs are action-layer handlers over
 | `terminal.read` | `{ sessionId: string, lines?: number }` | read-only | `{ status, sessionId, exitCode?, digest?, tail }` |
 
 `status` is `done`, `awaiting_input` or `running`. `exitCode` and `digest` are present only after the
-session exits; `tail` is always an ANSI-stripped §26 text tail. Raw PTY bytes never enter the chat
+session exits; `tail` is always an ANSI-stripped Â§26 text tail. Raw PTY bytes never enter the chat
 or the model context.
 
-- `terminal.run` without `sessionId` creates an agent-owned §26 command session with `command`, then
+- `terminal.run` without `sessionId` creates an agent-owned Â§26 command session with `command`, then
   polls the output route every 150 ms until the session exits or the action times out. `timeoutMs`
   defaults to 30,000 ms and is capped at 120,000 ms; malformed values fall back to the default.
   Exit returns `status: "done"` with `exitCode` and the stripped `digest`. A timeout returns
@@ -1537,8 +1537,8 @@ or the model context.
   can inspect or take over the live session.
 - `terminal.run` with `sessionId` writes `command + "\r"` into that session, waits a short quiet
   window and returns the tail. Completion is observed by a later `terminal.read`, never guessed.
-- `terminal.send` writes `input` verbatim — no newline is added — to `sessionId`, then returns the
-  tail. It always requires the §23 UI Allow gate. A manual key in that session cancels a matching
+- `terminal.send` writes `input` verbatim â€” no newline is added â€” to `sessionId`, then returns the
+  tail. It always requires the Â§23 UI Allow gate. A manual key in that session cancels a matching
   pending confirmation chip and labels it "You took over this prompt"; no assistant message is
   injected.
 - `terminal.read` fetches the ANSI-stripped tail with `lines` defaulting to 25 and clamped to 1..100.
@@ -1549,7 +1549,7 @@ button when the result carries a `sessionId`. The button sets `terminalOpen: tru
 `terminalTab: "pty"` and `terminalSessionId` through an explicit user click; it never focuses the
 xterm input. Agent runs never change the tab, selected session or focus by themselves.
 
-The §23 allowlist extends `terminal.{open,run}` to `terminal.{open,run,send,read}`; `terminal.run`
+The Â§23 allowlist extends `terminal.{open,run}` to `terminal.{open,run,send,read}`; `terminal.run`
 and `terminal.send` join the destructive set, while `terminal.read` stays read-only.
 
 ## 28. Assistant session memory and recall (2026-12-09, additive to 0.14.1)
@@ -1632,12 +1632,12 @@ pub fn delete_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str
 
 ### 28.2 HTTP
 
-`GET /api/assistant/session?scopeId=<canonical-root>` — 200:
+`GET /api/assistant/session?scopeId=<canonical-root>` â€” 200:
 ```json
 {
-  "session": {"id":"as_…","scopeId":"…","createdAt":"…","updatedAt":"…","compactionMode":"deterministic","tokenCeiling":200000,"focusSeq":0,"cultureNotes":""},
-  "messages": [{"id":"am_…","seq":1,"ref":"m1","role":"user","content":"…","status":"complete","createdAt":"…"}],
-  "pending": [{"id":"inb_…","seq":1,"delivery":"queue","text":"…","createdAt":"…"}]
+  "session": {"id":"as_â€¦","scopeId":"â€¦","createdAt":"â€¦","updatedAt":"â€¦","compactionMode":"deterministic","tokenCeiling":200000,"focusSeq":0,"cultureNotes":""},
+  "messages": [{"id":"am_â€¦","seq":1,"ref":"m1","role":"user","content":"â€¦","status":"complete","createdAt":"â€¦"}],
+  "pending": [{"id":"inb_â€¦","seq":1,"delivery":"queue","text":"â€¦","createdAt":"â€¦"}]
 }
 ```
 `pending` is omitted when empty. 404 unknown scope; 400 missing `scopeId`.
@@ -1653,38 +1653,38 @@ Schema 31 adds `session_inbox` (`id`, `assistant_session_id` cascade FK,
 
 Session inbox routes:
 
-- `POST /api/scopes/{id}/assistant/inbox` — `AssistantRequest` fields plus
+- `POST /api/scopes/{id}/assistant/inbox` â€” `AssistantRequest` fields plus
   `delivery: "queue" | "steer"` (default `queue`). Returns 200
-  `{"ok":true,"sessionId":"as_…","pending":{…}}`; validates question/mode/access
+  `{"ok":true,"sessionId":"as_â€¦","pending":{â€¦}}`; validates question/mode/access
   before admission. `queue` waits for the active main turn then runs FIFO;
   `steer` takes priority at the next safe boundary (cooperatively cancels an
   active human turn while preserving partial output, then runs the steered
   prompt). Human admission cancels watcher countdowns and queued watcher
   auto-continues with `human` stop notices.
-- `GET /api/scopes/{id}/assistant/inbox` — `{"pending":[...]}` oldest-first.
-- `POST /api/scopes/{id}/assistant/inbox/{item_id}/steer` and `.../queue` —
+- `GET /api/scopes/{id}/assistant/inbox` â€” `{"pending":[...]}` oldest-first.
+- `POST /api/scopes/{id}/assistant/inbox/{item_id}/steer` and `.../queue` â€”
   change one pending row's delivery; unknown/delivered ids are 404.
-- `POST /api/scopes/{id}/assistant/inbox/{item_id}/cancel` —
-  `{"ok":true,"cancelled":true,"id":"inb_…"}` without calling the model.
+- `POST /api/scopes/{id}/assistant/inbox/{item_id}/cancel` â€”
+  `{"ok":true,"cancelled":true,"id":"inb_â€¦"}` without calling the model.
 
 Pending changes publish a session-level `StreamEvent` with `kind:"InboxChanged"`,
 empty `scopeId`, and `payload:{"pending":N}` on the existing assistant stream.
 Pending rows survive restart and wake their session pump on router start.
 
-`POST /api/assistant/session/reset?scopeId=…` — advances `focus_seq` to the newest message, clears
+`POST /api/assistant/session/reset?scopeId=â€¦` â€” advances `focus_seq` to the newest message, clears
 `culture_notes`, returns the same shape.
 
-`POST /api/assistant/session/settings?scopeId=…` body:
-`{"tokenCeiling":200000,"compactionMode":"deterministic"}` — updates the active session and returns
-the same shape. Invalid ceiling/mode → 400.
+`POST /api/assistant/session/settings?scopeId=â€¦` body:
+`{"tokenCeiling":200000,"compactionMode":"deterministic"}` â€” updates the active session and returns
+the same shape. Invalid ceiling/mode â†’ 400.
 
 `POST /api/assistant` / `/api/scopes/{id}/assistant` responses add:
 `"sessionId": String`, `"userSeq": i64`, `"assistantSeq": i64`, `"assistantStatus": String`,
-`"turnId": String` (§58). Existing `ok`, `answer`, `error`, `context` and status codes are
-unchanged. Wave 4 (§42) removed the active `actions` response field; historical archives still
+`"turnId": String` (Â§58). Existing `ok`, `answer`, `error`, `context` and status codes are
+unchanged. Wave 4 (Â§42) removed the active `actions` response field; historical archives still
 expose `actions` on message rows.
 
-`POST /api/scopes/{id}/assistant` runs through the server TurnController (§58). A human request
+`POST /api/scopes/{id}/assistant` runs through the server TurnController (Â§58). A human request
 on the main conversation gets `409 Conflict` (JSON `AssistantResponse` with `ok:false`) only when
 another human turn is already active on that conversation; rejection happens before persisting
 or calling the model. If a watcher auto-continue is active, the human request cancels it, drops
@@ -1692,7 +1692,7 @@ queued watcher auto-continues with `human` stop notices, waits for the active le
 and then runs the human turn. A late `session.idle` from a prior aborted turn is ignored until
 the current turn reports busy, creates an assistant message or finishes.
 
-`POST /api/scopes/{id}/assistant/cancel` — cancels every live agent turn whose project root
+`POST /api/scopes/{id}/assistant/cancel` â€” cancels every live agent turn whose project root
 matches that scope and returns `{"ok":true,"cancelled":N}` with the number of live turns; an
 unknown or invalid scope is a 404 with the usual error body. The controller checks its
 `CancelToken` at every step boundary and before every tool call, so the turn seals as
@@ -1705,7 +1705,7 @@ interrupted assistant message, and no late `FinalReply` is emitted, so Stop/stee
 the current output. UI hydration also keeps an interrupted assistant row whose persisted scope
 trace has events even when no prose arrived; truly empty interrupted placeholders stay hidden.
 The browser must call the cancel route because aborting the ask fetch does not stop the blocking
-loop. §58 adds the turn-targeted cancel route (`POST /api/scopes/{id}/turns/{turn_id}/cancel`)
+loop. Â§58 adds the turn-targeted cancel route (`POST /api/scopes/{id}/turns/{turn_id}/cancel`)
 and the `GET /api/scopes/{id}/assistant/status` snapshot.
 
 `DELETE /api/scopes/{id}` cancels every live turn for the project, waits up to five seconds for
@@ -1732,7 +1732,7 @@ workspace anchor plus up to five Memory Hints plus the terminal digest plus the 
 tokens are bounded by `token_ceiling` using `ceil(chars / 4)`. `actions_json` is never serialized
 into prompt text.
 
-Wave 4 (§42) removed the server-internal fenced `session.recall` envelope and its recall loop.
+Wave 4 (Â§42) removed the server-internal fenced `session.recall` envelope and its recall loop.
 Memory Hints are still injected from deterministic history scanning; archived `RecallQuery` store
 helpers remain for historical data and diagnostics, but no model text is parsed into a recall
 request.
@@ -1805,7 +1805,7 @@ older servers. The scope id stays `s<assistantSeq>` and the event seq is per sco
 
 `AssistantRequest` gains `agentLoop` (default `false`). When true and the archive exists, the
 server opens `s<assistantSeq>`, runs a bounded ReAct loop (default 10 steps) and persists every
-step in `agent_events`. The provider request uses the output ceiling in §50 (32k tokens by
+step in `agent_events`. The provider request uses the output ceiling in Â§50 (32k tokens by
 default, overridable with `FNSCOPE_MAX_OUTPUT_TOKENS`).
 
 P1 server tools are read-only and root-contained:
@@ -1819,7 +1819,7 @@ P1 server tools are read-only and root-contained:
 - `workspace.delete_temp_file { path }` -> removes one file strictly inside `fnscope-spill/`.
 
 The controller loops model -> tool -> observation -> model. Calls to tools the server does not own
-were originally deferred to `actions_json`; §37 supersedes that path for the agent loop. All
+were originally deferred to `actions_json`; Â§37 supersedes that path for the agent loop. All
 catalog tools are executable through the one registry, and `ui.*`/frontend tools are bridged to
 the browser inside the turn. A repeated `(tool, args, result)` signature injects a synthetic
 `ok:false` observation from 3 repeats instead of sealing; `max_steps` seals `step_limit` rather
@@ -1835,7 +1835,7 @@ as `event: agent` with a JSON body:
 Events are persisted before broadcast. A slow client may receive `event: gap` with `{ "missed": N }`;
 it rehydrates with the per-scope events route. The POST response keeps `ok`, `answer`, `error`,
 `context`, `sessionId`, `userSeq`, `assistantSeq`, `assistantStatus` and `wrote`; the active
-`actions` field was removed in Wave 4 (§42).
+`actions` field was removed in Wave 4 (Â§42).
 
 The UI opens the stream while a real scope is selected, buffers events by `s<seq>`, and renders
 rows inside the existing `#sN` scope. Historical turns keep the `actions_json` projection fallback.
@@ -1864,8 +1864,8 @@ missing/wrong field emits an `ActionFailed` observation with the exact message a
 step budget applies.
 
 Tools the server does not execute were originally deferred to `actions_json` only after their
-arguments passed validation; §37 replaces that deferral with `UiBridgeTransport` execution for
-`ui.*`, `app.*`, `workspace.applyFix` and terminal panel verbs. Wave 4 (§42) removes the fenced
+arguments passed validation; Â§37 replaces that deferral with `UiBridgeTransport` execution for
+`ui.*`, `app.*`, `workspace.applyFix` and terminal panel verbs. Wave 4 (Â§42) removes the fenced
 `fnscope-actions` fallback entirely: only native tool calls reach the validator, dispatcher and
 observation log. A provider without native tool calling receives plain prose only.
 
@@ -1923,7 +1923,7 @@ body `{ "reply": "once" | "always" | "reject", "feedback": "optional" }`
 - An unknown/expired call returns 404; a 600-second wait becomes a rejection, never a silent allow.
 
 Deferred UI actions are checked too: `plan` denies a mutation with an `ActionFailed` observation
-and never archives it as an action. In Wave 2 (§37) frontend tools execute inside the active scope
+and never archives it as an action. In Wave 2 (Â§37) frontend tools execute inside the active scope
 through the bridge after the same permission check; no action is deferred or archived.
 
 Limited access (`access: "limited"`) asks before mutating tools (via the shared classifier,
@@ -2088,7 +2088,7 @@ Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER
 - A successful call emits `FocusChanged { targetKind, id, name, file?, scopeId }`. `targetKind` is
   used because the event envelope's internal tag already owns `kind`; the rest of the metadata is
   unchanged. The UI applies the selection immediately, narrows to the target and shows
-  `<name> · selected` in the composer until another focus event or an explicit clear.
+  `<name> Â· selected` in the composer until another focus event or an explicit clear.
 
 ### Approval previews
 
@@ -2105,7 +2105,7 @@ Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER
 - `AssistantRequest` gains `replyToSeq` and `replySnippet`. The server stores the reference on the
   user row, quotes the referenced archived message (`The user is replying to #mN...`) into the
   hidden prompt tail, and never renders that quote as user typed text.
-- The UI shows `↳ Replying to #mN · excerpt` on the user bubble and survives reload through the
+- The UI shows `â†³ Replying to #mN Â· excerpt` on the user bubble and survives reload through the
   archive route. Every message bubble also exposes `Copy` and `Reply`; the composer shows the reply
   bar with a cancel control.
 
@@ -2118,7 +2118,7 @@ Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER
   `Used N <categories>` line with a collapse chevron, rows sit directly on the thread background,
   and file/shell/output drawers are subtle indented blocks. The task list, `#sN` and the status
   footer are turn-level; there is no aggregate header wrapping all groups. While the first event has
-  not arrived, the thread shows an animated `Thinking…` indicator.
+  not arrived, the thread shows an animated `Thinkingâ€¦` indicator.
 - `InterimMessage { step, content }` carries prose the model emits before continuing with tools.
   The UI renders it as an assistant message between groups and opens a new `Used N ...` group for
   the following steps, so one turn can surface information and continue working instead of sealing
@@ -2146,8 +2146,8 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
 - `GET /api/scopes/{id}/breadcrumbs?symbol=&file=` returns the same aggregate for
   the UI; `GET /api/scopes/{id}/file?path=&line=&root=` reads a source peek from
   any registered root.
-- The function header badge reads `0 local � N external (exported)` or
-  `0 direct � N indirect refs`; the popover lists every trace and opens the exact
+- The function header badge reads `0 local ï¿½ N external (exported)` or
+  `0 direct ï¿½ N indirect refs`; the popover lists every trace and opens the exact
   file:line. The focused context injects up to eight compact breadcrumb lines,
   and the system prompt tells the agent to trace the highest-risk caller with
   `workspace.traceSymbol` plus `workspace.read_file` before judging loopholes,
@@ -2279,7 +2279,7 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
   catalog. The controller emits exactly one `Observation` or `ActionFailed` row per dispatched
   call, including validation and permission failures.
 
-Wave 2 (§37) moves `ui.*`, `ui.captureViewport`, `workspace.applyFix`, terminal panel verbs and
+Wave 2 (Â§37) moves `ui.*`, `ui.captureViewport`, `workspace.applyFix`, terminal panel verbs and
 the frontend `actions[]` path onto `UiBridgeTransport` inside the turn.
 
 ## 37. Unified tool bridge and loop sealing (2026-12-14, Wave 2)
@@ -2333,7 +2333,7 @@ pub trait UiBridgeTransport: Send + Sync {
 
 ## 41. Unified blueprint architecture (2026-12-14, Wave 3)
 
-Wave 3 extends §18, §19, §21, §24 and §40. No public type was renamed; changes are additive and
+Wave 3 extends Â§18, Â§19, Â§21, Â§24 and Â§40. No public type was renamed; changes are additive and
 backward-compatible with older payloads.
 
 ### Snapshot v2 and typed server validation
@@ -2413,7 +2413,7 @@ forms via `anyOf`. `blueprint.check` resolves `calls` to peer drafts, so a wired
 longer raises `unknown_edge_target` or `draft_not_wired`; `duplicate_edge` keys include the target
 kind and id.
 
-The Node canvas, Story and 1-Hop views resolve explicit draft targets first, draw draft→draft wires
+The Node canvas, Story and 1-Hop views resolve explicit draft targets first, draw draftâ†’draft wires
 from the source right port to the target left port, accept drops onto `[data-draft-id]` cards, and
 show/edit peer-draft edges in the edge dialog, hover card and draft inspector. Legacy payloads with
 only `targetSchemaId` keep resolving a matching draft id before schemas.
@@ -2790,7 +2790,7 @@ Additive request/model contract (no store schema change):
   `Mentioned context targets:` block to `CONTEXT_REF_BUDGET = 12_000` characters with an
   explicit `[context truncated at 12000 chars...]` marker. `answer_in_scope` appends the
   block after the shared goal context so every engine sees the same targets. **Superseded by
-  §60 (2026-12-28):** explicit targets now carry complete blocks and the single assembler
+  Â§60 (2026-12-28):** explicit targets now carry complete blocks and the single assembler
   inline budget + spill owns every cut; see also drift D-105.
 - UI automatic context: canvas selection (`schema`, `draft`, `function`), else current
   view, else project. Explicit chips take priority; with explicit chips the request uses
@@ -2818,7 +2818,7 @@ Additive store schema 21 keeps types separate from Blueprint schemas:
 - `TypeDefinition { id, name, kind, description?, fields: SchemaField[], definition?,
   sourceFile?, origin, createdAt, updatedAt }`; `type_name_key(&str) -> String`
   lowercases ASCII alphanumerics for cross-link name matching (`Guest Profile` ->
-  `guestprofile`). `skill_folder_slug(&SkillRecord)` is unchanged from §46.
+  `guestprofile`). `skill_folder_slug(&SkillRecord)` is unchanged from Â§46.
 - `Step` gains optional `line`, `endLine`, `codeHash` fields (camelCase JSON; omitted
   when absent), persisted in `steps` columns `line`, `end_line`, `code_hash`. The
   TypeScript body adapter fills 1-based start/end lines and `fnv1a:<hex>` hash of the
@@ -2836,7 +2836,7 @@ Additive store schema 21 keeps types separate from Blueprint schemas:
   source file and `Matching Blueprint schema` when `type_name_key` matches a schema.
   Schema blocks include `Matching type/model` when a type matches.
 - UI: `@` picker group `Types / Models`; selecting a type inserts `@Name`, attaches a
-  `Type / Model · Name` chip and opens the Goal workspace `Types / Models` tab. That
+  `Type / Model Â· Name` chip and opens the Goal workspace `Types / Models` tab. That
   tab lists folded rows (name, kind, summary, `links Schema <name>` badge), expands to
   fields/definition, supports Add/Edit/Delete, and dispatches
   `fnscope:context-library-changed` so the assistant picker refreshes without reload.
@@ -2880,7 +2880,7 @@ Annotations (schema 22):
   policy marker: read-only files, planned proposals only, never resolve directly.
 - Annotation turn guard: `answer_in_scope` detects annotation context (context ref or
   `@annotation`) and the built-in loop registers only `catalog::tools_for_annotation_turn()`
-  — read/inspect tools plus `goal.*`/`skill.*`/`plan.*` reads and
+  â€” read/inspect tools plus `goal.*`/`skill.*`/`plan.*` reads and
   `annotation.list/get/note/reply/setStatus/markInProgress`; workspace writes, schema
   mutations, terminal runs, scan/generate/invoke, MCP and sub-agent delegation are
   hard-blocked for that turn. External/OpenCode native `bash` is guarded by the same
@@ -3031,7 +3031,7 @@ pub fn set_assistant_message_meta(
 - `AssistantResponse` and `AssistantMessageView` add optional `model`, `usage` and
   `durationMs` (omitted when absent). The session payload exposes them per message so
   the drawer shows the same values live and after reload.
-- UI: the assistant actions row next to Copy/Reply shows `model · duration · tokens`
+- UI: the assistant actions row next to Copy/Reply shows `model Â· duration Â· tokens`
   on hover or focus of the reply, with the input/output/reasoning/cached breakdown in
   the native title. User turns render no metadata; missing values render nothing.
 
@@ -3176,7 +3176,7 @@ pub fn update_agent_session(&self, project_scope_id: &str, id: &str,
 ## 53. Persistent read-only watchers (Phase 4: presence, countdown, auto-continue) (2026-12-19, additive)
 
 Store schema 27 adds three tables; profiles are global, state and findings are per project.
-Schema 28 adds `assistant_sessions.owner_key` with unique `(scope_id, owner_key)` (§28.1a) so
+Schema 28 adds `assistant_sessions.owner_key` with unique `(scope_id, owner_key)` (Â§28.1a) so
 the persistent watcher session can coexist with the human `main` session. Schema 29 adds
 nullable `assistant_messages.origin` (`watcher:<id>` for turns dispatched by a watcher;
 `NULL` for human turns), carried through `AssistantMessage.origin`,
@@ -3272,7 +3272,7 @@ pub struct StopView { reason, message, at }
   preserve-streak rule applies when a manual check is blocked before a model call.
   Deterministic checks and the model verdict run as usual; the dialog's "Last manual run"
   card (with Stage in composer) is session-local to the open dialog and disappears on
-  close — reopening shows stored findings, transcript and `lastFinding`; no run-history
+  close â€” reopening shows stored findings, transcript and `lastFinding`; no run-history
   schema is added.
 - The LLM turn runs through `agent::run` in `plan` mode, `limited` access, hard
   read-only and the profile allowlist (empty allowlist resolves to a no-tools sentinel
@@ -3326,7 +3326,7 @@ pub struct StopView { reason, message, at }
   non-empty `nextPrompt`, and a still-allowed streak schedules an in-memory countdown
   (`countdown_seconds` clamped to 3600) keyed by `(scope, watcher)`. The countdown task
   polls presence every 250 ms; when it reaches zero it queues the prompt through the
-  TurnController (§58) with `origin: "watcher:<id>"` for the main conversation, so both
+  TurnController (Â§58) with `origin: "watcher:<id>"` for the main conversation, so both
   archived rows carry that origin. A busy main conversation queues the watcher instead
   of failing it; on dequeue the watcher is revalidated (profile exists, profile+scope
   enabled, mode `auto_continue`, turn cap allows another turn, non-empty prompt) before
@@ -3350,7 +3350,7 @@ pub struct StopView { reason, message, at }
   Watcher model history excludes the watcher's own earlier automatic verdict turns, and the latest
   reply excerpt keeps both its opening and conclusion.
 - UI: the dedicated `WatchersDialog` workspace modal is the full manager, opened from
-  AI Settings → Watchers and from the compact watcher sticker. It lists profiles with a
+  AI Settings â†’ Watchers and from the compact watcher sticker. It lists profiles with a
   New watcher flow, enable switch, Run check now, Reset session, Open in assistant,
   countdown controls (Pause/Resume/Cancel/Take over), findings, a staged-prompt Stage
   action (enabled only when a non-empty `nextPrompt` exists; `complete` and `audit_only`
@@ -3382,7 +3382,7 @@ pub struct StopView { reason, message, at }
   and distinguishes states: running countdown = pulsing accent dot and "countdown
   active" title; paused countdown = static warn dot and "countdown paused" title; an
   error-tone stop still wins the red alert. Its click target priority is running
-  countdown → paused countdown → any stop → first enabled → first row;
+  countdown â†’ paused countdown â†’ any stop â†’ first enabled â†’ first row;
   run/countdown/findings/staging controls live in the dialog. `AssistantPanel` accepts
   inline `stickers` and pins them inside the panel's left edge when floating or popped
   out (the pop-out window owns its stickers); docked stickers stay on the panel's outer
@@ -3399,7 +3399,7 @@ pub struct StopView { reason, message, at }
 ## 54. Token quick wins: bounded goal payloads, compact echoes, tool-name resolution (2026-12-19, additive)
 
 Observed-payload changes only: store records and HTTP bodies are unchanged. This section
-supersedes the `upsertSchema`/`upsertDraft`/`wireEdge` payload shapes in §35.
+supersedes the `upsertSchema`/`upsertDraft`/`wireEdge` payload shapes in Â§35.
 
 ### Spill and goal payloads
 
@@ -3475,9 +3475,9 @@ back (`code_run` -> `code.run`).
 ### Assistant token headline
 
 `ui/src/assistant/replyMeta.ts`: with `cached > 0` the row shows
-`{in} in · {cached} cached · {out} out` where `in = inputTokens` (already uncached) and
+`{in} in Â· {cached} cached Â· {out} out` where `in = inputTokens` (already uncached) and
 `out = outputTokens` (reasoning is never folded in); with `cached == 0` it shows
-`{in} in · {out} out`, and total-only usage keeps `{total} tokens`. The hover title keeps exact
+`{in} in Â· {out} out`, and total-only usage keeps `{total} tokens`. The hover title keeps exact
 integers: input (uncached), cached, output, reasoning and total processed. `opencode.rs` token
 mapping is unchanged; `assistant.rs` normalizes OpenAI-shaped usage to the same disjoint buckets.
 
@@ -3714,7 +3714,7 @@ pub struct ProviderProfileView {
 `save()` preserves `profiles` and `activeProfileId`, and keeps the active profile's
 `model`/`thinking` (and key when updated) synced when saving against the same endpoint.
 
-Routes (additive to §11):
+Routes (additive to Â§11):
 
 - `GET /api/ai/profiles` -> `{ profiles, activeProfileId }`.
 - `POST /api/ai/profiles` -> creates a profile (201 `{ profile, settings }`; 400 invalid).
@@ -3841,7 +3841,7 @@ HTTP/wire additions:
 - UI: `AssistantProvider` captures `turnId` from the ask response or the first live SSE
   frame for the active scope and Stop calls `cancelAssistantTurnById` when known, falling
   back to legacy `cancelAssistantTurn` for older servers. `ui/src/assistant/turns.ts`
-  normalizes `trn_…` ids and status rows; `fetchAssistantTurnStatus` reads the status
+  normalizes `trn_â€¦` ids and status rows; `fetchAssistantTurnStatus` reads the status
   route.
 
 ## 59. Blueprint inspection, anchored agent annotations and structured OpenCode observations (2026-12-27, additive)
@@ -3961,7 +3961,7 @@ No event kind, route response shape or existing `data`-first payload is removed.
 
 Additive request/summary fields; no store schema change. One typed assembler lives in
 `crates/fnscope-server/src/assistant_context/` (re-exported through `assistant`). It
-supersedes §47's `CONTEXT_REF_BUDGET = 12_000` clip and the `composer-context` GRILL's
+supersedes Â§47's `CONTEXT_REF_BUDGET = 12_000` clip and the `composer-context` GRILL's
 4,000-character file excerpt / 12,000-character ref clips where they conflict (D-105).
 
 ### Request and summary
@@ -4020,10 +4020,10 @@ terminal digest 45, goal pointer 50.
 
 ### Budget and spill
 
-- Inline context (including the `CONTEXT SPILL` header when present) is ≤ 40,000 characters.
+- Inline context (including the `CONTEXT SPILL` header when present) is â‰¤ 40,000 characters.
   Sections are walked in rank order; a section that fits stays whole; the first non-fitting
   section is cut at the remaining budget keeping at least 200 characters when available plus
-  `\n…[continued in the context spill]`; later sections are omitted inline.
+  `\nâ€¦[continued in the context spill]`; later sections are omitted inline.
 - When anything is not fully inline the complete deduped context is written via
   `fnscope_agent::spill::write_file` to `<spill root>/<scope>/context-<assistant_seq>.md`
   (`context-<pid>-<millis>.md` when unarchived) with an outline `- line N: <label> (<chars>
@@ -4045,6 +4045,74 @@ terminal digest 45, goal pointer 50.
   clears `agentFocus` when the selected function changes, and omits the working-focus line
   when the screen snapshot already names the target (`Current working focus (set by the
   assistant's app.focus) ...`). The active context header omits `visibleBlockIds`.
-- `assistantContextLine` appends `· N deduped` and `· K spilled → <file basename>`; its title
+- `assistantContextLine` appends `Â· N deduped` and `Â· K spilled â†’ <file basename>`; its title
   lists deduped items, omitted inline sections and the spill path/chars/lines.
+
+## 61. Source Control module, artifact events and scrollable diff popover (2026-12-28, additive)
+
+The scattered change ledger, Change Blueprints and change-feed UI helpers move into
+black-box `source_control` modules at each layer. Existing schema 25 tables, existing
+`Store` methods, `/api/scopes/{id}/changes` and `/change-blueprints` routes, and UI
+`data-change-popover` selectors keep their names and shapes.
+
+Store schema 32 (additive):
+
+```rust
+pub struct SourceControlArtifactChange {
+    pub id: String,           // sca_<hex>
+    pub project_id: String,   // owning project row, text for the API
+    pub kind: String,         // blueprint|change_blueprint|schema|draft|goal|skill|annotation
+    pub artifact_id: String,
+    pub title: String,        // e.g. "Schema Â· Order"
+    pub change_kind: String,  // added|modified|removed
+    pub subtitle: String,     // e.g. "field added", "step added", "created"
+    pub diff_text: Option<String>,
+    pub source: String,
+    pub reviewed_at: Option<String>,
+    pub created_at: String,
+}
+```
+
+- Table `source_control_artifacts` (project FK cascade, index on `(project_id,
+  created_at)`), deleted by `forget`, newest 200 rows retained per project.
+- `list_source_control_artifacts(root, limit)` and
+  `mark_source_control_artifacts_reviewed(root, Option<&[id]>)`.
+- Store mutations for project blueprints, Change Blueprints, schemas, drafts, goals,
+  skills and annotations record one artifact row inside the same transaction (scanned
+  imports and non-mutating reads do not). Diffs are bounded `--- previous / +++ current`
+  line diffs; subtitles derive from the first added line when possible.
+- Existing `fnscope_store::GraphChangeEvent`, `GraphFunctionChange`,
+  `GraphChangeSummary` are exported from `store::source_control` (facade re-exports at
+  crate root); existing ledger behavior is unchanged.
+
+Server route (additive):
+
+- `GET /api/scopes/{id}/source-control?limit=` returns
+  `{ events, changes, artifacts, counts: { changedFiles, changedBlueprints, pending, total } }`
+  with the same event/change row shapes as `/changes` plus artifact rows.
+- `POST /api/scopes/{id}/source-control/review` takes
+  `{ artifactIds?: string[], functionIds?: string[], all?: bool }` and returns
+  `{ reviewed }`.
+
+UI module `ui/src/source-control` (facade `index.ts`):
+
+- `changeFeed` and Change Blueprint helpers moved; old paths re-export the facade.
+- `ProvenanceStrip` adds `SourceControlTrigger` (`data-source-control-trigger`, count
+  badge). Clicking toggles the overlay drawer `SourceControlDrawer`
+  (`data-source-control-drawer`, backdrop, `Esc`/X close, `Changes`/`History` tabs,
+  `CHANGED BLUEPRINTS`, `CHANGED FILES`, scrollable diff viewer, quiet footer).
+- `ChangeDiffPopover` keeps `data-change-popover`: bounded vertical/horizontal scroll
+  (`overflow-y-auto`, `overflow-x-auto`, slim scrollbar, bottom fade hint), line-number
+  gutter, Split/Unified toggle, and an `Open in Source Control` link focused on the
+  file. Footer reports `Scrollable Â· 1 of N hunk(s)`.
+- Pure `sourceControlModel` groups graph rows by file with A/M/D badges and line counts;
+  `diffModel` parses unified/split rows.
+- `SourceControlDrawer` has a left-edge resize separator (`data-source-control-resizer`,
+  `role="separator"`, ArrowLeft/ArrowRight keyboard resize) persisted as
+  `fnscope-source-control-width` in localStorage.
+- `sourceControlForFile(response, path)` returns pending/accepted function ids and counts;
+  `FileEditorHeader` renders `data-file-source-control-state` (`N unreviewed` / `Accepted`,
+  `data-file-source-control-open`, `data-file-source-control-accept`), and
+  `fileEditorDecorations` adds `cm-sc-pending-line` / `cm-sc-accepted-line` for changed
+  function spans. Accept calls the source-control review route with those function ids.
 

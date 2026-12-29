@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { BookOpen, FileCode2, LayoutGrid, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
-import ChangeDiffPopover, { CHANGE_TONE_CLASS } from '../components/ChangeDiffPopover';
+import { CHANGE_TONE_CLASS, ChangeDiffPopover, changeBadgeLabel, changeBadgeTone, changeSourceLabel, type ChangeMark } from '../source-control';
 import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import {
   buildBoundaryView,
@@ -37,8 +37,6 @@ import {
   summarizeKinds,
 } from '../schemas/schemaLinks';
 import type { FnRecord, SchemaRecord, SchemaRelation } from '../types/index';
-import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../blueprints/changeFeed';
-import type { ChangeMark } from '../blueprints/changeFeed';
 import RunStatus from './RunStatus';
 import BoundaryPins from './BoundaryPins';
 import SchemaLayer from './schema/SchemaLayer';
@@ -79,6 +77,7 @@ interface NodeCardProps {
   change?: ChangeMark;
   onReviewChange?: (fnId: string) => void;
   onClearChanges?: () => void;
+  onOpenSourceControl?: (filePath: string) => void;
   onSelect: (fnId: string) => void;
   onStory: (fnId: string) => void;
   onHover: (fn: FnRecord) => void;
@@ -97,6 +96,7 @@ function NodeCard({
   change,
   onReviewChange,
   onClearChanges,
+  onOpenSourceControl,
   onSelect,
   onStory,
   onHover,
@@ -224,19 +224,13 @@ function NodeCard({
             mark={change}
             onReview={() => onReviewChange?.(fn.id)}
             onClearAll={() => onClearChanges?.()}
+            onOpenSourceControl={onOpenSourceControl ? () => onOpenSourceControl(fn.filePath) : undefined}
             onClose={() => setChangeOpen(false)}
           />
         </div>
       ) : null}
     </div>
   );
-}
-
-/** Live-sync change feed threaded from App; optional so the canvas stays standalone. */
-interface ChangeFeedProps {
-  changes?: Map<string, ChangeMark>;
-  onReviewChange?: (functionId: string) => void;
-  onClearChanges?: () => void;
 }
 
 /** Node canvas: schema blocks plus anchored reachability as compact blocks and edges. */
@@ -291,7 +285,8 @@ export default function NodeView({
   changes,
   onReviewChange,
   onClearChanges,
-}: CanvasViewProps & ChangeFeedProps) {
+  onOpenSourceControl,
+}: CanvasViewProps) {
   const direction = nodeDirection;
   const [transform, setTransform] = useState<CanvasTransform>({ zoom: 1, x: 0, y: 0 });
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
@@ -1251,6 +1246,7 @@ export default function NodeView({
                   change={changes?.get(node.id)}
                   onReviewChange={onReviewChange}
                   onClearChanges={onClearChanges}
+                  onOpenSourceControl={onOpenSourceControl}
                   onSelect={onSelect}
                   onStory={onOpenStory}
                   onHover={handleHover}

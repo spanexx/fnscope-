@@ -5,6 +5,7 @@ import { formatCount } from '../lib/format';
 import { formatGeneratedAt, graphSummary } from '../graph/graph';
 import { isLiveMode, liveRunnerLabel } from '../invoke/invokeMode';
 import type { FnGraph, ScopeDescriptor, ShellStatus } from '../types/index';
+import { SourceControlTrigger } from '../source-control';
 
 /** One live operation shown in the status bar. */
 export interface ActivityState {
@@ -22,6 +23,11 @@ interface ProvenanceStripProps {
   /** Whether the floating Live Operator surface is on. */
   liveOperatorEnabled: boolean;
   onToggleLiveOperator: () => void;
+  /** Pending Source Control change count shown in the status-bar badge. */
+  sourceControlCount?: number;
+  /** Whether the Source Control overlay drawer is open. */
+  sourceControlOpen?: boolean;
+  onOpenSourceControl?: () => void;
 }
 
 /** Footer proving where the data came from and what is currently active. */
@@ -33,6 +39,9 @@ export default function ProvenanceStrip({
   activity = null,
   liveOperatorEnabled,
   onToggleLiveOperator,
+  sourceControlCount = 0,
+  sourceControlOpen = false,
+  onOpenSourceControl,
 }: ProvenanceStripProps) {
   const summary = graph ? graphSummary(graph) : null;
   const [now, setNow] = React.useState(() => Date.now());
@@ -121,6 +130,12 @@ export default function ProvenanceStrip({
         />
         Live Operator
       </button>
+      <SourceControlTrigger
+        count={sourceControlCount}
+        active={sourceControlOpen}
+        disabled={!scope || !onOpenSourceControl}
+        onToggle={onOpenSourceControl ?? (() => undefined)}
+      />
       {status === 'loading' ? <Badge tone="neutral">loading</Badge> : null}
       {status === 'error' ? <Badge tone="err">load error</Badge> : null}
       {status === 'empty' ? <Badge tone="warn">empty</Badge> : null}
