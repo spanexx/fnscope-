@@ -41,6 +41,7 @@ pub(super) fn wave1_golden_tool_manifest_and_typed_specs() {
         "api.listWorkbench",
         "api.loadTest",
         "api.runScenario",
+        "api.runStep",
         "api.sendRequest",
         "api.upsertAuth",
         "api.upsertEndpoint",

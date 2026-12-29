@@ -190,3 +190,36 @@ Browser lane on temp workbench server `4315` (mock LLM records received prompts)
   `tools_create_inspect_and_delete_scenario_records` (listWorkbench endpointId/scenarioId filters and
   unknown-record errors); `node --test ui/scripts/test-lib.mjs` -> 251 passed including the bounded
   context/selection-store test (`<= 2400` chars, secrets/bodies excluded, dedup writes).
+
+### Slice 3 - Operator tool guards and runStep (stamp 58499f2f25b10894)
+
+Runtime probe through the real tool bridge on temp server `4315` (`/api/scopes/default/agent/tools/call`):
+- `api.upsertScenario` with capture `from: "body"` -> `ok:false`,
+  `step 1 capture "reservationId" from must be status, body.<dot.path> (e.g. body.id), or header.<Name> (got "body")`.
+- `api.upsertScenario` with status assertion `expected: {}` -> `ok:false`,
+  `step 1 status assertion expected must be a number (got {})`.
+- Valid 2-step scenario created -> `ok:true`, id returned.
+- Creating a second scenario with the same name and no id -> `ok:false`,
+  `scenario name "Guard probe" already exists (id sc_...); include that id in scenario.id to update it instead of creating a duplicate`.
+- `api.upsertScenario` with the existing id -> `ok:true` (1 step).
+- `api.runStep` `{scenarioId, stepIndex: 0, baseUrl: http://127.0.0.1:4399}` ->
+  `ok:true`, summary `Guard probe step 1 (GET /health) PASS (0 assertions failed)`, `report.ok:true`,
+  step `GET /health done 200`.
+- `api.runStep` `stepIndex: 9` -> `ok:false`, `stepIndex 9 out of range (2 steps)`.
+- Cleanup `api.deleteScenario` -> ok.
+- Rust: `cargo test -p fnscope-server workbench` -> 14 passed (new
+  `scenario_tools_validate_captures_assertions_duplicates_and_run_step`); catalog spec list includes
+  `api.runStep` and mutating markers include `api_runStep`.
+- Full workspace suite (`cargo test --workspace -- --test-threads=1`) after slice 3:
+  green, including the updated golden tool manifest (11 api.* tools), CLI compact list
+  (summary cap 12 chars keeps 3,000-char budget), CLI guidance budget (tightened copy,
+  under 6,800), and Code Mode signature budget (api nested records render as `obj`;
+  budget documented 7,000 with actual build description 6,774 chars).
+- `cargo fmt --all -- --check`, `cargo test -p fnscope-server workbench` (14 passed),
+  `node --test ui/scripts/test-lib.mjs` (251 passed), `node ui/scripts/check-ui.mjs`
+  (291 files), `check-culture.sh`, `check-modularity.sh` (742 files, 59 debt entries).
+
+- Final full workspace suite after budget upkeep: `cargo test --workspace -- --test-threads=1`
+  green across all crates (fnscope-server 576 passed, fnscope-cli 107 passed, fnscope 82/54/7,
+  parser/store/etc all ok). `return_hint` moved to `agent/code_manifest_hints.rs` and the
+  code_manifest debt ceiling tightened 790 -> 780 while keeping 743 files / 59 debt entries.

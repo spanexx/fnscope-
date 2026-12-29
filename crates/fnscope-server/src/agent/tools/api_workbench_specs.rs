@@ -65,7 +65,7 @@ fn assertion_schema() -> Value {
             "kind": { "type": "string", "enum": ["status", "body", "header"] },
             "path": { "type": "string" },
             "op": { "type": "string", "enum": ["eq", "ne", "contains", "exists", "gt", "lt", "lte"] },
-            "expected": {},
+            "expected": { "description": "Number (e.g. 200) for status assertions; JSON value otherwise" },
             "label": { "type": "string" }
         },
         "required": ["kind", "op"],
@@ -90,7 +90,10 @@ fn scenario_step_schema() -> Value {
                     "type": "object",
                     "properties": {
                         "name": { "type": "string" },
-                        "from": { "type": "string" }
+                        "from": {
+                            "type": "string",
+                            "description": "status, body.<dot.path> (e.g. body.id), or header.<Name>"
+                        }
                     },
                     "required": ["name", "from"],
                     "additionalProperties": false
@@ -146,7 +149,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
         ),
         def(
             "api.upsertScenario",
-            "Create or update a scenario workflow with ordered steps, captures and assertions. Omit id to create; include id to update.",
+            "Create or update a scenario workflow with ordered steps, captures and assertions. Omit id to create; include the existing id to update. Creating with an existing scenario name is rejected. Captures use from = status, body.<dot.path>, or header.<Name>; status assertions require a numeric expected value.",
             object(
                 json!({
                     "scenario": record(
@@ -219,6 +222,20 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
             ),
         ),
         def(
+            "api.runStep",
+            "Run one step of a saved scenario by stepId or stepIndex (0-based) with optional baseUrl and variables; returns the step report for targeted debugging.",
+            object(
+                json!({
+                    "scenarioId": { "type": "string" },
+                    "stepId": { "type": "string" },
+                    "stepIndex": { "type": "number" },
+                    "baseUrl": { "type": "string" },
+                    "variables": { "type": "object" }
+                }),
+                &["scenarioId"],
+            ),
+        ),
+        def(
             "api.loadTest",
             "Run a bounded virtual-user load simulation (one request per simulated user, capped workers) and return throughput, percentiles and verdict.",
             object(
@@ -250,6 +267,7 @@ pub(crate) fn is_mutating_suffix(suffix: &str) -> bool {
             | "api_deleteAuth"
             | "api_sendRequest"
             | "api_runScenario"
+            | "api_runStep"
             | "api_loadTest"
     )
 }

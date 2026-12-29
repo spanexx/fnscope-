@@ -99,8 +99,17 @@ the HUD reply/thread extraction; recursive-improvement critics before each commi
   retry cannot fork versions. Alternative rejected: auto-merge by name, which
   could overwrite user-edited scenarios.
 
+- **Budget upkeep is part of the slice.** Adding 11 api.* tools + runStep pushed
+  CLI compact list (>3k) and Code Mode index (>6k). Fixed CLI by summary cap
+  12 chars (no budget change), tightened prompt copy to keep CLI guidance under
+  6,800, rendered api nested payloads as `obj` in the Code Mode index, and raised
+  that index budget 6,000 -> 7,000 with a comment (actual 6,774). Golden manifest
+  now expects the 11 api.* tools. Alternative rejected: dropping api.* from the
+  index or weakening the golden manifest without names.
+
 ## Ledger
 
 - Wave 1 (HUD reply visibility): DONE - HUD reply card persists (no 6 s timer), collapsed Reply badge, HUD mini thread, drawer fixed z-130 above workbench; browser lane 4315 verified with mock LLM; UI tests 250 pass; check-ui 291 files; modularity/culture pending commit.
 - Wave 2 (lean context): DONE - compact <=2400-char live index with mode sentence, scope, selection/dirty draft summary, endpoint/scenario one-liners and active report; full bodies/actions behind api.listWorkbench({endpointId|scenarioId}); server saved-summary suppressed when live context exists. Browser prompt capture 427 chars, no secret body, no duplicate saved block; Rust 13 tests, UI 251.
-- Wave 3 (operator guards + runStep): pending.
+- Final full workspace suite: DONE - all crates green (fnscope-server 576, fnscope-cli 107, fnscope bins 82/54/7, parser/store/agent etc.). code_manifest_hints.rs extracted; debt ceiling 790->780; 743 files/59 debt entries.
+- Wave 3 (operator guards + runStep): DONE - capture from grammar validated, status expected must be numeric, duplicate-name create rejected with existing id (update by id works), api.runStep added with stepId/stepIndex selection and clean errors. Runtime tool-bridge probe all expected results; Rust workbench tests 14 pass.
