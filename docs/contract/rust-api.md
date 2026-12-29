@@ -2789,7 +2789,9 @@ Additive request/model contract (no store schema change):
   stored project (unknown/invalid targets are 400 errors), and clips the combined
   `Mentioned context targets:` block to `CONTEXT_REF_BUDGET = 12_000` characters with an
   explicit `[context truncated at 12000 chars...]` marker. `answer_in_scope` appends the
-  block after the shared goal context so every engine sees the same targets.
+  block after the shared goal context so every engine sees the same targets. **Superseded by
+  §60 (2026-12-28):** explicit targets now carry complete blocks and the single assembler
+  inline budget + spill owns every cut; see also drift D-105.
 - UI automatic context: canvas selection (`schema`, `draft`, `function`), else current
   view, else project. Explicit chips take priority; with explicit chips the request uses
   `fnId = ""` plus `contextRefs` so the server builds scope context and resolves the
@@ -3954,4 +3956,95 @@ Native action labels use quiet verbs (`Read  path [offset= limit=]`, `Edit  path
 `Patch  path`, `Grep  pattern`) instead of the `Run  <tool>` fallback. Multi-file observation
 payloads (`{ changes: [...] }`) render as a grouped file card; a single `path` stays compatible.
 No event kind, route response shape or existing `data`-first payload is removed.
+
+## 60. Unified assistant context assembly (2026-12-28, additive)
+
+Additive request/summary fields; no store schema change. One typed assembler lives in
+`crates/fnscope-server/src/assistant_context/` (re-exported through `assistant`). It
+supersedes §47's `CONTEXT_REF_BUDGET = 12_000` clip and the `composer-context` GRILL's
+4,000-character file excerpt / 12,000-character ref clips where they conflict (D-105).
+
+### Request and summary
+
+- `AssistantRequest.quotedRanges?: QuotedFileRange[]` (camelCase, `#[serde(default)]`, empty
+  when absent) with `QuotedFileRange { id (default empty), path, startLine, endLine, text }`
+  (1-based inclusive lines). Prompt-only; never archived.
+- `AssistantContextSummary` gains `deduped: Vec<String>`, `omittedInline: Vec<String>` and
+  `spilled: Option<ContextSpill>` (camelCase; arrays always present, `spilled` omitted when
+  absent; `ContextSpill { path, chars, lines }`). `AssistantContextSummary` derives
+  `Default`. `sourceTruncated` is true when any part of the selected function source is not
+  inline.
+- `MAX_INLINE_CONTEXT_CHARS = 40_000`; `agent/model.rs::MAX_CONTEXT_CHARS` aliases it.
+- `assistant_context::prepare(PrepareInput) -> Result<Prepared, String>` and
+  `Prepared::finish(FinishInput) -> Assembled`; `assemble_context` is the convenience
+  wrapper. `answer_in_scope`/`answer_in_scope_with_turn` call `prepare` before archiving
+  (validation errors stay HTTP 400), archive, then `finish`; the builtin agent, OpenCode,
+  external engines and the legacy prompt all receive the same assembled context. The legacy
+  prompt is `<context>\n\nQuestion: <typed question>\n`. The typed question is not part of
+  the context budget.
+
+### Sections and dedupe
+
+Sections carry `Target`, label, rank/order, complete body and `Claim { path, line, text }`
+records; line identity is path + 1-based line + `trim_end` text (unsaved edits never match).
+Ranks and inline order: quotes 10, focus 15, replied message 18, explicit targets 20
+(request order), selected function/scope 30, breadcrumbs 35, screen snapshot + boundary 40,
+terminal digest 45, goal pointer 50.
+
+- Quotes: lines already claimed by function source or earlier quotes are dropped; fully
+  covered quotes keep a range-reference line; partially covered quotes keep only uncovered
+  contiguous runs; duplicate `(path, startLine, endLine)` quotes drop; overlapping quotes
+  yield to earlier request order.
+- File targets: complete file text (no 4,000-char clip); lines claimed by functions/quotes
+  become range markers; the function list drops included functions and is omitted when the
+  scope index is shown.
+- Project/view: the project scope index is emitted at most once (base scope or one project
+  target), extra project targets drop with a `deduped` entry; a view target drops when a
+  snapshot exists.
+- Snapshot: serialized snapshot drops `draftSelectedIds`/`schemaSelectedIds` when identical
+  to `selection` and `scope.kind`/`scope.path` when equal to `scope.level`/`scope.file`;
+  `activeContext` JSON collapses into the snapshot (merging `openDrawer` when missing), or
+  stays its own screen section when no snapshot exists / it is unstructured.
+- Boundary: a function boundary already present as a function section is dropped; a file
+  boundary with a matching file target replaces its internal symbol list with a pointer and
+  keeps inbound/outbound groups.
+- Goal pointer: `- Goal file:` omitted when the active goal target is included; `- Active
+  skill:` omitted when the active skill target is included.
+- Function block: duplicate step code omitted; breadcrumb callers already in the function's
+  Callers list skipped; a function target equal to the selected function dropped.
+- No builder text clippers remain (function source, step code, callers/callees, steps, scope
+  index, file excerpt, include neighbours, annotation list/body/reply, goal/skill content,
+  reply excerpt, type definition). Protocol limits stay: `MAX_CONTEXT_REFS = 4`, at most
+  three included neighbour ids, 50,000-character question, supported target kinds.
+- `resolve_context_refs` remains as a compatibility wrapper returning complete joined blocks.
+
+### Budget and spill
+
+- Inline context (including the `CONTEXT SPILL` header when present) is ≤ 40,000 characters.
+  Sections are walked in rank order; a section that fits stays whole; the first non-fitting
+  section is cut at the remaining budget keeping at least 200 characters when available plus
+  `\n…[continued in the context spill]`; later sections are omitted inline.
+- When anything is not fully inline the complete deduped context is written via
+  `fnscope_agent::spill::write_file` to `<spill root>/<scope>/context-<assistant_seq>.md`
+  (`context-<pid>-<millis>.md` when unarchived) with an outline `- line N: <label> (<chars>
+  chars)` and `## [i] <label>` headings. The inline header names the absolute path, total
+  chars/lines, every not-fully-inline section with its spill line number (`partially inlined`
+  when cut) and the read recipe `workspace.read_file { path, offset, limit }` /
+  `workspace.search_file` / `workspace.delete_temp_file`. A write failure keeps the explicit
+  inline cut and reports the OS error in the header.
+- `fnscope_agent::spill::ROOT_CAP_BYTES = 64 MiB`;
+  `pub fn enforce_cap_at(root: &Path, max_bytes: u64, protect_dir: &Path) -> usize` evicts
+  the oldest files outside `protect_dir` after each `write_file`, keeping the active scope
+  folder readable. Existing cleanups stay (project forget, 24-hour startup sweep, shutdown
+  removal).
+
+### UI
+
+- The composer sends typed `quotedRanges` (no quote text in `focus`), clears `include` on
+  send / selection change / explicit target addition (restoring it on rejected sends),
+  clears `agentFocus` when the selected function changes, and omits the working-focus line
+  when the screen snapshot already names the target (`Current working focus (set by the
+  assistant's app.focus) ...`). The active context header omits `visibleBlockIds`.
+- `assistantContextLine` appends `· N deduped` and `· K spilled → <file basename>`; its title
+  lists deduped items, omitted inline sections and the spill path/chars/lines.
 

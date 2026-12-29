@@ -61,6 +61,17 @@ export function quotedRangeLabel(range: QuotedFileRange): string {
   return `${range.path}:${span}`;
 }
 
+/** Serializes attached ranges for the typed `quotedRanges` request field. */
+export function toQuotedRanges(ranges: readonly QuotedFileRange[]): QuotedFileRange[] {
+  return ranges.map((range) => ({
+    id: range.id,
+    path: range.path,
+    startLine: range.startLine,
+    endLine: range.endLine,
+    text: range.text,
+  }));
+}
+
 /** Builds the hidden prompt tail for every attached range; never archived. */
 export function quotedRangesPrompt(ranges: readonly QuotedFileRange[]): string {
   if (!ranges.length) return '';

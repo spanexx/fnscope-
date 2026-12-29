@@ -1,22 +1,37 @@
-//! Prompt renderer for the selected-function context.
+//! Prompt renderer for function context sections.
 
 use fnscope_model::StepKind;
 
 use super::function::AssistantContext;
 
-/// Longest step code kept in the prompt.
-const MAX_STEP_CODE_CHARS: usize = 500;
+/// Which role a function block plays in the prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromptHead {
+    /// The selected function base context (emits the one `Scope:` header).
+    Selected,
+    /// An explicit function target (no `Scope:` header).
+    Target,
+}
 
-/// Renders the selected context as a compact markdown prompt.
-pub(super) fn render_prompt(context: &AssistantContext) -> String {
+/// Renders one function context block. Source, steps, callers and callees are
+/// complete; the inline budget in `budget.rs` is the only place text is cut.
+pub(super) fn render_prompt(context: &AssistantContext, head: PromptHead) -> String {
     let mut out = String::new();
+    if head == PromptHead::Selected {
+        out.push_str(&format!(
+            "Scope: {} ({} functions, {} files)\n\n",
+            context.scope_label, context.scope_function_count, context.scope_file_count
+        ));
+    }
+    let title = match head {
+        PromptHead::Selected => format!("Selected function: `{}`", context.signature),
+        PromptHead::Target => format!(
+            "Context target: function `{}` (id `{}`)",
+            context.signature, context.fn_id
+        ),
+    };
     out.push_str(&format!(
-        "Scope: {} ({} functions, {} files)\n\n",
-        context.scope_label, context.scope_function_count, context.scope_file_count
-    ));
-    out.push_str(&format!(
-        "Selected function: `{}`\n- file: {}:{}\n- module: {}\n- purity: {}\n- runtime: {}\n- description: {}\n\n",
-        context.signature,
+        "{title}\n- file: {}:{}\n- module: {}\n- purity: {}\n- runtime: {}\n- description: {}\n\n",
         context.file_path,
         context.line,
         context.module,
@@ -75,9 +90,6 @@ pub(super) fn render_prompt(context: &AssistantContext) -> String {
     out.push_str("\nSource:\n```\n");
     out.push_str(&context.source);
     out.push_str("\n```\n");
-    if context.source_truncated {
-        out.push_str("(Source was trimmed in the middle for length.)\n");
-    }
 
     if context.steps.is_empty() {
         out.push_str("\nSteps: none extracted\n");
@@ -91,9 +103,8 @@ pub(super) fn render_prompt(context: &AssistantContext) -> String {
                 step.title,
                 step.id
             ));
-            let code = clip(&step.code, MAX_STEP_CODE_CHARS);
-            if !code.trim().is_empty() {
-                out.push_str(&format!("   code: {}\n", code.replace('\n', " ")));
+            if !step.code.trim().is_empty() && !code_in_source(&step.code, &context.source) {
+                out.push_str(&format!("   code: {}\n", step.code.replace('\n', " ")));
             }
             if !step.inputs.is_empty() || !step.output.is_empty() {
                 out.push_str(&format!(
@@ -103,11 +114,8 @@ pub(super) fn render_prompt(context: &AssistantContext) -> String {
                 ));
             }
             if !step.detail.trim().is_empty() {
-                out.push_str(&format!("   note: {}\n", clip(&step.detail, 300)));
+                out.push_str(&format!("   note: {}\n", step.detail.trim()));
             }
-        }
-        if context.steps_truncated {
-            out.push_str("(More steps exist but were not included.)\n");
         }
     }
 
@@ -168,21 +176,28 @@ pub(super) fn render_prompt(context: &AssistantContext) -> String {
     out
 }
 
-/// Clips a shorter string without the head/tail marker.
-pub(crate) fn clip(value: &str, limit: usize) -> String {
-    let mut out: String = value.chars().take(limit).collect();
-    if value.chars().count() > limit {
-        out.push('…');
+/// True when the step excerpt already appears verbatim in the function source
+/// (whitespace-insensitive), so repeating it would duplicate code.
+fn code_in_source(code: &str, source: &str) -> bool {
+    let needle = squash(code);
+    if needle.is_empty() {
+        return true;
     }
-    out
+    squash(source).contains(&needle)
+}
+
+fn squash(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
 }
 
 /// Uses the manifest's lowercase step vocabulary in prompts.
-fn step_kind_label(kind: &fnscope_model::StepKind) -> &'static str {
+fn step_kind_label(kind: &StepKind) -> &'static str {
     match kind {
-        fnscope_model::StepKind::Call => "call",
-        fnscope_model::StepKind::Branch => "branch",
-        fnscope_model::StepKind::Transform => "transform",
-        fnscope_model::StepKind::Return => "return",
+        StepKind::Call => "call",
+        StepKind::Branch => "branch",
+        StepKind::Transform => "transform",
+        StepKind::Return => "return",
     }
 }

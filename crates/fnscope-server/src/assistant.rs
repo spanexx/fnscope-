@@ -10,12 +10,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use crate::assistant_helpers::clip_text;
 use fnscope_model::{FnGraph, FnRecord};
 use serde::{Deserialize, Serialize};
 
 pub use crate::assistant_context::{
-    build_context, build_scope_context, AssistantContextSummary, MAX_CALLEES, MAX_CALLERS,
-    MAX_INCLUDED, MAX_SOURCE_CHARS, MAX_STEPS,
+    build_context, build_scope_context, AssistantContextSummary, MAX_INCLUDED,
 };
 
 /// Most prior chat messages forwarded.
@@ -86,6 +86,9 @@ pub struct AssistantRequest {
     /// Explicit context targets attached by the composer; prompt-only, never archived.
     #[serde(default)]
     pub context_refs: Vec<fnscope_model::ContextRef>,
+    /// Editor ranges quoted into this message; prompt-only, never archived.
+    #[serde(default)]
+    pub quoted_ranges: Vec<crate::assistant_context::QuotedFileRange>,
     /// Session this prompt targets; read-only sessions are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_session_id: Option<String>,
@@ -2122,11 +2125,8 @@ pub fn normalize_question(question: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
-/// Joins the hidden focus and context blocks with the typed question for the prompt tail.
-///
-/// Only the typed question is archived, so hidden context can never surface in a user
-/// bubble or be replayed as a prior turn. `compose_tail_question` is the one place that
-/// defines the model-visible order: focus, context, then the question.
+/// Legacy helper joining hidden focus/context blocks with the typed question.
+/// The unified assembler owns prompt order now; only the typed question is archived.
 pub fn compose_tail_question(
     question: &str,
     focus: Option<&str>,
@@ -2135,7 +2135,7 @@ pub fn compose_tail_question(
     let mut parts: Vec<String> = Vec::with_capacity(3);
     for block in [focus, active_context] {
         if let Some(text) = block.map(str::trim).filter(|text| !text.is_empty()) {
-            parts.push(crate::assistant_context::clip(text, MAX_QUESTION_CHARS));
+            parts.push(clip_text(text, MAX_QUESTION_CHARS + 1));
         }
     }
     let typed = question.trim();
@@ -2262,12 +2262,12 @@ mod tests {
     }
 
     #[test]
-    fn source_is_trimmed_for_huge_functions() {
+    fn huge_function_source_is_complete_and_never_trimmed() {
         let mut graph = graph();
-        graph.functions[1].source_code = "x".repeat(MAX_SOURCE_CHARS + 100);
+        graph.functions[1].source_code = "x".repeat(20_000);
         let (prompt, summary) = build_context(&graph, "Demo", "target", &[]).expect("context");
-        assert!(summary.source_truncated);
-        assert!(prompt.contains("[source trimmed]"));
+        assert!(!summary.source_truncated && !prompt.contains("[source trimmed]"));
+        assert!(prompt.contains(&"x".repeat(20_000)));
     }
 
     #[test]

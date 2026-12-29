@@ -30,27 +30,27 @@ pub fn build_scope_context(
             "The project has no scanned functions yet; schemas and drafts may still be authored.\n",
         );
     } else {
-        prompt.push_str("Function index (first 60):\n");
-        for function in graph.functions.iter().take(60) {
-            prompt.push_str(&format!(
-                "- {}() \u{b7} module {} \u{b7} id {}\n",
-                function.name, function.module, function.id
-            ));
-        }
-        if graph.functions.len() > 60 {
-            prompt.push_str("…more functions omitted\n");
-        }
+        prompt.push_str(&scope_index_block(graph));
     }
     let summary = AssistantContextSummary {
-        fn_id: String::new(),
         name: scope_label.to_owned(),
         scope_only: true,
-        source_included: false,
-        source_truncated: false,
-        callers: 0,
-        callees: 0,
-        steps: 0,
-        included: 0,
+        ..AssistantContextSummary::default()
     };
     (prompt, summary)
+}
+
+/// The complete function index shared by the scope context and project targets.
+pub(crate) fn scope_index_block(graph: &FnGraph) -> String {
+    if graph.functions.is_empty() {
+        return "The project has no scanned functions yet.\n".to_owned();
+    }
+    let mut out = String::from("Function index:\n");
+    for function in &graph.functions {
+        out.push_str(&format!(
+            "- {}() \u{b7} module {} \u{b7} id {}\n",
+            function.name, function.module, function.id
+        ));
+    }
+    out
 }
