@@ -504,36 +504,7 @@ fn all_tools() -> Vec<ToolSpec> {
                 &["planId"],
             ),
         ),
-        def(
-            "plan.upsert",
-            "Create or replace a goal-driven plan. Patches are ordered; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids.",
-            object(
-                json!({
-                    "id": { "type": "string" },
-                    "goalId": { "type": "string" },
-                    "skillId": { "type": "string" },
-                    "title": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "goalRevision": { "type": "integer" },
-                    "patches": {
-                        "type": "array",
-                        "items": object(
-                            json!({
-                                "id": { "type": "string" },
-                                "title": { "type": "string" },
-                                "summary": { "type": "string" },
-                                "status": { "type": "string", "enum": ["planned", "in_progress", "done"] },
-                                "schemaIds": { "type": "array", "items": { "type": "string" } },
-                                "draftIds": { "type": "array", "items": { "type": "string" } },
-                                "dependsOn": { "type": "array", "items": { "type": "string" } }
-                            }),
-                            &["title"],
-                        )
-                    }
-                }),
-                &["title", "patches"],
-            ),
-        ),
+        crate::agent::catalog_plan::plan_upsert_spec(),
         def(
             "plan.delete",
             "Delete one saved plan.",

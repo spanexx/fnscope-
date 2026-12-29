@@ -31,6 +31,9 @@ Route: feature-pipeline
   `MODULARITY_OK`, `bash scripts/check-culture.sh` -> `CULTURE_OK`.
 - Drift check: `.reports/planning-watcher-flow-drift.md`; P1 findings fixed (planning
   watcher LLM findings clamped to info; flow links validated against all stored plans).
+- E2E discovery fix: the MCP/catalog `plan.upsert` schema now advertises `goalRefs`
+  (extracted to `agent/catalog_plan.rs`), so OpenCode turns can save quoted patches;
+  regression test `catalog_plan_upsert_advertises_goal_refs` passes.
 
 ## Surface delivery
 
