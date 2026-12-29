@@ -71,6 +71,9 @@ export default function PtyTerminal({
   const consumedFocusRef = useRef<number | null>(null);
   const goneRef = useRef(false);
   const retryRef = useRef<(() => void) | null>(null);
+  const streamControlRef = useRef<{ activate: () => void; deactivate: () => void } | null>(
+    null
+  );
   const [connectionLost, setConnectionLost] = useState<string | null>(null);
   const [retryable, setRetryable] = useState(false);
 
@@ -122,6 +125,7 @@ export default function PtyTerminal({
     let reconnectTimer: number | null = null;
     let retries = 0;
     let recovering = false;
+    let lastTail = '';
 
     const clearReconnect = () => {
       if (reconnectTimer !== null) {
@@ -152,6 +156,7 @@ export default function PtyTerminal({
 
     /** Replaces the screen with the stored tail; used for seeding and recovery. */
     const writeOutputTail = (output: TerminalOutput) => {
+      lastTail = output.text;
       term.reset();
       if (output.text) term.write(seedTerminalText(output.text));
       callbacksRef.current.onStatus?.(session.id, output.status, output.exitCode);
@@ -237,11 +242,11 @@ export default function PtyTerminal({
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
           void (async () => {
-            if (disposed || goneRef.current) return;
+            if (disposed || goneRef.current || !activeRef.current) return;
             // Re-read just before reconnecting so the backoff window is not lost.
             try {
               const output = await fetchTerminalOutput(session.id, 200);
-              if (disposed || goneRef.current) return;
+              if (disposed || goneRef.current || !activeRef.current) return;
               writeOutputTail(output);
             } catch (error) {
               if (disposed) return;
@@ -251,7 +256,7 @@ export default function PtyTerminal({
               }
               // A failed refresh keeps the notice; still try the stream once.
             }
-            if (disposed || goneRef.current) return;
+            if (disposed || goneRef.current || !activeRef.current) return;
             openStream();
           })();
         }, 1000);
@@ -269,6 +274,35 @@ export default function PtyTerminal({
       void recover();
     };
     retryRef.current = retry;
+
+    let seeded = false;
+    const seed = async () => {
+      try {
+        const output = await fetchTerminalOutput(session.id, 200);
+        if (disposed || goneRef.current) return;
+        // Hidden tabs close their SSE stream so many open sessions cannot exhaust
+        // the browser's per-origin connection pool; reseed only when output moved.
+        if (!seeded || output.text !== lastTail) writeOutputTail(output);
+        seeded = true;
+      } catch (error) {
+        if (disposed) return;
+        if (error instanceof ApiError && error.status === 404) markGone();
+      }
+    };
+    const activate = () => {
+      if (disposed || goneRef.current) return;
+      notify(null);
+      retries = 0;
+      void seed().then(() => {
+        if (!disposed && !goneRef.current && activeRef.current) openStream();
+      });
+    };
+    const deactivate = () => {
+      if (disposed) return;
+      clearReconnect();
+      closeStream();
+    };
+    streamControlRef.current = { activate, deactivate };
 
     const claimTakeover = () => {
       if (disposed) return;
@@ -307,22 +341,6 @@ export default function PtyTerminal({
 
     const frame = window.requestAnimationFrame(() => fitVisible());
 
-    // Seed from the stripped tail before attaching the live-only SSE stream.
-    void fetchTerminalOutput(session.id, 100)
-      .then((output) => {
-        if (disposed) return;
-        if (output.text) term.write(seedTerminalText(output.text));
-        callbacksRef.current.onStatus?.(session.id, output.status, output.exitCode);
-      })
-      .catch((error: unknown) => {
-        if (disposed) return;
-        if (error instanceof ApiError && error.status === 404) markGone();
-      })
-      .finally(() => {
-        if (disposed || goneRef.current) return;
-        openStream();
-      });
-
     return () => {
       disposed = true;
       window.cancelAnimationFrame(frame);
@@ -330,6 +348,7 @@ export default function PtyTerminal({
       observer?.disconnect();
       closeStream();
       retryRef.current = null;
+      streamControlRef.current = null;
       host.removeEventListener('paste', pasteListener, true);
       inputSubscription.dispose();
       keySubscription.dispose();
@@ -342,6 +361,13 @@ export default function PtyTerminal({
     // The session id defines the instance; callbacks and theme are read live.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id, fitVisible]);
+
+  // Only the visible tab holds an SSE stream; hidden tabs close it and reseed
+  // when activated, keeping the browser's per-origin connection pool available.
+  useEffect(() => {
+    if (active) streamControlRef.current?.activate();
+    else streamControlRef.current?.deactivate();
+  }, [active]);
 
   useLayoutEffect(() => {
     if (!active) return;

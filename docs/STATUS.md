@@ -1,5 +1,15 @@
 # fnscope — Current state (updated 2026-12-13)
 
+> **Agent terminal control and live visibility (2026-12-29, unreleased).** The assistant's
+> shell is now always the shared PTY: `terminal.run` accepts `sessionId`, `background` and
+> `cwd`, keeps long-running servers live and visible, and returns section 27 status/tail/
+> digest fields. OpenCode native bash is denied in MCP/Both/Code modes so commands route
+> through fnscope's terminal tools (CLI mode keeps native bash as its CLI transport). The
+> assistant shell row streams a best-effort live tail inline with an explicit Open in
+> terminal button, and the dock refreshes its session list every 1.5 s while open without
+> changing selection or focus. Evidence: `docs/features/agent-terminal-control/` (GRILL,
+> PRD-TRD, IMPL), drift D-106..D-108, contract §62, browser lane screenshots.
+
 > **Unified assistant context assembly (2026-12-28, unreleased).** Every assistant turn is
 > assembled once by the typed assembler in `crates/fnscope-server/src/assistant_context`:
 > quotes, explicit targets, selected source, scope index, breadcrumbs, screen snapshot,

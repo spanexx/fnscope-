@@ -986,11 +986,12 @@ fn free_port() -> anyhow::Result<u16> {
 ///
 /// The driver answers each ask through fnscope's own `ServerPermission` policy
 /// (`full`/`limited`/`plan`), so OpenCode never gets blanket `allow` for mutations.
-fn opencode_permission_config() -> Value {
+fn opencode_permission_config(tool_mode: &str) -> Value {
     let mut rules = serde_json::Map::new();
     rules.insert("*".to_owned(), json!("allow"));
     for native in ["bash", "edit", "write", "patch", "webfetch", "task"] {
-        rules.insert(native.to_owned(), json!("ask"));
+        let deny = native == "bash" && tool_mode != "cli";
+        rules.insert(native.to_owned(), json!(if deny { "deny" } else { "ask" }));
     }
     // One ask per mutating fnscope tool, derived from the catalog so a new
     // mutating tool can never silently fall back to `*: allow`.
@@ -1066,7 +1067,7 @@ fn opencode_config_value(
         mcp_base_url,
         provider,
         tool_mode,
-        opencode_permission_config(),
+        opencode_permission_config(tool_mode),
         None,
     )
 }
@@ -4422,7 +4423,7 @@ fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) ->
             "You are running inside fnscope through the `fnscope` MCP server. \
              Use the `fnscope_*` MCP tools for project state: workspace files, blueprint \
              schemas and drafts, graph search, function invocation and code generation. \
-             Prefer them over duplicating state.\n",
+             Prefer them over duplicating state. Run shells through `fnscope_terminal_run` (not native bash); use `background: true` for long jobs.\n",
         ),
     }
     if crate::agent::mode::is_plan_mode(mode) {
@@ -4460,7 +4461,6 @@ mod tests {
             "parts": parts,
         })
     }
-
     #[test]
     fn thought_summary_strips_markdown_and_clips() {
         let summary = summarize_thought("\n**Planning**\n\nThe user asked for a schema.");
@@ -4469,7 +4469,6 @@ mod tests {
         assert!(clipped.chars().count() <= 160);
         assert!(clipped.ends_with('…'));
     }
-
     #[test]
     fn mutating_tool_names_are_classified() {
         let empty = json!({});
@@ -4529,10 +4528,9 @@ mod tests {
             &json!({ "live": false })
         ));
     }
-
     #[test]
     fn every_mutating_catalog_tool_asks_in_the_opencode_permission_config() {
-        let config = opencode_permission_config();
+        let config = opencode_permission_config("mcp");
         for spec in crate::agent::catalog::tools() {
             if !crate::agent::catalog::is_mutating(&spec.name) {
                 continue;
@@ -4544,11 +4542,11 @@ mod tests {
                 "{key} must ask, not fall back to `*: allow`"
             );
         }
-        // Native risky tools stay asked even under `*: allow`.
+        // Native risky tools stay asked; native bash is denied so fnscope_terminal_run owns shells.
         for native in ["bash", "edit", "write", "patch", "webfetch", "task"] {
             assert_eq!(
                 config.get(native).and_then(Value::as_str),
-                Some("ask"),
+                Some(if native == "bash" { "deny" } else { "ask" }),
                 "{native}"
             );
         }
@@ -5378,7 +5376,7 @@ mod tests {
             "gpt-x"
         );
         assert_eq!(config["model"], "fnscope/gpt-x");
-        assert_eq!(config["permission"]["bash"], "ask");
+        assert_eq!(config["permission"]["bash"], "deny");
         assert_eq!(config["permission"]["edit"], "ask");
         assert_eq!(config["permission"]["*"], "allow");
         assert_eq!(
@@ -5441,6 +5439,7 @@ mod tests {
         assert_eq!(mcp["mcp"]["fnscope"]["enabled"], true);
         let both = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "both");
         assert_eq!(both["mcp"]["fnscope"]["enabled"], true);
+        assert_eq!(both["permission"]["bash"], "deny");
         let cli = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "cli");
         assert!(cli.get("mcp").is_none());
         assert_eq!(cli["permission"]["bash"], "ask");
@@ -5457,6 +5456,7 @@ mod tests {
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
         );
         assert_eq!(code["mcp"]["fnscope"]["enabled"], true);
+        assert_eq!(code["permission"]["bash"], "deny");
         // Code Mode is MCP-shaped for process scoping: no CLI env or policy snapshot.
         assert_eq!(
             turn_env(
@@ -5521,10 +5521,10 @@ mod tests {
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp?watcher=wat_1"
         );
 
-        // Main session keeps its existing ask-per-mutation policy and URL.
+        // Main session keeps its ask-per-mutation policy and URL; native bash is denied in MCP modes.
         let main = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "mcp");
         assert_eq!(main["permission"]["*"], "allow");
-        assert_eq!(main["permission"]["bash"], "ask");
+        assert_eq!(main["permission"]["bash"], "deny");
         assert_eq!(
             main["mcp"]["fnscope"]["url"],
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"

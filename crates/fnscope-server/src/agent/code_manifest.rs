@@ -30,10 +30,10 @@ const BUILD_INTRO: &str = "Code Mode (build, `code.run` only): `[mut]` runs; per
 const PLAN_INTRO: &str = "Code Mode (plan, `code.run` only): `[mut]` blocked; reads and `[ui]` run. ONE JavaScript script per task/phase: `await` calls, ids in locals, return one JSON summary - no schema dumps or full lists.";
 
 /// Cross-tool scripting rules; schemas live in the index, not in this text.
-const CALL_RULES: &str = "- try/catch risky calls; `err` has kind, hint, message.\n\
-- Index = argument truth; `fnscope.describe` only if unclear or invalid.\n\
-- Multi-step workflows, gotchas and return shapes (including `workspace.read_file`): `await fnscope.skill.get({skillId:'fnscope-code'})` once first; skip simple reads.\n\
-- QuickJS: no fs, network, process or imports.\n\
+const CALL_RULES: &str = "- try/catch risky calls; `err`: kind, hint, message.\n\
+- Index = argument truth; `fnscope.describe` only if unclear/invalid.\n\
+- Multi-step workflows, gotchas, return shapes (including `workspace.read_file`): `await fnscope.skill.get({skillId:'fnscope-code'})` once; skip reads.\n\
+- QuickJS: no fs/network/process/imports.\n\
 - SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call(name,args)`; `fnscope.list()`->`[{name,mutating}]`; `fnscope.index`.";
 
 /// Renders the complete `code.run` description: terse usage rules plus the

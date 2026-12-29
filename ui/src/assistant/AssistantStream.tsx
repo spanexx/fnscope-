@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import OperatorMark from '../components/OperatorMark';
 import { useToast } from '../components/Toast';
+import { ShellOutputBlock, ShellRunningPill } from './ShellLiveTail';
 import {
   normalizeToolVerb,
   summarizeGroup,
@@ -586,7 +587,6 @@ function TestRowView({ row }: { row: TestRow }) {
     </div>
   );
 }
-
 /** Test-runner card: thin border, pass/fail pills, collapsed wrapper, failure block. */
 function TestCard({
   step,
@@ -708,6 +708,7 @@ function ShellRow({
           Exit {exitCode}
         </span>
       ) : null}
+      {!view.failed && view.exitCode === null ? <ShellRunningPill working={step.state === 'working'} /> : null}
       <DurationSlot text={duration} />
     </>
   );
@@ -731,18 +732,18 @@ function ShellRow({
               {view.errorLine}
             </p>
           ) : null}
-          {showOutput && (!view.failed || view.lineCount > 1) ? (
-            <pre
-              data-shell-output
-              className="mt-1 max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/70 pl-3 font-mono text-[11px] leading-4 text-faint"
-            >
-              {view.output}
-            </pre>
-          ) : null}
+          <ShellOutputBlock
+            working={step.state === 'working'}
+            show={showOutput && (!view.failed || view.lineCount > 1)}
+            command={view.command}
+            output={view.output}
+            onShowTerminal={onShowTerminal}
+          />
         </details>
       ) : (
         <div className="flex min-w-0 items-baseline gap-2 py-0.5">{summaryInner}</div>
       )}
+      {step.state === 'working' && !showOutput && !view.failed ? <ShellOutputBlock working show={false} command={view.command} output={view.output} onShowTerminal={onShowTerminal} /> : null}
       {shellId ? (
         <button
           type="button"
@@ -756,7 +757,6 @@ function ShellRow({
     </li>
   );
 }
-
 /** Generic tool row: quiet verb, crisp target, dimmed flags, tabular duration. */
 function ToolRow({
   step,

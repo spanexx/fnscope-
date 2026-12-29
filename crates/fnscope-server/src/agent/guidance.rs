@@ -69,6 +69,19 @@ filler and do not narrate mechanical retries. Explain a real change of plan once
 - Finish with a concise plain-English answer that states what changed, what was verified and \
 anything left unresolved. Source code is local and may contain secrets; never echo them.";
 
+/// Shell rules for interfaces with the fnscope terminal tools available.
+const SHELL_RULES: &str = "Shell rules:\n\
+- Keep shell work visible in fnscope's shared terminal: use `terminal.run`, never detached or \
+hidden OS processes (Start-Process -WindowStyle Hidden, nohup, background `&`).\n\
+- Pass `background: true` for servers, watchers or long jobs and keep `sessionId`; inspect with \
+`terminal.read`, answer with `terminal.send` (Ctrl+C is `\\x03`), and reuse `sessionId` on \
+`terminal.run` to keep cwd and environment.\n\
+- Match the host shell (PowerShell on Windows, POSIX sh elsewhere); never assume bash syntax on Windows.";
+
+/// Short CLI-mode reminder: the shell is the CLI transport, so only the core rule fits the budget.
+const CLI_SHELL_RULE: &str =
+    "Shells: use `terminal.run` background for long jobs, not hidden processes.";
+
 /// MCP tool interface: the `fnscope_*` bridge and its exact behavior hints.
 fn mcp_interface() -> &'static str {
     "MCP tool interface:\n\
@@ -103,22 +116,18 @@ lookups or Q&A."
 /// CLI tool interface: how to drive fnscope through the shell, without schemas.
 fn cli_interface() -> &'static str {
     "CLI tool interface:\n\
-- CLI mode is active; MCP tooling is disabled. UI tools (`ui.*`, `app.*`) are unavailable.\n\
+- CLI mode is active; MCP disabled; UI tools (`ui.*`, `app.*`) are unavailable.\n\
 - Pre-bound: `FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`.\n\
-- Fast path:\n\
-  1. `fnscope snapshot`; `fnscope tool describe <name...>`; `fnscope tool list` only for \
-unknown names.\n\
-  2. `fnscope tool batch --json -` for ordered calls; bind with `\"as\"` and use \
-`\"$user.schemaId\"` later.\n\
-  3. `fnscope tool call <name> --json '<json>'` for one-offs (`@file`, `--file`, `--json -`).\n\
-- Chain independent reads with `&&`.\n\
+- Fast path: 1. `fnscope snapshot`; `fnscope tool describe <name...>`; `fnscope tool list` only \
+if unknown. 2. `fnscope tool batch --json -` for ordered calls; bind `\"as\"` and use \
+`\"$user.schemaId\"` later. 3. `fnscope tool call <name> --json '<json>'` for one-offs (`@file`, \
+`--file`, `--json -`). Chain independent reads with `&&`.\n\
 - Shortcuts: `fnscope goal show --offset <n> --limit <n>`, `fnscope skill get <slug>`.\n\
-- Do not probe `--help` for payloads or send empty `{}` payloads to probe schemas.\n\
-- Mutations confirm persisted ids and counts; do not call get* to re-verify unless recovering \
-from an error.\n\
+- Do not probe `--help`; never send empty `{}` payloads to probe schemas.\n\
+- Mutations confirm ids/counts; do not call get* to re-verify unless recovering.\n\
 - Advanced only (Windows quoting, annotations/change-blueprints, recovery): \
 `fnscope skill get fnscope-cli` once; standard blueprint work does not need it.\n\
-- Read stderr and the exit code; plan mode 403; page INCOMPLETE."
+- Read stderr/exit code; plan mode 403; page INCOMPLETE."
 }
 
 /// Both interfaces at once: one transport per task, with the CLI safety rules kept.
@@ -172,9 +181,14 @@ fn tool_interface(tool_mode: ToolMode) -> &'static str {
     }
 }
 
-/// Stable runtime rules for one tool interface: shared semantics plus the transport section.
+/// Stable runtime rules for one tool interface: shared semantics, shell rules and transport.
 pub fn runtime_rules(tool_mode: ToolMode) -> String {
     let mut out = String::from(SHARED_RULES);
+    out.push_str("\n\n");
+    out.push_str(match tool_mode {
+        ToolMode::Cli => CLI_SHELL_RULE,
+        _ => SHELL_RULES,
+    });
     out.push_str("\n\n");
     out.push_str(tool_interface(tool_mode));
     out

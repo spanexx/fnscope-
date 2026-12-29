@@ -869,12 +869,12 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "terminal.run",
-            "Run a shell command; destructive and approval-gated.",
+            "Run a shell command in a visible shared terminal; sessionId keeps cwd/env, background starts a long-running command and returns at once.",
             object(
                 json!({
-                    "command": { "type": "string" },
-                    "sessionId": { "type": "string" },
-                    "timeoutMs": { "type": "number" }
+                    "command": { "type": "string" }, "sessionId": { "type": "string" },
+                    "timeoutMs": { "type": "number" }, "background": { "type": "boolean" },
+                    "cwd": { "type": "string" }
                 }),
                 &["command"],
             ),

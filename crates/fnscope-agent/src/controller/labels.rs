@@ -124,7 +124,7 @@ pub(super) fn describe_permission(call: &ToolCall, limit: usize) -> String {
         "terminal.run" => format!("$ {}", arg("command")),
         "terminal.send" => {
             let session = arg("sessionId");
-            let input = arg("text");
+            let input = arg("input");
             format!("$ send to {session}: {input}")
         }
         "workspace.write_file" => {
@@ -198,6 +198,22 @@ pub(super) fn is_workspace_mutation(tool: &str) -> bool {
             | "blueprint.wireEdge"
             | "blueprint.upsertEdge"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn terminal_send_preview_reads_the_catalog_input_field() {
+        let call = ToolCall {
+            id: "c".to_owned(),
+            name: "terminal.send".to_owned(),
+            args: json!({ "sessionId": "term-1", "input": "y" }),
+        };
+        assert_eq!(describe_permission(&call, 80), "$ send to term-1: y");
+    }
 }
 
 /// Paths a mutation touched, for the UI's refresh event.
