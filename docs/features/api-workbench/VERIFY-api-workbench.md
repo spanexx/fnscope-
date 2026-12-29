@@ -223,3 +223,45 @@ Runtime probe through the real tool bridge on temp server `4315` (`/api/scopes/d
   green across all crates (fnscope-server 576 passed, fnscope-cli 107 passed, fnscope 82/54/7,
   parser/store/etc all ok). `return_hint` moved to `agent/code_manifest_hints.rs` and the
   code_manifest debt ceiling tightened 790 -> 780 while keeping 743 files / 59 debt entries.
+
+### Critic round and CI repair
+
+Three read-only critics ran on the inherited session model (Behavior & Experience, Metrics &
+Efficiency, Reliability & Edge Cases); all three returned FAIL with actionable findings. Fixes
+landed in the top branch `fix(api-workbench): harden operator validation, HUD state and context edges`:
+
+- P1 unknown-id scenario/endpoint updates no longer create rows or bypass duplicate guards:
+  `api.upsertScenario` rejects an unknown non-empty id (`unknown scenario id ...; omit id to create`),
+  `api.upsertEndpoint` rejects unknown endpoint ids; HTTP scenario create rejects duplicate names.
+- P1 status assertions must be integer HTTP statuses 100-599 (rejects 200.5, -1, strings, objects).
+- P2 names/captures are trimmed before storage and duplicate comparison (`" code "` -> `code`,
+  `" fixprobe "` duplicate rejected); HTTP CRUD shares `validate_scenario` from
+  `agent/tools/api_workbench_args.rs`.
+- P2 plan mode allows `api.listWorkbench` (Policy::plan rule + test); mutating api tools remain denied.
+- P2 runStep rejects negative/fractional `stepIndex` with a clear message and rejects passing both
+  `stepId` and `stepIndex`; valid stepIndex/stepId still pass.
+- P2 HUD fixes: composer placeholder restored to `Tell fnscope what to change\u2026`; typing no longer
+  dismisses the reply; sending resets the Thread view; reply persists until explicit Dismiss/collapse
+  badge. (Dismissal is still per-session, not persisted across reload; accepted.)
+- P2 context bridge fixes: `clearWorkbenchContext` resets selection; `setWorkbenchSelection` ignores
+  `undefined`; live context is not published while loading/error so the server saved-summary fallback
+  applies; oversized states shrink structurally (array caps/report/load dropped) and stay valid JSON
+  (worst-case 2343/2400 chars; unit test parses JSON). 
+- Docs drift fixed: PRD-TRD no longer claims an embedded AssistantPanel/single full dump; IMPL no
+  longer lists removed `WorkbenchAssistant.tsx` and records the 11 registered `api.*` tools.
+- Metrics P2: code_manifest comment aligned (index ~6.1k, full description ~6.8k); HUD net line delta
+  recorded (LiveOperatorHud 604->570, new LiveOperatorReply 172, net +139; per-file ratchet kept);
+  culture gate lane documented (WSL with GIT_DIR/GIT_WORK_TREE because worktree .git has a Windows path).
+
+CI repair: PR #119/#120/#121 failed Verify because the base layer lacked the budget/golden-manifest
+fixes and the stamps in ui/dist/index.html were stale. A base-layer commit
+(`fix(ci): keep prompt budgets and tool manifest green with api tools`) now carries the compact CLI
+summary cap 12, Code Mode api depth-1 rendering + 7,000 budget/comment, return_hint extraction
+(code_manifest 781->780 ceiling 780), golden manifest with the 10/11 api.* names, prompt copy trims,
+and plan-mode api.listWorkbench allow. Stack branches were rebased onto it with stamps recomputed from
+the tree; PR #122 Verify had already passed before the critic-fix rebase.
+
+Remaining accepted notes: HUD dismissed state not persisted across reload; upsertEndpoint accepts any
+method string; UI HUD state transitions are covered by source assertions plus live browser probes
+rather than a DOM test harness; full gates run on the top branch (`cargo test --workspace -- --test-threads=1`
+green: 576 server/107 cli/bins/parsers, UI 251, check-ui 291, modularity 743 files, culture OK).

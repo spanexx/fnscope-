@@ -126,3 +126,18 @@ the HUD reply/thread extraction; recursive-improvement critics before each commi
 GitHub stack: #123 (`gh stack link 119 120 121 122`). Merge order bottom -> top;
 nothing merged to main by the agent. Critics: launched on current session model
 (3 read-only roles); verdicts appended after completion.
+
+## Critics (all on inherited session model)
+
+- Behavior & Experience: FAIL -> fixed P1 duplicate bypass via unknown id, P2 mojibake placeholder,
+  P2 stale PRD/IMPL claims; re-probed DOM workflow passes.
+- Metrics & Efficiency: FAIL -> P0 dirty worktree resolved by final commits/gates; P1 string-slice
+  context truncation fixed structurally (valid JSON test); P2 comment/headroom/net-line/culture-lane
+  recorded; CLI list measured 2873/3000, context worst case 2343/2400.
+- Reliability & Edge Cases: FAIL -> fixed P1 unknown-id upsert, P1 numeric HTTP status bounds; P2
+  trim/duplicate/capture normalization, plan listWorkbench allow, runStep selector errors, HUD
+  dismissal/typing/thread behavior, context reset/undefined/loading/truncation, HTTP CRUD shared
+  validation.
+- Accepted follow-ups: HUD dismissal not persisted across reload; endpoint method not enum-validated.
+- CI repair: base-layer commit fixed CLI compact list, Code Mode budget, golden manifest, CLI guidance
+  and permission allow; stack rebased, stale UI stamps recomputed, top branch full suite green.
