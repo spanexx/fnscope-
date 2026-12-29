@@ -87,3 +87,20 @@ and API are unchanged.
   provider means no control and no error. Contract §25.
 - Evidence: `docs/features/assistant-actions/`, `docs/features/vision-hook/` and
   `docs/features/voice-adapter/`.
+
+## Click-away, HUD task dropdown and docked stickers (2026-12-29)
+Files added:
+- `ui/src/assistant/useAssistantClickAway.ts` - outside-pointer close hook with exclusions.
+Files changed:
+- `ui/src/assistant/AssistantPanel.tsx` - calls the click-away hook while open.
+- `ui/src/assistant/LiveOperatorReply.tsx` - Tasks N/M footer toggle + dropdown list.
+- `ui/src/assistant/LiveOperatorHud.tsx` - passes ticker tasks/peek state into the reply
+  surface and suppresses the tall peek card while an expanded reply is visible.
+- `ui/src/assistant/LiveOperatorParts.tsx` - extracted `HudPeekCard`.
+- `ui/src/assistant/stickerPlacement.ts`, `stickerDrag.ts` - vertical-only drag; stickers
+  always dock to panel edge / viewport right or drawer clearance.
+- `ui/scripts/test-lib.mjs` - updated placement tests + click-away/tasks/hud/peek source test.
+
+- HUD markdown preview: added ReactMarkdown/remarkGfm to `LiveOperatorReply.tsx`, raw reply
+  content in `LiveOperatorHud.tsx`, and `.assistant-markdown.hud-markdown` compact table/scroll
+  styles in `ui/src/input.css`.

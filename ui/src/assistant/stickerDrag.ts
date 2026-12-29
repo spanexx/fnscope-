@@ -1,6 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
-  clampStickerOpenRight,
   clampStickerTop,
   normalizeStickerPosition,
   stickerPlacementLayout,
@@ -20,21 +19,18 @@ interface StickerDragInput {
 
 interface DragState {
   pointerId: number;
-  startX: number;
   startY: number;
   startTop: number;
-  startRight: number;
-  panelOpen: boolean;
   moved: boolean;
 }
 
 function readStoredPosition(storageKey: string): StickerPosition {
   try {
-    if (typeof window === 'undefined') return { top: null, openRight: null };
+    if (typeof window === 'undefined') return { top: null };
     const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${storageKey}`);
-    return raw ? normalizeStickerPosition(JSON.parse(raw)) : { top: null, openRight: null };
+    return raw ? normalizeStickerPosition(JSON.parse(raw)) : { top: null };
   } catch {
-    return { top: null, openRight: null };
+    return { top: null };
   }
 }
 
@@ -47,9 +43,10 @@ function writeStoredPosition(storageKey: string, position: StickerPosition) {
 }
 
 /**
- * Shared edge-sticker drag behavior: both stickers move freely while the
- * assistant dock is open, but snap back to the viewport's right edge when it
- * is closed (vertical position remains adjustable in both states).
+ * Shared edge-sticker drag behavior: stickers slide vertically along their
+ * docked edge. The horizontal side is owned by placement (assistant panel left
+ * edge when open, viewport right/drawer clearance when closed), so a sticker
+ * can never be dragged loose from the panel.
  */
 export function useStickerDrag({
   storageKey,
@@ -73,7 +70,6 @@ export function useStickerDrag({
     rightClearance,
   });
   const currentTop = layout.style?.top ?? defaultTop;
-  const currentRight = layout.style?.right ?? 0;
 
   const onPointerDown = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -81,36 +77,23 @@ export function useStickerDrag({
       const target = event.currentTarget;
       dragRef.current = {
         pointerId: event.pointerId,
-        startX: event.clientX,
         startY: event.clientY,
         startTop: currentTop,
-        startRight: currentRight,
-        panelOpen,
         moved: false,
       };
       target.setPointerCapture?.(event.pointerId);
     },
-    [layout.draggable, currentTop, currentRight, panelOpen]
+    [layout.draggable, currentTop]
   );
 
   const onPointerMove = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
-    if ((drag.panelOpen && Math.abs(dx) > 4) || Math.abs(dy) > 4) drag.moved = true;
+    if (Math.abs(dy) > 4) drag.moved = true;
     const nextTop = clampStickerTop(drag.startTop + dy, window.innerHeight);
-    const nextOpenRight =
-      drag.panelOpen && Math.abs(dx) > 4
-        ? clampStickerOpenRight(drag.startRight - dx, window.innerWidth)
-        : positionRef.current.openRight;
-    const next = { top: nextTop, openRight: nextOpenRight };
-    if (
-      positionRef.current.top === next.top &&
-      positionRef.current.openRight === next.openRight
-    ) {
-      return;
-    }
+    if (positionRef.current.top === nextTop) return;
+    const next = { top: nextTop };
     positionRef.current = next;
     setPosition(next);
   }, []);

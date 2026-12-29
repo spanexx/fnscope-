@@ -740,6 +740,23 @@ mark {
   color: rgb(var(--ink));
 }
 
+.assistant-markdown.hud-markdown {
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.assistant-markdown.hud-markdown p {
+  margin: 0.3rem 0;
+}
+
+.assistant-markdown.hud-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;

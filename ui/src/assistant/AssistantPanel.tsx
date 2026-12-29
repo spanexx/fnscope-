@@ -86,7 +86,7 @@ import {
   renderSessionMarkdown,
 } from './exportSession';
 import { isNearBottom } from './scroll';
-
+import { useAssistantClickAway } from './useAssistantClickAway';
 export interface AssistantPanelProps {
   /** Whether the persistent right dock is visible. */
   open: boolean;
@@ -201,7 +201,7 @@ export default function AssistantPanel({
     replyTo,
     setReplyTo,
   } = useAssistant();
-  const rootRef = useRef<HTMLElement>(null);
+  const rootRef = useRef<HTMLElement>(null); useAssistantClickAway(open, onClose);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1155,7 +1155,7 @@ export default function AssistantPanel({
               {sessionEventsLoading ? (
                 <p className="flex items-center gap-2 px-1 text-[11.5px] text-muted">
                   <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
-                  Reading session…
+                  Reading sessionâ€¦
                 </p>
               ) : sessionEventsError ? (
                 <p
@@ -1255,7 +1255,7 @@ export default function AssistantPanel({
                       />
                     ))}
                   </span>
-                  <span className="animate-pulse motion-reduce:animate-none">Thinking…</span>
+                  <span className="animate-pulse motion-reduce:animate-none">Thinkingâ€¦</span>
                 </div>
               ) : null}
 
@@ -1741,7 +1741,7 @@ export default function AssistantPanel({
                 {traceLoading ? (
                   <div className="flex items-center gap-2 py-2 text-[11px] text-muted">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
-                    Reading trace…
+                    Reading traceâ€¦
                   </div>
                 ) : traceError ? (
                   <p className="text-[11px] text-warn">{traceError}</p>

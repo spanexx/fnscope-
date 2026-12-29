@@ -178,3 +178,26 @@ changed.
   with reply `#m4`; collapsing and reopening `#s2` kept the id; a reload rehydrated the same ids;
   thread 339/339 px; no context leak.
 - **Gates.** 120 UI tests, `UI_CHECK_OK (140 source files)`, `CULTURE_OK`; Rust unchanged.
+
+## 2026-12-29 - click-away close, HUD tasks dropdown, docked stickers
+
+- UI tests 252 pass (`node --test ui/scripts/test-lib.mjs`), `UI_CHECK_OK (292 source files)`.
+- Browser lane (temp 4315, mock LLM 4399, stamp `dd8cab627f1b36a0`):
+  - HUD reply footer renders `Mock assistant reply.` + `Thread (2)` + `Full assistant`; no tall
+    `[data-live-peek]` card while the reply is visible.
+  - `Full assistant` opens `#fnscope-assistant-dock` fixed z-130; a pointerdown on the workbench
+    header (outside dock/HUD/stickers/dialogs) closes it (`data-open=false`) and the HUD returns
+    collapsed with its Reply badge.
+  - Topbar assistant toggle opens the dock; pointerdown on the canvas closes it (`data-open=false`).
+- Sticker placement pure tests updated: open panel pins `right = panelWidth` even with a legacy
+  stored `openRight`; closed stays at viewport right or drawer clearance; drag state carries only
+  vertical `startY`/`top` (no `openRight`/`startRight`).
+- HUD task dropdown source assertions: `data-live-tasks-toggle`, `data-live-tasks-dropdown`,
+  `tasksOpen={peekOpen}`, `hidePeekForReply`, `HudPeekCard` extracted to `LiveOperatorParts.tsx`.
+- Known unrelated console line: 403 on `/api/terminal/sessions/.../output` from the fixture server.
+
+- HUD markdown preview (stamp `722d113107799167`): mock reply containing `# Check`, a GFM table and
+  `**Bold**` rendered in `[data-live-reply-markdown]` with `<h1>Check</h1>`, `<table>` (1 tbody row),
+  `<strong>Bold</strong>` and no raw `| Step |` text; HUD thread assistant turns use
+  `[data-live-thread-markdown]` (4 turns: user/assistant/user/assistant). Click-away still closes the
+  full assistant (`open=true` -> `data-open=false` after outside pointerdown).
