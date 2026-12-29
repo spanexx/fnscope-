@@ -25,16 +25,16 @@ const INDEX_HEADER: &str =
     "// [mut]=mutates [ui]=UI-only; str=string bool=boolean num=number obj=object";
 
 /// Build-mode opening: the one tool, the mutation policy and the writing rule.
-const BUILD_INTRO: &str = "Code Mode (build): `[mut]` runs; permissions apply. ONE script/task: `await` calls, ids in locals, return one JSON summary, no dumps.";
+const BUILD_INTRO: &str = "Code Mode (build): `[mut]` runs; permissions apply. ONE script/task: `await` calls, ids in locals, return JSON summary, no dumps.";
 /// Plan-mode opening: identical rule, but mutating calls are pre-denied.
-const PLAN_INTRO: &str = "Code Mode (plan): `[mut]` blocked; reads and `[ui]` run. ONE script/task: `await` calls, ids in locals, return one JSON summary, no dumps.";
+const PLAN_INTRO: &str = "Code Mode (plan): `[mut]` blocked; reads and `[ui]` run. ONE script/task: `await` calls, ids in locals, return JSON summary, no dumps.";
 
 /// Cross-tool scripting rules; schemas live in the index, not in this text.
-const CALL_RULES: &str = "- try/catch risky calls; `err`: kind, hint, message.\n\
-- Index = arg truth; `fnscope.describe` if unclear/invalid.\n\
+const CALL_RULES: &str = "- try/catch risky calls; `err`: kind/hint/message.\n\
+- Index = arg truth; `describe` if unclear/invalid.\n\
 - Recipes/gotchas: `await fnscope.skill.get({skillId:'fnscope-code'})` once; skip simple reads.\n\
-- QuickJS: no fs/network/process/imports.\n\
-- SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call`; `fnscope.list()`->`[{name,mutating}]`; `fnscope.index`.";
+- QuickJS: no fs/net/process/imports.\n\
+- SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call`; `fnscope.list()`->`[{name,mutating}]`.";
 
 /// Renders the complete `code.run` description: terse usage rules plus the
 /// auto-generated compact typed signature index filtered by the session allowlist.
