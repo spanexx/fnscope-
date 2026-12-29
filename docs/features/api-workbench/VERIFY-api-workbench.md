@@ -84,6 +84,56 @@ Locked hard known checks and observed results:
   10.8 MB; `npm run proof` passed 6/6 with 8 stills viewed.
 - Copy for this repo: `.reports/api-workbench/fnscope-api-workbench.mp4`.
 
+## Second slice — assistant power, context, modern UI, motion (2026-12-29, worktree)
+
+Automated gates in `fnscope-worktrees/api-workbench-live-operator`:
+- `cargo test -p fnscope-server api_workbench -- --test-threads=1`: **11 passed**
+  (3 assistant-tool tests + 8 workbench route/engine tests).
+- `cargo test -p fnscope-server workbench_context_is_rendered`: passed after asserting on the rendered body text.
+- `node --test ui/scripts/test-lib.mjs`: **249 passed, 0 failed**.
+- `node ui/scripts/check-ui.mjs`: `UI_CHECK_OK (288 source files)`.
+- `bash scripts/check-modularity.sh`: `MODULARITY_OK: scanned 739 files, 59 debt entries` (debt tightened for AssistantProvider 2171 and LiveOperatorHud 604).
+- `bash scripts/check-culture.sh`: `CULTURE_OK`.
+
+Browser lane (fresh Chromium tab on worktree debug build `ui_hash 116fc04fe85f8c2c` against loopback mock 3313, clean console):
+- Full-screen shell restored and verified: `[data-api-workbench]` covers the viewport from y=0 with exactly one
+  `.api-topbar` (the earlier duplicate-header bug was a `position: relative` override in `.api-shell` CSS that
+  broke `fixed inset-0`; removed). Icon-only tab rail (4 × 32px buttons, no text), no embedded AssistantPanel,
+  Live Operator HUD above the overlay (z-index 120 > 88).
+- Plan-match styling (cream paper, matte amber accent `214 122 30`, hairline borders): top bar brand + scope pill
+  with chevron, centered live pill that reads `API running · host` while a scenario runs and `API target · host`
+  idle, base URL pill, icon-only auth (badge dot when profiles exist) / Live Operator / theme / close.
+  Screenshot: `.reports/api-workbench/evidence/plan-match-endpoints-builder.png`.
+- Endpoints builder now carries the scenario workflow strip: `Scenario workflow · <name>` label, one chip per
+  step with state colors (done/active/failed/skipped), captured-variable pill, and an icon action that opens the
+  scenario (4 chips verified).
+- Scenario run: sweep + pulsing step cards during the run (`API running` pill, `data-scenario-running=true`),
+  then `PASS 4/4` with 3 stat tiles, 2 `{{reservationId}}` variable pills on collapsed steps 3/4, and the CI
+  command block `fnscope scenario run full-stay` with copy icon. Footer dock shows the verdict summary
+  `PASS 4/4 · 227 ms` right-aligned. Screenshots: `plan-match-scenario-running.png`, `plan-match-scenario-pass.png`.
+- Flat plan chrome: header is a single 48px neutral bar (brand tile, scope pill with chevron, centered green
+  `API target · host` / `API running · host` pill with no glow or ping, base URL field pill, borderless
+  icon-only auth/Live Operator/theme/close). Workbench tabs moved from the old subbar into an icon-only
+  segmented rail at the top of the left sidebar (visible on every tab). Shell background is solid paper
+  (`rgb(246,242,234)`) so the app underneath can no longer bleed through. Screenshot: `plan-flat-paper-endpoints.png`.
+- Sidebar selection now matches the plan: flush amber 3px stripe at the rail edge with soft raised row
+  background (scenario and endpoint rows), not an inset bracket.
+- Draggable sidebars: `useResizableColumns` + `ResizeHandle` drive left/right column widths in Endpoints and
+  Scenarios (and left rails in Load/History). Verified in browser: left 256→346, right 380→422, widths
+  persisted to localStorage (`fnscope.api.columns.left/right`), double-click reset to 256/380, body cursor
+  restored on pointerup, center keeps a 420px minimum. Screenshot: `resizable-sidebars-graphite.png`.
+- Step cards restyled to the plan: expanded card defaults to a compact preview (body in a soft warm code
+  block, capture chip, assertion pills) with editing behind an edit/preview icon toggle (`data-edit-step`,
+  `data-step-editor`); newly added steps open in edit mode. Add-step is a dashed box with label + hint.
+  Verified preview→edit→preview toggling; run gives PASS 4/4 with 3 chips. Screenshot:
+  `plan-step-cards-preview-pass.png`.
+- Drag reorder freeze fixed: visual dragging starts one tick after dragstart so React doesn't interrupt the
+  browser drag, and window-level `dragend`/`drop`/`blur` listeners clear any lost drag state. Verified:
+  dragstart+drop reordered `GET,POST,POST,POST` → `POST,POST,GET,POST` with zero lingering `.api-dragging`;
+  dragstart followed by an outside release clears `.api-dragging`/`.api-drop-target` to 0.
+- Response panel trace rows connect with a vertical line (`.api-trace::before`).
+- Surface reinstall/restart for this slice: not run yet (changes are isolated in this worktree).
+
 ## Known gaps (explicit follow-ups, not hidden)
 - Scanning routes from existing frameworks and attaching to a user-run server command is not in
   this slice; the browser lane used a loopback mock API and manual endpoints.
@@ -91,6 +141,11 @@ Locked hard known checks and observed results:
 - Assistant catalog tools (`api.sendRequest`, `api.runScenario`, `api.loadTest`) are not registered
   yet because catalog/permission/model files are at debt ceilings; the HTTP routes and UI are the
   contract surface now.
+- Load workers run as OS threads capped at 256; 5,000,000 virtual users is a request-count cap and
+  a duration cap stops long runs early. Reports label simulated users vs in-flight workers honestly.
+- Secrets are stored in the local SQLite database and masked from HTTP; OS keyring storage is a
+  later hardening step.
+ract surface now.
 - Load workers run as OS threads capped at 256; 5,000,000 virtual users is a request-count cap and
   a duration cap stops long runs early. Reports label simulated users vs in-flight workers honestly.
 - Secrets are stored in the local SQLite database and masked from HTTP; OS keyring storage is a

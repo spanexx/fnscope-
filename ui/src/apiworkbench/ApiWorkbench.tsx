@@ -1,11 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { KeyRound, Waypoints, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import AuthDialog from './AuthDialog';
 import EndpointsTab from './EndpointsTab';
 import HistoryTab from './HistoryTab';
 import LoadTab from './LoadTab';
 import ScenariosTab from './ScenariosTab';
+import WorkbenchHeader, { type WorkbenchTab } from './WorkbenchHeader';
+import WorkbenchTabs from './WorkbenchTabs';
 import * as client from './client';
+import { getUiState, setUiState, subscribeUiState } from '../state/uiState';
+import { buildWorkbenchContext, clearWorkbenchContext, setWorkbenchContext } from './contextBridge';
 import type {
   ApiEndpoint,
   ApiRequestSpec,
@@ -18,21 +21,13 @@ import type {
   ScenarioReport,
   ScenarioStep,
 } from './types';
-import { accentButtonClass, formatMs } from './ui';
+import { formatMs } from './ui';
 
 interface Props {
   scopeId: string;
   scopeLabel: string;
   onClose: () => void;
 }
-
-type Tab = 'endpoints' | 'scenarios' | 'load' | 'history';
-const TABS: Array<{ id: Tab; label: string }> = [
-  { id: 'endpoints', label: 'Endpoints' },
-  { id: 'scenarios', label: 'Scenarios' },
-  { id: 'load', label: 'Load' },
-  { id: 'history', label: 'History' },
-];
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -47,9 +42,19 @@ function stamp(): string {
   return new Date().toLocaleTimeString('en-US', { hour12: false });
 }
 
-/** Full-screen API workbench: endpoints, scenarios, load simulation and history. */
+function fingerprint(endpoints: ApiEndpoint[], scenarios: ApiScenario[], auth: AuthProfile[]): string {
+  return JSON.stringify([
+    endpoints.map((item) => [item.id, item.updatedAt, item.name, item.method, item.path]),
+    scenarios.map((item) => [item.id, item.updatedAt, item.name, item.steps.length]),
+    auth.map((item) => [item.id, item.name, item.kind, item.secretSet, item.updatedAt]),
+  ]);
+}
+
+/** Full-screen API workbench: endpoints, scenarios, load, history and the live operator assistant. */
 export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
-  const [tab, setTab] = useState<Tab>('endpoints');
+  const [tab, setTab] = useState<WorkbenchTab>('endpoints');
+  const ui = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
+  const liveOperatorOn = ui.liveOperatorEnabled;
   const [endpoints, setEndpoints] = useState<ApiEndpoint[]>([]);
   const [scenarios, setScenarios] = useState<ApiScenario[]>([]);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
@@ -60,18 +65,23 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
+  const [loadReport, setLoadReport] = useState<LoadReport | null>(null);
+  const [lastVerdict, setLastVerdict] = useState<{ ok: boolean; text: string } | null>(null);
   const baseKey = `fnscope.api.baseUrl.${scopeId}`;
   const varsKey = `fnscope.api.vars.${scopeId}`;
   const [baseUrl, setBaseUrl] = useState(() => window.localStorage.getItem(baseKey) || 'http://127.0.0.1:3000');
   const [variables, setVariables] = useState<Record<string, string>>(() => readJson(varsKey, {}));
+  const lastServerKey = useRef('');
 
   useEffect(() => {
-    const storedBase = window.localStorage.getItem(baseKey) || 'http://127.0.0.1:3000';
-    setBaseUrl(storedBase);
+    setBaseUrl(window.localStorage.getItem(baseKey) || 'http://127.0.0.1:3000');
     setVariables(readJson(varsKey, {}));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeId]);
+
+  useEffect(() => {
+    if (!getUiState().liveOperatorEnabled) setUiState({ liveOperatorEnabled: true });
+  }, []);
 
   useEffect(() => {
     window.localStorage.setItem(baseKey, baseUrl);
@@ -92,6 +102,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
     ])
       .then(([loadedEndpoints, loadedScenarios, loadedAuth]) => {
         if (cancelled) return;
+        lastServerKey.current = fingerprint(loadedEndpoints, loadedScenarios, loadedAuth);
         setEndpoints(loadedEndpoints);
         setScenarios(loadedScenarios);
         setAuthProfiles(loadedAuth);
@@ -112,6 +123,37 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
     };
   }, [scopeId]);
 
+  // While the workbench is open, pick up records the Live Operator created or edited live.
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      Promise.all([
+        client.listEndpoints(scopeId),
+        client.listScenarios(scopeId),
+        client.listAuthProfiles(scopeId),
+      ])
+        .then(([nextEndpoints, nextScenarios, nextAuth]) => {
+          if (cancelled) return;
+          const next = fingerprint(nextEndpoints, nextScenarios, nextAuth);
+          if (next === lastServerKey.current) return;
+          lastServerKey.current = next;
+          setEndpoints(nextEndpoints);
+          setScenarios(nextScenarios);
+          setAuthProfiles(nextAuth);
+          setActiveScenarioId((current) =>
+            current && nextScenarios.some((item) => item.id === current)
+              ? current
+              : nextScenarios[0]?.id ?? '',
+          );
+        })
+        .catch(() => undefined);
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [scopeId]);
+
   const pushHistory = useCallback((entry: Omit<HistoryEntry, 'id' | 'at'>) => {
     setHistory((current) => [
       { ...entry, id: `h_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`, at: stamp() },
@@ -121,6 +163,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
 
   const saveEndpoint = useCallback(async (endpoint: ApiEndpoint) => {
     const saved = await client.saveEndpoint(scopeId, endpoint);
+    lastServerKey.current = '';
     setEndpoints((current) => {
       const exists = current.some((item) => item.id === saved.id);
       return exists ? current.map((item) => (item.id === saved.id ? saved : item)) : [saved, ...current];
@@ -130,11 +173,13 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
 
   const deleteEndpoint = useCallback(async (id: string) => {
     await client.deleteEndpoint(scopeId, id);
+    lastServerKey.current = '';
     setEndpoints((current) => current.filter((item) => item.id !== id));
   }, [scopeId]);
 
   const saveScenario = useCallback(async (scenario: ApiScenario) => {
     const saved = await client.saveScenario(scopeId, scenario);
+    lastServerKey.current = '';
     setScenarios((current) => {
       const exists = current.some((item) => item.id === saved.id);
       return exists ? current.map((item) => (item.id === saved.id ? saved : item)) : [saved, ...current];
@@ -145,6 +190,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
 
   const deleteScenario = useCallback(async (scenario: ApiScenario) => {
     await client.deleteScenario(scopeId, scenario.id);
+    lastServerKey.current = '';
     setScenarios((current) => {
       const next = current.filter((item) => item.id !== scenario.id);
       setActiveScenarioId((active) => (active === scenario.id ? next[0]?.id ?? '' : active));
@@ -154,12 +200,8 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
 
   const createScenario = useCallback(async () => {
     try {
-      const saved = await client.saveScenario(scopeId, {
-        id: '',
-        name: 'New scenario',
-        description: '',
-        steps: [],
-      });
+      const saved = await client.saveScenario(scopeId, { id: '', name: 'New scenario', description: '', steps: [] });
+      lastServerKey.current = '';
       setScenarios((current) => [saved, ...current]);
       setActiveScenarioId(saved.id);
       setTab('scenarios');
@@ -187,9 +229,19 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   const runScenario = useCallback(async (scenario: ApiScenario) => {
     setScenarioRunning(true);
     setError(null);
+    setReports((current) => {
+      const next = { ...current };
+      delete next[scenario.id];
+      return next;
+    });
     try {
+      const startedAt = Date.now();
       const report = await client.runScenario(scopeId, scenario.id, baseUrl, variables);
+      // Keep the running sweep visible briefly even for millisecond-fast local runs.
+      const remaining = 650 - (Date.now() - startedAt);
+      if (remaining > 0) await new Promise((resolve) => window.setTimeout(resolve, remaining));
       setReports((current) => ({ ...current, [scenario.id]: report }));
+      setLastVerdict({ ok: report.ok, text: `${report.ok ? 'PASS' : 'FAIL'} ${report.passedSteps}/${report.totalSteps} · ${formatMs(report.durationMs)}` });
       setVariables((current) => {
         const next = { ...current };
         for (const [key, value] of Object.entries(report.variables)) {
@@ -212,13 +264,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   const runStep = useCallback(async (step: ScenarioStep): Promise<HttpOutcome> => {
     const outcome = await client.sendRequest(
       scopeId,
-      {
-        method: step.method,
-        path: step.path,
-        headers: step.headers,
-        body: step.body,
-        authProfileId: step.authProfileId ?? null,
-      },
+      { method: step.method, path: step.path, headers: step.headers, body: step.body, authProfileId: step.authProfileId ?? null },
       baseUrl,
       variables,
     );
@@ -234,6 +280,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
 
   const runLoad = useCallback(async (payload: LoadPayload): Promise<LoadReport> => {
     const report = await client.runLoad(scopeId, payload);
+    setLoadReport(report);
     pushHistory({
       kind: 'load',
       label: `${payload.request.method} ${payload.request.path}`,
@@ -250,140 +297,132 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   );
   const activeAuthNames = authProfiles.map((profile) => profile.name).slice(0, 2).join(' · ');
 
+  useEffect(() => {
+    setWorkbenchContext(
+      buildWorkbenchContext({
+        tab,
+        baseUrl,
+        variables,
+        endpoints,
+        scenarios,
+        authProfiles,
+        reports,
+        loadReport,
+        liveOperatorEnabled: liveOperatorOn,
+      }),
+    );
+  }, [tab, baseUrl, variables, endpoints, scenarios, authProfiles, reports, loadReport, liveOperatorOn]);
+
+  useEffect(() => () => clearWorkbenchContext(), []);
+
   return (
-    <div className="fixed inset-0 z-[88] flex flex-col bg-bg text-ink" data-api-workbench>
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-surface px-3">
-        <div className="flex items-center gap-2">
-          <Waypoints className="h-5 w-5 text-accent" aria-hidden="true" />
-          <span className="font-serif text-[17px] font-semibold tracking-[-0.01em] text-ink">fnscope</span>
-          <span className="rounded-md border border-line bg-panel px-2 py-1 text-[11.5px] font-medium text-muted">
-            {scopeLabel}
-          </span>
-        </div>
-        <nav className="ml-2 flex items-center gap-1 rounded-lg border border-line bg-bg p-1" aria-label="API workbench tabs">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              data-api-tab={item.id}
-              className={`rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors ${
-                tab === item.id ? 'bg-surface text-ink shadow-sm' : 'text-muted hover:text-ink'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-        <div className="ml-auto flex items-center gap-2">
-          <label className="hidden items-center gap-1.5 rounded-md border border-line bg-bg px-2 py-1 text-[10.5px] text-faint lg:flex">
-            Base
-            <input
-              className="w-[190px] bg-transparent font-mono text-[11px] text-ink outline-none"
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-              placeholder="http://127.0.0.1:3000"
-              aria-label="Base URL"
-              data-base-url
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => setAuthOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-bg px-2 py-1.5 text-[11.5px] text-muted hover:text-ink"
-            data-open-auth
-          >
-            <KeyRound className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-            {authProfiles.length ? activeAuthNames || 'Auth' : 'Auth'}
-            {authProfiles.length > 2 ? ` +${authProfiles.length - 2}` : ''}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close API workbench"
-            className="rounded-md p-1.5 text-muted hover:bg-raised hover:text-ink"
-            data-close-workbench
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-      </header>
+    <div className="api-shell fixed inset-0 z-[88] flex flex-col text-ink" data-api-workbench>
+      <WorkbenchHeader
+        scopeLabel={scopeLabel}
+        baseUrl={baseUrl}
+        onBaseUrl={setBaseUrl}
+        authLabel={authProfiles.length ? activeAuthNames || 'Auth' : 'Auth profiles'}
+        onOpenAuth={() => setAuthOpen(true)}
+        liveOperatorOn={liveOperatorOn}
+        onToggleLiveOperator={() => setUiState({ liveOperatorEnabled: !getUiState().liveOperatorEnabled })}
+        onClose={onClose}
+        running={scenarioRunning}
+      />
       {error ? (
-        <div className="shrink-0 border-b border-err/40 bg-err/10 px-4 py-2 text-[12px] text-err" data-workbench-error>
+        <div className="api-enter shrink-0 border-b border-err/40 bg-err/[0.08] px-4 py-2 text-[12px] text-err" data-workbench-error>
           {error}
         </div>
       ) : null}
       {loading ? (
-        <div className="flex flex-1 items-center justify-center text-[12.5px] text-muted">Loading the API workbench…</div>
+        <div className="flex flex-1 items-center justify-center gap-2 text-[12.5px] text-muted">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" aria-hidden="true" />
+          Loading the API workbench…
+        </div>
       ) : (
         <>
-          {tab === 'endpoints' ? (
-            <EndpointsTab
-              endpoints={endpoints}
-              scenarios={scenarios}
-              authProfiles={authProfiles}
-              variables={variables}
-              baseUrl={baseUrl}
-              onVariablesChange={setVariables}
-              onSaveEndpoint={saveEndpoint}
-              onDeleteEndpoint={deleteEndpoint}
-              onSelectScenario={(id) => {
-                setActiveScenarioId(id);
-                setTab('scenarios');
-              }}
-              onNewScenario={() => void createScenario()}
-              onSend={send}
-              onOpenAuth={() => setAuthOpen(true)}
-            />
-          ) : null}
-          {tab === 'scenarios' ? (
-            <ScenariosTab
-              scenarios={scenarios}
-              active={activeScenario}
-              reports={reports}
-              authProfiles={authProfiles}
-              variables={variables}
-              baseUrl={baseUrl}
-              running={scenarioRunning}
-              onVariablesChange={setVariables}
-              onSelect={setActiveScenarioId}
-              onNew={() => void createScenario()}
-              onPatch={patchScenario}
-              onSave={saveScenario}
-              onDelete={deleteScenario}
-              onRun={runScenario}
-              onRunStep={runStep}
-              onReset={() => {
-                if (!activeScenarioId) return;
-                setReports((current) => {
-                  const next = { ...current };
-                  delete next[activeScenarioId];
-                  return next;
-                });
-              }}
-            />
-          ) : null}
-          {tab === 'load' ? (
-            <LoadTab
-              endpoints={endpoints}
-              authProfiles={authProfiles}
-              variables={variables}
-              baseUrl={baseUrl}
-              onRunLoad={runLoad}
-            />
-          ) : null}
-          {tab === 'history' ? <HistoryTab entries={history} onClear={() => setHistory([])} /> : null}
+          <div className="flex min-h-0 flex-1 flex-col">
+            {tab === 'endpoints' ? (
+              <EndpointsTab
+                tabs={<WorkbenchTabs tab={tab} onTab={setTab} />}
+                endpoints={endpoints}
+                scenarios={scenarios}
+                reports={reports}
+                activeScenarioId={activeScenarioId}
+                authProfiles={authProfiles}
+                variables={variables}
+                baseUrl={baseUrl}
+                onVariablesChange={setVariables}
+                onSaveEndpoint={saveEndpoint}
+                onDeleteEndpoint={deleteEndpoint}
+                onSelectScenario={(id) => {
+                  setActiveScenarioId(id);
+                  setTab('scenarios');
+                }}
+                onNewScenario={() => void createScenario()}
+                onSend={send}
+                onOpenAuth={() => setAuthOpen(true)}
+              />
+            ) : null}
+            {tab === 'scenarios' ? (
+              <ScenariosTab
+                tabs={<WorkbenchTabs tab={tab} onTab={setTab} />}
+                scenarios={scenarios}
+                active={activeScenario}
+                reports={reports}
+                authProfiles={authProfiles}
+                variables={variables}
+                baseUrl={baseUrl}
+                running={scenarioRunning}
+                onVariablesChange={setVariables}
+                onSelect={setActiveScenarioId}
+                onNew={() => void createScenario()}
+                onPatch={patchScenario}
+                onSave={saveScenario}
+                onDelete={deleteScenario}
+                onRun={runScenario}
+                onRunStep={runStep}
+                onReset={() => {
+                  if (!activeScenarioId) return;
+                  setReports((current) => {
+                    const next = { ...current };
+                    delete next[activeScenarioId];
+                    return next;
+                  });
+                }}
+              />
+            ) : null}
+            {tab === 'load' ? (
+              <LoadTab
+                tabs={<WorkbenchTabs tab={tab} onTab={setTab} />}
+                endpoints={endpoints}
+                authProfiles={authProfiles}
+                variables={variables}
+                baseUrl={baseUrl}
+                onRunLoad={runLoad}
+              />
+            ) : null}
+            {tab === 'history' ? <HistoryTab tabs={<WorkbenchTabs tab={tab} onTab={setTab} />} entries={history} onClear={() => setHistory([])} /> : null}
+          </div>
         </>
       )}
-      <footer className="flex h-7 shrink-0 items-center gap-3 border-t border-line bg-surface px-3 font-mono text-[10.5px] text-faint">
-        <span>Local only</span>
-        <span>·</span>
+      <footer className="flex h-8 shrink-0 items-center gap-3 border-t border-line/60 bg-surface/55 px-4 font-mono text-[10.5px] text-faint backdrop-blur">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-1.5 w-1.5 rounded-full bg-ok shadow-[0_0_6px_rgb(var(--ok)/0.65)]" aria-hidden="true" />
+          Local only
+        </span>
         <span className="truncate">
           {history[0]
             ? `${history[0].kind} ${history[0].label} ${history[0].status} · ${formatMs(history[0].durationMs)}`
             : 'no requests yet'}
         </span>
-        <span className="ml-auto hidden sm:inline">virtual users = one HTTP request each · secrets stay server-side</span>
+        <span className="ml-auto hidden items-center gap-3 lg:inline-flex">
+          {lastVerdict ? (
+            <span className={`api-pop inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${lastVerdict.ok ? 'border-ok/40 bg-ok/10 text-ok' : 'border-err/40 bg-err/10 text-err'}`}>
+              {lastVerdict.text}
+            </span>
+          ) : null}
+          <span className="hidden xl:inline">virtual users = one HTTP request each · secrets stay server-side</span>
+        </span>
       </footer>
       <AuthDialog
         open={authOpen}
@@ -391,12 +430,16 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
         profiles={authProfiles}
         onClose={() => setAuthOpen(false)}
         onSaved={(profile) => {
+          lastServerKey.current = '';
           setAuthProfiles((current) => {
             const exists = current.some((item) => item.id === profile.id);
             return exists ? current.map((item) => (item.id === profile.id ? profile : item)) : [profile, ...current];
           });
         }}
-        onDeleted={(id) => setAuthProfiles((current) => current.filter((item) => item.id !== id))}
+        onDeleted={(id) => {
+          lastServerKey.current = '';
+          setAuthProfiles((current) => current.filter((item) => item.id !== id));
+        }}
       />
     </div>
   );

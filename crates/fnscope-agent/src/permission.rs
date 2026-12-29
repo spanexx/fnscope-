@@ -88,6 +88,7 @@ impl Policy {
             Rule::new("plan.list", "*", Effect::Allow),
             Rule::new("plan.get", "*", Effect::Allow),
             Rule::new("tools.discover", "*", Effect::Allow),
+            Rule::new("api.listWorkbench", "*", Effect::Allow),
             Rule::new("todo_write", "*", Effect::Allow),
             Rule::new("task", "*", Effect::Allow),
             Rule::new("terminal.read", "*", Effect::Allow),
@@ -345,6 +346,8 @@ mod tests {
         assert_eq!(policy.evaluate("workspace.getFunction", "*"), Effect::Allow);
         assert_eq!(policy.evaluate("blueprint.listSchemas", "*"), Effect::Allow);
         assert_eq!(policy.evaluate("tools.discover", "*"), Effect::Allow);
+        assert_eq!(policy.evaluate("api.listWorkbench", "*"), Effect::Allow);
+        assert_eq!(policy.evaluate("api.upsertScenario", "*"), Effect::Deny);
         assert_eq!(policy.evaluate("todo_write", "*"), Effect::Allow);
         assert_eq!(policy.evaluate("ui.switchView", "*"), Effect::Allow);
         assert_eq!(policy.evaluate("blueprint.upsertSchema", "*"), Effect::Deny);

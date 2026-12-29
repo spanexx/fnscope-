@@ -146,6 +146,7 @@ pub(super) fn prepare_basic(
         context_refs: &[],
         screen_snapshot,
         active_context,
+        workbench_context: None,
         focus,
         quoted_ranges,
     })

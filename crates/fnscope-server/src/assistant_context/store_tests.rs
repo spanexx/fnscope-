@@ -99,6 +99,7 @@ fn prepare_fixture<'a>(
         context_refs: refs,
         screen_snapshot: snapshot,
         active_context,
+        workbench_context: None,
         focus: None,
         quoted_ranges: &[],
     })

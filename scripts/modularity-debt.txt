@@ -30,11 +30,11 @@ ui/src/assistant/agentEvents.ts	719	size
 ui/src/assistant/AssistantComposer.tsx	768	size
 ui/src/assistant/AssistantHeader.tsx	580	size
 ui/src/assistant/AssistantPanel.tsx	1771	size
-ui/src/assistant/AssistantProvider.tsx	2180	size
+ui/src/assistant/AssistantProvider.tsx	2171	size
 ui/src/assistant/AssistantStream.tsx	1299	size
 ui/src/assistant/BlueprintIssuesModal.tsx	642	size
 ui/src/assistant/exportSession.ts	516	size
-ui/src/assistant/LiveOperatorHud.tsx	608	size
+ui/src/assistant/LiveOperatorHud.tsx	604	size
 ui/src/assistant/streamFormat.ts	852	size
 ui/src/goals/GoalDialog.tsx	1224	size
 ui/src/invoke/InvokeDrawer.tsx	583	size
@@ -46,7 +46,7 @@ ui/src/views/schema/SchemaLayer.tsx	1192	size
 ui/src/views/SplitSelection.tsx	535	size
 ui/src/views/StorySelection.tsx	469	size
 crates/fnscope-server/src/agent/catalog.rs	1091	size
-crates/fnscope-server/src/agent/code_manifest.rs	790	size
+crates/fnscope-server/src/agent/code_manifest.rs	780	size
 crates/fnscope-server/src/agent/code_mode.rs	2592	size
 crates/fnscope-server/src/agent/mcp_bridge.rs	943	size
 crates/fnscope-server/src/agent/model.rs	1325	size

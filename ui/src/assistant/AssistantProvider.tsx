@@ -1,12 +1,4 @@
-import React, {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   activateProviderProfile,
   applyBlueprintInspectFixes,
@@ -39,13 +31,9 @@ import {
   steerAssistantPending,
 } from '../api';
 import { captureViewport, shouldAttachViewport } from '../vision';
+import { subscribeWorkbenchContext, workbenchContextNote } from '../apiworkbench/contextBridge';
 import type { ActiveContextHeader } from './contextHeader';
-import {
-  contextNote,
-  hydrateActionChips,
-  spokenSummary,
-  type ActionChip,
-} from './actions';
+import { contextNote, hydrateActionChips, spokenSummary, type ActionChip } from './actions';
 import {
   hydrateConversation,
   mergeArchivedTurns,
@@ -365,6 +353,7 @@ export function AssistantProvider({
   onAutoSpeakChange,
   children,
 }: AssistantProviderProps) {
+  const workbenchActiveNote = useSyncExternalStore(subscribeWorkbenchContext, workbenchContextNote, workbenchContextNote);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [agentRuntime, setAgentRuntime] = useState<AgentRuntime | null>(null);
   const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
@@ -1102,7 +1091,7 @@ export function AssistantProvider({
   }, [selection?.kind, selection?.id, view, scope?.id]);
   const autoContextKey = autoContextRef ? contextRefKey(autoContextRef) : '';
   const activeAutoContextRef =
-    autoContextRef && dismissedAutoKey !== autoContextKey ? autoContextRef : null;
+    autoContextRef && !workbenchActiveNote && dismissedAutoKey !== autoContextKey ? autoContextRef : null;
   useEffect(() => {
     setDismissedAutoKey(null);
   }, [autoContextKey]);
@@ -1467,13 +1456,14 @@ export function AssistantProvider({
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || configured === false || !scope) return;
+      const workbenchNote = workbenchContextNote();
       const activeMentions = mentions;
       const activeQuotes = quotedRanges;
       const activeInclude = include;
       const requestQuotes = toQuotedRanges(activeQuotes);
-      const focus = assistantFocusText(activeMentions, agentFocus, screenSnapshot);
+      const focus = workbenchNote ? '' : assistantFocusText(activeMentions, agentFocus, screenSnapshot);
       const explicitRefs = contextRefs;
-      const autoRef = activeAutoContextRef;
+      const autoRef = workbenchNote ? null : activeAutoContextRef;
       let requestFnId = fn?.id ?? '';
       let requestContextRefs: ContextRef[] = [];
       if (explicitRefs.length) {
@@ -1490,7 +1480,7 @@ export function AssistantProvider({
         requestFnId = '';
         requestContextRefs = scope ? [{ kind: 'project', id: scope.id }] : [];
       }
-      const note = contextNote(contextHeader ?? null);
+      const note = workbenchNote ? '' : contextNote(contextHeader ?? null);
       // Only `trimmed` is archived and rendered; the focus/context blocks ride in
       // the hidden prompt tail, so a saved user bubble can never contain context JSON.
       const serverQuestion = trimmed;
@@ -1523,6 +1513,7 @@ export function AssistantProvider({
         ...(requestQuotes.length ? { quotedRanges: requestQuotes } : {}),
         ...(focus ? { focus } : {}),
         ...(note ? { activeContext: note } : {}),
+        ...(workbenchNote ? { workbenchContext: workbenchNote } : {}),
         agentLoop: true,
         mode,
         access,
@@ -1530,7 +1521,7 @@ export function AssistantProvider({
         ...(terminalDigest ? { terminalDigest } : {}),
         ...(reply ? { replyToSeq: reply.seq } : {}),
         ...(reply ? { replySnippet: replySnippet(reply.content, 400) } : {}),
-        ...(screenSnapshot ? { screenSnapshot } : {}),
+        ...(screenSnapshot && !workbenchNote ? { screenSnapshot } : {}),
       };
       if (busy || hasStreamingTurn) {
         setQuestion('');

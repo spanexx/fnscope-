@@ -55,6 +55,39 @@ WHY: no changes to FnGraph schemaVersion or existing views; switching scopes nev
 mixes requests or secrets.
 SOURCE: docs/concepts/modularity.md + docs/contract/rust-api.md additive rule.
 
+Addendum 2026-12-29 (second slice, same locked scope):
+- [agent decision] The assistant gets first-class api.* tools for every workbench
+  action (list, endpoint/scenario/auth CRUD, send, run scenario, load test) and
+  sees both saved workbench records and the live workbench UI state (active tab,
+  base URL, variables, last scenario/load reports) in every prompt.
+  WHY: the user asked that the assistant "have all context" and "be able to do
+  everything" in the workbench instead of shelling out to curl.
+  SOURCE: user feedback "the assistance does not have power on the ... live
+  operation should at least be there and have all context, it should be able to
+  do everything."
+- [agent decision] The workbench embeds the same assistant/Live Operator panel
+  and raises the Live Operator HUD above the overlay; mutations made by tools
+  refresh the open workbench within 2.5 s.
+  WHY: the operator must be visible beside the API workbench without closing it;
+  poll-based refresh lets assistant actions appear live without new SSE plumbing.
+  SOURCE: same user feedback.
+- [agent decision] Scenario steps support drag-and-drop reorder, up/down buttons
+  and minimize/expand; the step response preview moves into a Response tab in the
+  right report panel; running shows a subtle sweep, staggered pulse and result
+  pop animations (min 320–420 ms visibility), respecting reduced motion.
+  WHY: users cannot reorder or un-focus steps today; the right panel is the
+  natural home for response detail; motion should confirm activity without noise.
+  SOURCE: user feedback "move steps up and down ... drag and drop ... minimize
+  the focused step ... step preview should go to one of the tabs at the right ...
+  add subtle animation to the running of scenarios."
+- [agent decision] Action buttons in the workbench become icon-only with
+  accessible labels/tooltips, and the workbench uses rounded glass cards, a
+  compact segmented icon tab bar and a softer modern palette.
+  WHY: user preferred the current-era visual language over the old-school dense
+  layout and icon buttons over icon+text buttons.
+  SOURCE: user feedback "i prefer the design from this era ... icons better than
+  icon and text to buttons."
+
 Out of scope for this slice (recorded, not forgotten):
 - importing OpenAPI/curl collections, scanning Express/axum/Flask routes, starting a
   user-owned server command, codegen of route handlers, and per-step request scripts.
