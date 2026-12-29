@@ -5,9 +5,9 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  MessageSquare,
   Mic,
   MicOff,
-  ShieldAlert,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -19,6 +19,7 @@ import {
   defaultHudPosition,
   hudPanelLayout,
   hudPresentationText,
+  hudThreadTurns,
   hudVisible,
   isHudDrag,
   latestReply,
@@ -35,6 +36,7 @@ import { useAssistant } from './AssistantProvider';
 import AssistantComposer from './AssistantComposer';
 import PendingQueue from './PendingQueue';
 import { PeekTask, StatusIcon } from './LiveOperatorParts';
+import { HudReplySurface } from './LiveOperatorReply';
 import { LIVE_OPERATOR_OPEN_EVENT } from '../state/quoteReveal';
 import OperatorMark from '../components/OperatorMark';
 
@@ -79,6 +81,7 @@ export default function LiveOperatorHud({
   const workbenchNote = useSyncExternalStore(subscribeWorkbenchContext, workbenchContextNote, workbenchContextNote);
   const [expanded, setExpanded] = useState(false);
   const [peekOpen, setPeekOpen] = useState(false);
+  const [threadOpen, setThreadOpen] = useState(false);
   const [viewport, setViewport] = useState(viewportSize);
   const [dragPos, setDragPos] = useState<HudPoint | null>(null);
   const [dismissedId, setDismissedId] = useState<number | null>(null);
@@ -118,6 +121,8 @@ export default function LiveOperatorHud({
   const chips = reply?.actions ?? [];
   const showReply = Boolean(expanded && reply && dismissedId !== reply.id);
   const replyText = showReply && reply ? hudPresentationText(reply.content) : '';
+  const threadTurns = hudThreadTurns(assistant.turns);
+  const replyBadge = !expanded && reply && dismissedId !== reply.id ? reply : null;
 
   // One clock for the whole surface: a second while a turn is open, one wake-up
   // for the six-second completion hold, and no timers when idle.
@@ -156,12 +161,8 @@ export default function LiveOperatorHud({
   useEffect(() => () => detachRef.current?.(), []);
 
   // Archived action chips are display-only; the live bridge executes tools
-  // inside the turn, so the reply soft-dismisses on the normal 6 s hold.
-  useEffect(() => {
-    if (!expanded || !reply || dismissedId === reply.id) return;
-    const timer = window.setTimeout(() => setDismissedId(reply.id), 6000);
-    return () => window.clearTimeout(timer);
-  }, [expanded, reply?.id, dismissedId]);
+  // inside the turn, so the reply stays until the user dismisses it or asks again.
+  // (No timer here: a completed reply must remain readable on demand.)
 
   // The mini-peek closes on an outside pointer so the canvas stays usable.
   useEffect(() => {
@@ -179,8 +180,8 @@ export default function LiveOperatorHud({
   };
 
   const collapse = () => {
-    dismissReply();
     setPeekOpen(false);
+    setThreadOpen(false);
     setExpanded(false);
   };
 
@@ -294,9 +295,8 @@ export default function LiveOperatorHud({
   const hasFloat =
     expanded &&
     (assistant.configured === false ||
-      Boolean(replyText) ||
+      Boolean(showReply && reply) ||
       Boolean(assistant.error) ||
-      (showReply && chips.length > 0) ||
       assistant.listening);
   const showPeek = peekOpen && Boolean(ticker);
   const hasUpperContent = hasFloat || showPeek;
@@ -379,70 +379,21 @@ export default function LiveOperatorHud({
               className="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain"
             >
               {hasFloat ? (
-                <div
-                  className="rounded-xl border border-line/70 bg-surface/90 px-3 py-2.5 text-ink shadow-[0_8px_24px_rgba(0,0,0,0.18)] backdrop-blur"
-                >
-                  {assistant.configured === false ? (
-                    <p className="text-[12px] leading-5 text-ink">
-                      No AI provider is configured yet. Set the API URL, model and key in the drawer.
-                    </p>
-                  ) : null}
-                  {assistant.scope ? null : (
-                    <p role="status" className="text-[12px] leading-5 text-ink">
-                      No project open. Add or select a project to use the Live Operator.
-                    </p>
-                  )}
-                  {replyText ? (
-                    <p aria-live="polite" className="whitespace-pre-wrap text-[12.5px] leading-[1.5] text-ink">
-                      {replyText}
-                    </p>
-                  ) : null}
-                  {assistant.error ? (
-                    <p role="alert" className="whitespace-pre-wrap text-[12px] leading-5 text-err">
-                      {assistant.error}
-                    </p>
-                  ) : null}
-                  {showReply && chips.length ? (
-                    <ul className="mt-2 space-y-1.5" aria-label="Latest actions">
-                      {chips.map((chip) => {
-                        const needsConsent = chip.status === 'confirmation-required';
-                        return (
-                          <li
-                            key={chip.id}
-                            data-hud-chip={chip.status}
-                            className={`rounded border px-2 py-1.5 ${
-                              needsConsent
-                                ? 'border-warn/35 bg-warn/10'
-                                : chip.status === 'failed'
-                                  ? 'border-err/35 bg-err/10'
-                                  : 'border-line/70 bg-surface/90'
-                            }`}
-                          >
-                            {needsConsent ? (
-                              <div className="flex items-start gap-1.5">
-                                <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0 text-warn" aria-hidden="true" />
-                                <p className="min-w-0 flex-1 text-[12px] leading-[1.5] text-ink">
-                                  {chip.preview ?? chip.message}
-                                </p>
-                              </div>
-                            ) : (
-                              <p className={`text-[11.5px] leading-[1.5] ${chip.status === 'failed' ? 'text-err' : 'text-muted'}`}>
-                                {chip.message}
-                              </p>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : null}
-                  {assistant.listening ? (
-                    <p role="status" className="mt-1 text-[11px] text-accent">
-                      Listening… click the mic to stop
-                    </p>
-                  ) : null}
-                </div>
+                <HudReplySurface
+                  configured={assistant.configured}
+                  hasScope={Boolean(assistant.scope)}
+                  reply={reply}
+                  replyText={replyText}
+                  chips={chips}
+                  error={assistant.error}
+                  listening={assistant.listening}
+                  thread={threadTurns}
+                  threadOpen={threadOpen}
+                  onToggleThread={() => setThreadOpen((open) => !open)}
+                  onDismiss={dismissReply}
+                  onOpenDrawer={() => onExpand(latestReplySeq(assistant.turns))}
+                />
               ) : null}
-
               {showPeek ? peekCard : null}
             </div>
           ) : null}
@@ -463,7 +414,7 @@ export default function LiveOperatorHud({
                 assistant.configured === false
                   ? 'Configure a model backend first'
                   : assistant.scope
-                    ? 'Tell fnscope what to change…'
+                    ? 'Tell fnscope what to changeâ€¦'
                     : 'Open a project first'
               }
               ariaLabel={workbenchNote ? 'API workbench Live Operator' : assistant.fn ? `Ask about ${assistant.fn.name}` : 'Live Operator question'}
@@ -578,6 +529,22 @@ export default function LiveOperatorHud({
           <span className="flex items-center gap-1.5">
             <StatusIcon status={ticker} />
             <span>{ticker.badge}</span>
+          </span>
+        </button>
+      ) : null}
+
+      {replyBadge && !ticker && !expanded ? (
+        <button
+          type="button"
+          data-live-reply-badge
+          aria-label="Show latest reply"
+          title="Show latest reply"
+          onClick={() => setExpanded(true)}
+          className={`absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded-full border border-line/80 bg-surface/95 px-2 py-1 text-[11px] font-medium text-muted shadow-[0_4px_14px_rgba(0,0,0,0.18)] backdrop-blur transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${sideClass}`}
+        >
+          <span className="flex items-center gap-1.5">
+            <MessageSquare className="h-3 w-3" aria-hidden="true" />
+            <span>Reply</span>
           </span>
         </button>
       ) : null}

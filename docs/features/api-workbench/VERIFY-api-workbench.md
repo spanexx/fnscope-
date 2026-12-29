@@ -150,3 +150,24 @@ ract surface now.
   a duration cap stops long runs early. Reports label simulated users vs in-flight workers honestly.
 - Secrets are stored in the local SQLite database and masked from HTTP; OS keyring storage is a
   later hardening step.
+
+## Third slice - Live Operator visibility, lean context, tool guards
+
+### Slice 1 - HUD reply visibility and workbench-visible drawer (stamp e68c33efc4973e2b)
+
+Browser lane on temp workbench server `4315` (`tests/fixtures/sample_app`, fresh DB, mock LLM
+`4399`, `agentRuntime builtin`, `toolModel mock-model`):
+- HUD collapsed orb -> expanded composer labelled `API workbench Live Operator`; asked
+  `hello operator`; mock replied `Mock assistant reply.`.
+- Reply surface persisted longer than the old 6 s timer (waited 7 s): still visible; Dismiss and
+  Full assistant controls present, `Thread (2)` toggle present.
+- Thread toggle switched to `Latest reply` and rendered `data-live-thread` with `YOU hello operator`
+  and `OPERATOR Mock assistant reply.`.
+- Full assistant opened `#fnscope-assistant-dock` with `data-open=true`, computed `position: fixed`,
+  `z-index: 130`, width 440px, visible at a point inside the workbench overlay (`elementFromPoint`
+  is inside the dock); HUD hidden while the drawer is open.
+- Collapsed badge `[data-live-reply-badge]` shows `Reply`; clicking reopens the reply surface; Dismiss
+  then Collapse removes both reply surface and badge. Thread state and reply survived workbench close.
+- Evidence screenshots to be copied to `.reports/api-workbench/evidence/`; console: only an unrelated
+  403 from `/api/terminal/sessions/.../output` observed after closing the workbench (no errors during
+  the operator flow).

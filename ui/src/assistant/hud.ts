@@ -132,3 +132,22 @@ export function latestReplySeq(turns: Turn[]): number | null {
 export function hudVisible(enabled: boolean, drawerOpen: boolean): boolean {
   return enabled && !drawerOpen;
 }
+
+/** Recent non-empty turns shown in the HUD mini thread, oldest first. */
+export function hudThreadTurns(turns: readonly Turn[], limit = 6): Turn[] {
+  return turns
+    .filter(
+      (turn) =>
+        (turn.role === 'user' || turn.role === 'assistant') &&
+        typeof turn.content === 'string' &&
+        turn.content.trim().length > 0
+    )
+    .slice(-limit);
+}
+
+/** Compact collapse of a reply for the subtle peek surface. */
+export function hudReplyPreview(text: string, max = 180): string {
+  const clean = hudPresentationText(text);
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1).trimEnd()}\u2026`;
+}

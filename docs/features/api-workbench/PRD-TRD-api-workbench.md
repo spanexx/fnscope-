@@ -127,3 +127,33 @@ Workbench UX addendum:
 - No absolute paths in code or docs.
 - HTTP response shapes additive; existing routes unchanged.
 - Browser CSP unchanged (server-side HTTP execution).
+
+## Third slice - Live Operator visibility, lean context, tool guards (2026-12-29)
+
+HUD reply visibility (slice 1):
+- `LiveOperatorHud.tsx` keeps the 44px orb; completed replies no longer auto-dismiss
+  after 6 s. Expanded HUD renders `HudReplySurface` from `LiveOperatorReply.tsx`:
+  latest reply text, action/consent chips, Thread toggle (last 6 non-empty turns),
+  Full assistant link and explicit Dismiss.
+- Collapsed HUD shows a subtle `Reply` badge (`data-live-reply-badge`) when the
+  latest assistant reply is undismissed; clicking opens the reply card.
+- `ApiWorkbench` marks `document.documentElement.dataset.apiWorkbench = 'true'`;
+  scoped CSS lifts `.ws-assistant-dock[data-open='true']` to fixed z-130 above
+  the workbench overlay (z-88) so the full assistant opened from the HUD is usable.
+
+Lean workbench context (slice 2):
+- `buildWorkbenchContext` emits a bounded compact index (<= 2400 chars): mode
+  sentence, activeTab/baseUrl/variables, one-line endpoints and scenarios,
+  masked auth, active selection (endpoint/scenario/step), dirty/draft summary,
+  and only the active scenario verdict. Full detail is on demand via
+  `api.listWorkbench({ endpointId?, scenarioId? })`.
+- `assistant_context/assemble.rs` skips the server `saved_summary` block when live
+  workbench context is present (no duplicate records).
+
+Operator tool guards (slice 3):
+- `api.upsertScenario` documents and validates capture `from` (`status`,
+  `body.<dot.path>`, `header.<Name>`), requires numeric expected for `status`
+  assertions, rejects non-httpStatus expected values, and rejects creating a
+  duplicate scenario name without an id (error names the existing id).
+- `api.runStep` runs one scenario step (`scenarioId`, `stepId` or `stepIndex`,
+  baseUrl/variables) and returns the step report; registered as mutating.

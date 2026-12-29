@@ -69,3 +69,18 @@ Files changed:
 - Assistant tool registration is deferred: adding tools requires touching three
   debt-ceilinged catalog/permission/model files; routes and UI are the contract
   surface for this slice.
+
+## Third slice - Live Operator visibility, lean context, tool guards
+Files added:
+- `ui/src/assistant/LiveOperatorReply.tsx` - HUD reply card, thread, chips, dismiss/full controls.
+Files changed:
+- `ui/src/assistant/LiveOperatorHud.tsx` - uses HudReplySurface; reply badge; no 6 s reply timer;
+  collapse keeps the reply accessible via badge.
+- `ui/src/assistant/hud.ts` - `hudThreadTurns`, `hudReplyPreview` pure helpers.
+- `ui/src/apiworkbench/ApiWorkbench.tsx` - data-api-workbench root marker while mounted.
+- `ui/src/input.css` - raised assistant drawer above workbench when workbench open.
+- `ui/src/apiworkbench/contextBridge.ts` + tab components - compact index + selection/draft store.
+- `crates/fnscope-server/src/assistant_context/assemble.rs` - live context suppresses saved summary.
+- `crates/fnscope-server/src/agent/tools/api_workbench*.rs` - capture/assertion validation,
+  duplicate-name create guard, listWorkbench filters, runStep.
+- `ui/scripts/test-lib.mjs` - pure helper tests + HUD reply/drawer source assertions.
