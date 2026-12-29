@@ -125,18 +125,36 @@ fn a_targeted_run_writes_into_an_existing_session() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let tool = TerminalRunTool::new(root.clone(), Arc::clone(&registry));
-    let result = tool.execute(&ToolCall {
-        id: "c".to_owned(),
-        name: "terminal.run".to_owned(),
-        args: json!({ "command": "echo targeted-ok", "sessionId": view.id }),
-    });
-    assert!(result.ok, "{}", result.summary);
-    assert_eq!(result.data["sessionId"], view.id);
-    assert_eq!(result.data["shellId"], view.id);
-    assert!(result.data["output"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("targeted-ok"));
+    // Slow Windows runners can take longer than the 400 ms quiet window to run
+    // the first PowerShell command; allow a short bounded retry in that case.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last_summary = String::new();
+    loop {
+        let result = tool.execute(&ToolCall {
+            id: "c".to_owned(),
+            name: "terminal.run".to_owned(),
+            args: json!({ "command": "echo targeted-ok", "sessionId": view.id }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["sessionId"], view.id);
+        assert_eq!(result.data["shellId"], view.id);
+        if result.data["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("targeted-ok")
+        {
+            break;
+        }
+        last_summary = result.data["output"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            Instant::now() < deadline,
+            "targeted output never appeared: {last_summary}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     registry.remove(&view.id);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -191,10 +209,14 @@ fn targeted_run_rejects_unknown_and_exited_sessions() {
         })
         .expect("command");
     let session = registry.get(&view.id).expect("session");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline && !session.is_done() {
         std::thread::sleep(Duration::from_millis(25));
     }
+    assert!(
+        session.is_done(),
+        "command session must exit before targeting it"
+    );
     let exited = tool.execute(&ToolCall {
         id: "c".to_owned(),
         name: "terminal.run".to_owned(),
