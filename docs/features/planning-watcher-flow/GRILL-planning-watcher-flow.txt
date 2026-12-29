@@ -1,0 +1,133 @@
+# GRILL — Planning Watcher and inbuilt implementation flow
+
+Status: Locked
+Date: 2026-12-29
+Owner: orchestrator
+Route: feature-pipeline (new feature pack `planning-watcher-flow`)
+Base: main `949de4b` (schema 33); the referenced branches `feature/watcher-hardening`
+and `feature/watcher-surgical-grill` do not exist in this repository or on origin.
+
+## User request (verbatim)
+
+> Everything you just laid out fits cleanly into the Watcher and Planning architecture you
+> already have on feature/watcher-hardening / feature/watcher-surgical-grill—and nothing
+> contradicts the locked decisions. Here is how the four new pieces snap together in plain
+> English:
+>
+> 1. Built-in Planning Watcher (Default: nudge) ... Goal coverage check ... Progress
+> calculation (%) ... Industry standards & novel feature check ...
+> 2. Two-Mode Execution: Surgical Change vs. Feature Pipeline ...
+> 3. Making Both Detachable Plugins ...
+> 4. ... Built-in Planning Watcher (default nudge) runs free deterministic checks first
+> (dangling edges, uncovered goal areas, stale revisions, % progress), then runs its
+> read-only LLM check (coverage gaps, industry standards, novel ideas).
+> 5. Execution Plugin routes the work through either Surgical Change (tiny/targeted edit)
+> or Feature Pipeline (multi-step build), updating linked Tasks and resolving Annotations
+> on verified apply.
+>
+> A new built in watcher must check work is following the implementation flow
+
+Follow-up (verbatim):
+
+> make feature pipeline and surgical change the inbuilt system for implementation.
+
+## Locked answers
+
+Q1. The two named branches are not in this repo/remote. How should I proceed?
+A1. Full pack from main: create a fresh feature-pipeline pack + worktree from main
+`949de4b`, implement the full architecture in slices, test, build all surfaces and demo in
+browser.
+WHY: the existing watcher stack is already on main; no work was lost on missing branches.
+SOURCE: user answer 2026-12-29.
+
+Q2. Should the implementation-flow watcher enforce the workflow only through read-only
+findings/nudges, or also hard-block work that skips it?
+A2. Advisory watcher only. Deterministic findings and the read-only LLM wake only; tools,
+permissions and baseHash guards stay unchanged.
+WHY: watchers are read-only supervisors; the user chose advisory enforcement.
+SOURCE: user answer 2026-12-29.
+
+## Decisions
+
+[agent decision] Goal areas are deterministic and additive
+WHY: the watcher needs a stable definition of a goal area without changing the user-owned
+goal schema. Areas derive from the approved goal text in order: Markdown list/numbered
+items if any, else Markdown headings if any, else paragraphs, plus each constraint; if no
+area exists the title is the single area. Each area gets a content-hash id and exact quote.
+`PlanPatch.goalRefs` stores quoted references validated (whitespace-normalized) against
+the same goal revision. Coverage is deterministic: an area is covered when a patch quote
+matches the area quote or is a normalized substring of it.
+SOURCE: user request item 1; questions already answered by goal model.
+
+[agent decision] Schema 34 is additive and links plans to work
+WHY: tasks, annotations and Change Blueprints must state which plan patch they serve.
+Schema 34 adds `plan_patches.goal_refs_json`, `annotations.plan_id/patch_id`,
+`change_blueprints.plan_id/patch_id/strategy_id`, and
+`project_goal_state.active_strategy_id` (default `feature-pipeline`). Existing rows load
+with empty optionals and the default strategy. `PlanPatch.status` is still updated by
+`plan.upsert`; task items gain optional `planId`, `patchId` and `goalRef` fields carried
+through the event log.
+SOURCE: user request items 1-4.
+
+[agent decision] Built-in watchers are seeded profiles
+WHY: the Planning Watcher and the implementation-flow watcher must exist by default with
+mode `nudge`. Two code-owned profile ids are seeded idempotently on store migration:
+`builtin-planning` and `builtin-flow`, both read-only, persistent, default tools and
+nudge mode. Users may change mode and thresholds; builtin profiles cannot be deleted.
+The existing five blueprint checks still run for every watcher; planning checks run for
+`builtin-planning`, flow compliance checks run for `builtin-flow`.
+SOURCE: user request items 1 and "A new built in watcher must check work is following the
+implementation flow".
+
+[agent decision] Planning and flow checks stay deterministic first, LLM suggestions info only
+WHY: progress percentage, goal coverage, stale revisions and workflow compliance must
+spend zero tokens and be repeatable. The bounded LLM wake of `builtin-planning` adds
+industry-standard and novel-feature suggestions strictly as `info` findings; info-only
+findings never nudge or auto-dispatch under the existing loop breaker. The flow watcher
+flags missing/stale plans, uncovered goals, unlinked changes/tasks/annotations and
+in-progress patches without linked work; it never mutates state.
+SOURCE: user request items 1 and 4; existing watcher loop-breaker decision.
+
+[agent decision] Execution strategies are detachable built-in plugins
+WHY: feature-pipeline and surgical-change are the inbuilt implementation system, while
+still replaceable. Each strategy record pairs a built-in skill instruction pack
+(`.agents/skills/<id>/SKILL.md`), workflow steps and a default watcher mode; two are
+code-owned (`feature-pipeline`, `surgical-change`) and custom manifests drop into
+`<project>/.agents/strategies/<id>.json`. The active strategy is stored per project in
+`project_goal_state.active_strategy_id`, injected into the compact goal workspace pointer,
+and selectable through `strategy.list`, `strategy.get`, `strategy.select` and the
+goal-state API/UI. Core guards (`goalRefs` validation, `baseHash`, permission gates,
+`origin: watcher:<id>`) stay in the neutral engine.
+SOURCE: user request item 3 and "make feature pipeline and surgical change the inbuilt
+system for implementation".
+
+[agent decision] Planning watcher checks and flow-compliance rules (advisory)
+WHY: define "work follows the implementation flow" concretely:
+- `builtin-planning`: missing goal/plan, stale plan revision, uncovered goal areas,
+  patch without valid goal refs; info progress line (`patches done/total` and
+  `goal coverage covered/total`); LLM standards/novel findings are info.
+- `builtin-flow`: unknown active strategy; pipeline Change Blueprint missing plan/patch
+  link; surgical Change Blueprint missing annotation/patch/plan link; Change Blueprint
+  with unknown plan/patch; tasks referencing unknown plan/patch or running without a
+  patch link; `in_progress` patch with no linked applied/preview change or open task;
+  agent annotation notes without a plan/patch link; info line when an applied change's
+  patch is still not `done`. Missing flow links warn (nudge); unknown references halt.
+SOURCE: user request "check work is following the implementation flow"; advisory answer.
+
+## Acceptance
+
+1. Schema 34 migration is additive and `forget` still removes child rows.
+2. `save_plan` validates `goalRefs` against the approved goal revision and reports
+   actionable dependency errors when a `dependsOn` id is not defined in the same payload.
+3. Goal areas and plan coverage/progress are computed deterministically in one shared
+   helper used by tools, watchers and UI.
+4. Built-in profiles `builtin-planning` and `builtin-flow` exist with mode nudge, cannot
+   be deleted, and their deterministic checks run before any LLM wake.
+5. Planning watcher emits coverage/staleness/progress checks; info-only findings never
+   escalate. Flow watcher emits the advisory flow rules above.
+6. Built-in execution strategies `feature-pipeline` and `surgical-change` exist, are
+   materialized as skills, selectable per project, and custom manifests load from
+   `.agents/strategies/*.json`.
+7. Task items carry optional `planId`/`patchId`/`goalRef`; annotations and Change
+   Blueprints persist plan/patch links; Change Blueprint creation accepts them.
+8. Contract §63, feature docs, tests, simulations, surfaces and browser demo are updated.

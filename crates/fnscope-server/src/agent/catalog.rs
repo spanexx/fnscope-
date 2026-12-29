@@ -7,7 +7,7 @@ use fnscope_agent::{
 };
 use serde_json::{json, Value};
 
-fn def(name: &str, description: &str, parameters: Value) -> ToolSpec {
+pub(super) fn def(name: &str, description: &str, parameters: Value) -> ToolSpec {
     ToolSpec {
         name: name.to_owned(),
         description: description.to_owned(),
@@ -15,7 +15,7 @@ fn def(name: &str, description: &str, parameters: Value) -> ToolSpec {
     }
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(super) fn object(properties: Value, required: &[&str]) -> Value {
     json!({
         "type": "object",
         "properties": properties,
@@ -39,45 +39,17 @@ fn object_with_target(properties: Value, _name: &str) -> Value {
     })
 }
 
-/// The full advertised catalog, including server-owned tools added separately.
+/// The full advertised catalog including server-owned tools.
 pub fn tools() -> Vec<ToolSpec> {
     all_tools()
 }
 
-/// Static mutating marker for catalog listings.
-///
-/// Argument-dependent tools are judged conservatively: without a `dryRun: true`
-/// argument `workspace.generateCode` counts as mutating.
+/// Static mutating marker (argument-dependent tools default to mutating).
 pub fn is_mutating(name: &str) -> bool {
     crate::agent::opencode::tool_is_mutating(name, &Value::Null)
 }
 
-/// Copy-paste example payloads for the core blueprint/plan chain.
-///
-/// `fnscope tool describe` prints these verbatim. Placeholder ids
-/// (`sch_...`, `dfn_...`) are replaced by real ones in the handler tests, so
-/// the shapes cannot silently rot.
-pub fn example_for(name: &str) -> Option<&'static str> {
-    match name {
-        "blueprint.upsertSchema" => Some(
-            r#"{"schema":{"name":"User","fields":[{"name":"id","fieldType":"string","required":true}]}}"#,
-        ),
-        "blueprint.upsertDraft" => Some(
-            r#"{"draft":{"name":"loadWallet","kind":"function","module":"wallet","inputs":[{"name":"walletId","fieldType":"string","required":true}],"steps":[{"title":"Look up wallet","code":"return db.wallet.findUnique({ where: { id: walletId } });"}]}}"#,
-        ),
-        "blueprint.wireEdge" => {
-            Some(r#"{"fnId":"dfn_...","kind":"reads","targetSchemaId":"sch_..."}"#)
-        }
-        "plan.upsert" => Some(
-            r#"{"title":"Wallet groundwork","patches":[{"title":"Schemas and draft","schemaIds":["sch_..."],"draftIds":["dfn_..."]}]}"#,
-        ),
-        "goal.proposeEdit" => Some(
-            r#"{"title":"Wallet support","intent":"Ship the wallet data model","note":"keeps the goal current"}"#,
-        ),
-        _ => None,
-    }
-}
-
+pub use super::catalog_examples::example_for;
 /// Catalog filtered for the current mode. `plan` advertises only read/inspect actions.
 pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
     if !crate::agent::mode::is_plan_mode(mode) {
@@ -115,6 +87,10 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "skill.get"
                     | "plan.list"
                     | "plan.get"
+                    | "strategy.list"
+                    | "strategy.get"
+                    | "change.list"
+                    | "change.get"
                     | "annotation.list"
                     | "annotation.get"
             ) || spec.name.starts_with("ui.")
@@ -158,6 +134,10 @@ pub fn tools_for_annotation_turn() -> Vec<ToolSpec> {
                     | "skill.get"
                     | "plan.list"
                     | "plan.get"
+                    | "strategy.list"
+                    | "strategy.get"
+                    | "change.list"
+                    | "change.get"
                     | "annotation.list"
                     | "annotation.get"
                     | "annotation.note"
@@ -909,6 +889,7 @@ fn all_tools() -> Vec<ToolSpec> {
     // One typed source for the nested payloads; the hand-written literals above
     // stay as the directory entry only until the remaining tools are migrated.
     catalog.extend(crate::agent::tools::api_workbench::specs());
+    catalog.extend(crate::agent::catalog_strategy::specs());
     for typed in [
         upsert_schema_spec(),
         upsert_draft_spec(),

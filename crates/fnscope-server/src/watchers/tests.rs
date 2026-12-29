@@ -1,5 +1,7 @@
 //! Unit tests for deterministic checks, verdicts, tools, wake rules and presence.
 
+#[path = "tests_planning.rs"]
+mod planning_tests;
 #[path = "tests_verdict.rs"]
 mod verdict_tests;
 
@@ -378,7 +380,10 @@ fn standing_instructions_carry_role_profile_rules_and_contract() {
 
 #[test]
 fn default_watcher_tools_match_the_canonical_read_only_catalog() {
-    assert_eq!(DEFAULT_WATCHER_TOOLS.len(), 18);
+    assert_eq!(DEFAULT_WATCHER_TOOLS.len(), 20);
+    assert!(DEFAULT_WATCHER_TOOLS.contains(&"strategy.list"));
+    assert!(DEFAULT_WATCHER_TOOLS.contains(&"strategy.get"));
+    assert!(!DEFAULT_WATCHER_TOOLS.contains(&"strategy.select"));
     assert!(DEFAULT_WATCHER_TOOLS.contains(&"annotation.list"));
     assert!(DEFAULT_WATCHER_TOOLS.contains(&"workspace.list_dir"));
     assert!(!DEFAULT_WATCHER_TOOLS.contains(&"workspace.listDir"));

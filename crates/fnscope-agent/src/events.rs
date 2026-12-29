@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// One item in the agent's task manager.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskItem {
     /// Stable id chosen by the model.
@@ -16,6 +16,27 @@ pub struct TaskItem {
     pub title: String,
     /// `pending`, `in_progress` or `completed`.
     pub status: String,
+    /// Optional plan this task serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    /// Optional plan patch this task serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_id: Option<String>,
+    /// Optional quoted goal area this task serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_ref: Option<String>,
+}
+
+impl TaskItem {
+    /// Builds an unlinked task row (no plan/patch/goalRef links).
+    pub fn new(id: impl Into<String>, title: impl Into<String>, status: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            status: status.into(),
+            ..Self::default()
+        }
+    }
 }
 
 /// One event the controller emits. The server persists it and then broadcasts it.

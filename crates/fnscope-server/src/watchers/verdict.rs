@@ -283,11 +283,19 @@ pub fn parse_verdict(raw: &str, profile: &WatcherProfile) -> WatcherVerdict {
     if profile.mode == "audit_only" || verdict == "complete" {
         next_prompt = None;
     }
+    let mut findings = parse_findings(object.get("findings"));
+    if profile.id == fnscope_model::PLANNING_WATCHER_ID {
+        // Planning Watcher model suggestions (industry standards / novel ideas)
+        // are advisory only and must never escalate beyond info.
+        for item in &mut findings {
+            item.severity = "info".to_owned();
+        }
+    }
     WatcherVerdict {
         verdict,
         next_prompt,
         rationale,
-        findings: parse_findings(object.get("findings")),
+        findings,
     }
 }
 

@@ -163,8 +163,11 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes one watcher profile; an unknown id is a no-op.
+    /// Deletes one watcher profile; an unknown id is a no-op and builtins are protected.
     pub fn delete_watcher_profile(&self, id: &str) -> Result<()> {
+        if fnscope_model::is_builtin_watcher_id(id) {
+            bail!("built-in watcher profile cannot be deleted: {id}");
+        }
         let connection = self.lock();
         connection.execute("DELETE FROM watcher_profiles WHERE id = ?1", [id])?;
         Ok(())

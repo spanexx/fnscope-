@@ -172,10 +172,13 @@ fn watcher_profile_round_trips_and_updates_partially() {
         store.get_watcher_profile(&created.id).expect("get"),
         Some(created.clone())
     );
+    let listed = store.list_watcher_profiles().expect("list");
     assert_eq!(
-        store.list_watcher_profiles().expect("list"),
-        vec![created.clone()]
+        listed.len(),
+        3,
+        "two built-in profiles plus the created one"
     );
+    assert_eq!(listed.last(), Some(&created));
     assert!(store
         .get_watcher_profile("wat_missing")
         .expect("missing")
@@ -264,10 +267,9 @@ fn watcher_profile_round_trips_and_updates_partially() {
         .get_watcher_profile(&created.id)
         .expect("after delete")
         .is_none());
-    assert!(store
-        .list_watcher_profiles()
-        .expect("empty list")
-        .is_empty());
+    let remaining = store.list_watcher_profiles().expect("remaining list");
+    assert_eq!(remaining.len(), 2);
+    assert!(!remaining.iter().any(|profile| profile.id == created.id));
 }
 
 #[test]

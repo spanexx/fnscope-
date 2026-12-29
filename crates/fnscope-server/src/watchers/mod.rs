@@ -11,8 +11,10 @@
 mod checks;
 mod context;
 mod engine;
+mod flow_checks;
 mod instructions;
 mod persistence;
+mod planning_checks;
 mod presence;
 #[cfg(test)]
 mod tests;

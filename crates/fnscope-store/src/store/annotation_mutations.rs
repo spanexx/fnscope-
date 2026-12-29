@@ -96,11 +96,22 @@ impl Store {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let project_id = Self::project_id_in(&transaction, root)?;
+        let plan_id = input
+            .plan_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let patch_id = input
+            .patch_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
         transaction.execute(
             "INSERT INTO annotations
              (project_id, id, target_kind, target_id, target_name, title, body, status, author,
-              author_kind, anchor_json, change_id, resolved_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, ?8, ?9, NULL, NULL, ?10, ?10)",
+              author_kind, anchor_json, change_id, resolved_by, created_at, updated_at,
+              plan_id, patch_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, ?8, ?9, NULL, NULL, ?10, ?10, ?11, ?12)",
             params![
                 project_id,
                 id,
@@ -116,6 +127,8 @@ impl Store {
                 author,
                 anchor_json,
                 now,
+                plan_id,
+                patch_id,
             ],
         )?;
         if let Some((title_text, after_text)) =
@@ -151,6 +164,8 @@ impl Store {
             author_kind: author.to_owned(),
             anchor,
             change_id: None,
+            plan_id: plan_id.map(str::to_owned),
+            patch_id: patch_id.map(str::to_owned),
             resolved_by: None,
             created_at: now.clone(),
             updated_at: now,

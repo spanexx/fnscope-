@@ -130,7 +130,7 @@ impl Store {
             ..SkillRecord::default()
         };
         let slug = skill_folder_slug(&candidate);
-        if slug == DEFAULT_SKILL_ID || slug.starts_with("fnscope-") {
+        if is_builtin_skill_id(&slug) || slug.starts_with("fnscope-") {
             bail!("skill name conflicts with a built-in skill folder `{slug}`");
         }
         let existing = {
@@ -222,7 +222,7 @@ impl Store {
             ..SkillRecord::default()
         };
         let slug = skill_folder_slug(&candidate);
-        if slug == DEFAULT_SKILL_ID || slug.starts_with("fnscope-") {
+        if is_builtin_skill_id(&slug) || slug.starts_with("fnscope-") {
             bail!("skill name conflicts with a built-in skill folder `{slug}`");
         }
         let existing = {

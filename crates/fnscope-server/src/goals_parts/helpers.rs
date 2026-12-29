@@ -112,11 +112,18 @@ pub(crate) async fn put_goal_state(
         Some(Value::String(value)) => Some(value.clone()),
         Some(_) => return bad_request("activeSkillId must be a string"),
     };
+    let active_strategy: Option<String> = match body.get("activeStrategyId") {
+        None => None,
+        Some(Value::Null) => Some(String::new()),
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => return bad_request("activeStrategyId must be a string"),
+    };
     let updated = tokio::task::spawn_blocking(move || {
-        store.set_goal_state(
+        store.set_goal_state_with_strategy(
             FsPath::new(&root),
             active_goal.as_deref(),
             active_skill.as_deref(),
+            active_strategy.as_deref(),
         )
     })
     .await;
@@ -124,5 +131,43 @@ pub(crate) async fn put_goal_state(
         Ok(Ok(state)) => Json(state).into_response(),
         Ok(Err(error)) => bad_request(format!("could not update goal state: {error}")),
         Err(error) => blocking_error("goal task failed", error),
+    }
+}
+
+/// GET /api/strategies?scopeId=... — built-in plus project custom execution plugins.
+pub(crate) async fn list_strategies(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let scope_id = query
+        .get("scopeId")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let Some(scope_id) = scope_id else {
+        return Json(json!({
+            "strategies": fnscope_model::builtin_strategies(),
+            "activeStrategyId": fnscope_model::DEFAULT_STRATEGY_ID,
+        }))
+        .into_response();
+    };
+    let (store, root) = match scope_store(&state, &scope_id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let loaded = tokio::task::spawn_blocking(move || {
+        let root = FsPath::new(&root);
+        let strategies = store.list_execution_strategies(root)?;
+        let state = store.goal_state(root)?;
+        Ok::<_, anyhow::Error>((strategies, state.active_strategy_id))
+    })
+    .await;
+    match loaded {
+        Ok(Ok((strategies, active))) => Json(json!({
+            "strategies": strategies,
+            "activeStrategyId": active,
+        }))
+        .into_response(),
+        Ok(Err(error)) => bad_request(format!("could not list strategies: {error}")),
+        Err(error) => blocking_error("strategy task failed", error),
     }
 }

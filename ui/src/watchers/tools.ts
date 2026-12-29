@@ -24,6 +24,8 @@ export const READ_ONLY_WATCHER_TOOLS: string[] = [
   'workspace.traceSymbol',
   'plan.list',
   'plan.get',
+  'strategy.list',
+  'strategy.get',
   'annotation.list',
 ];
 
@@ -52,6 +54,8 @@ export const MUTATING_WATCHER_TOOLS: string[] = [
   'goal.proposeEdit',
   'plan.upsert',
   'plan.delete',
+  'strategy.select',
+  'change.preview',
   'annotation.note',
   'annotation.reply',
   'annotation.setStatus',

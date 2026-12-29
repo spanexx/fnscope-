@@ -47,6 +47,7 @@ pub fn profile_view(profile: &WatcherProfile) -> serde_json::Value {
         "id": profile.id,
         "name": profile.name,
         "enabled": profile.enabled,
+        "builtin": fnscope_model::is_builtin_watcher_id(&profile.id),
         "engineId": profile.engine_id,
         "model": profile.model,
         "thinking": profile.thinking,

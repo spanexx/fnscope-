@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+mod planning;
+pub use planning::*;
+
 /// Tool tag written into every manifest so readers can reject foreign documents.
 const TOOL_NAME: &str = "fnscope";
 
@@ -1629,6 +1632,7 @@ pub fn tool_mode_skills() -> Vec<SkillRecord> {
 pub fn builtin_skills() -> Vec<SkillRecord> {
     let mut skills = vec![default_skill()];
     skills.extend(tool_mode_skills());
+    skills.extend(strategy_skills());
     skills
 }
 
@@ -1638,12 +1642,17 @@ pub fn builtin_skill(id: &str) -> Option<SkillRecord> {
     if id.is_empty() || id == DEFAULT_SKILL_ID {
         return Some(default_skill());
     }
-    tool_mode_skills().into_iter().find(|skill| skill.id == id)
+    tool_mode_skills()
+        .into_iter()
+        .chain(strategy_skills())
+        .find(|skill| skill.id == id)
 }
 
 /// True when `id` names a code-owned, read-only skill.
 pub fn is_builtin_skill_id(id: &str) -> bool {
-    id == DEFAULT_SKILL_ID || tool_mode_skills().iter().any(|skill| skill.id == id.trim())
+    id == DEFAULT_SKILL_ID
+        || tool_mode_skills().iter().any(|skill| skill.id == id.trim())
+        || is_builtin_strategy_id(id)
 }
 
 /// True when the built-in cookbook belongs to one tool mode (`mcp`, `cli`, `both` or `code`).
@@ -1794,6 +1803,12 @@ pub struct Annotation {
     /// Optional Change Blueprint linked to this annotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_id: Option<String>,
+    /// Optional plan this annotation serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    /// Optional plan patch this annotation serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_id: Option<String>,
     /// `apply` (verified Change Blueprint) or `user` (explicit click); never `agent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_by: Option<String>,
@@ -1927,6 +1942,15 @@ pub struct ChangeBlueprint {
     /// Linked annotation ids resolved by verified apply.
     #[serde(default)]
     pub annotation_ids: Vec<String>,
+    /// Optional plan this change serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    /// Optional plan patch this change serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_id: Option<String>,
+    /// Execution strategy id (`feature-pipeline` or `surgical-change`).
+    #[serde(default)]
+    pub strategy_id: String,
     /// `preview`, `applied`, `promoted`, `rejected` or `stale`.
     #[serde(default)]
     pub status: String,
@@ -1989,214 +2013,6 @@ pub struct ContextRef {
     /// Stable target id for the kind (view id, schema id, draft id, function id, path or goal/skill id).
     #[serde(default)]
     pub id: String,
-}
-
-/// Persistent user-owned project goal; `revision` points at the current approved revision.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct GoalRecord {
-    /// Stable `goal_<hex>` id.
-    #[serde(default)]
-    pub id: String,
-    /// Short goal title.
-    #[serde(default)]
-    pub title: String,
-    /// Full intent describing the outcome the user wants.
-    #[serde(default)]
-    pub intent: String,
-    /// User constraints and non-goals kept with the goal.
-    #[serde(default)]
-    pub constraints: Vec<String>,
-    /// Current approved revision number.
-    #[serde(default)]
-    pub revision: i64,
-    /// Creation instant.
-    #[serde(default)]
-    pub created_at: String,
-    /// Last update instant.
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-/// One immutable goal revision; proposals stay `proposed` until the user decides.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct GoalRevision {
-    /// Stable `rev_<hex>` id.
-    #[serde(default)]
-    pub id: String,
-    /// Owning goal id.
-    #[serde(default)]
-    pub goal_id: String,
-    /// Monotonic revision number within one goal.
-    #[serde(default)]
-    pub revision: i64,
-    /// Proposed or approved title.
-    #[serde(default)]
-    pub title: String,
-    /// Proposed or approved intent.
-    #[serde(default)]
-    pub intent: String,
-    /// Proposed or approved constraints.
-    #[serde(default)]
-    pub constraints: Vec<String>,
-    /// `approved`, `proposed` or `rejected`.
-    #[serde(default)]
-    pub status: String,
-    /// `user` or `agent`.
-    #[serde(default)]
-    pub author: String,
-    /// Optional edit note.
-    #[serde(default)]
-    pub note: String,
-    /// Creation instant.
-    #[serde(default)]
-    pub created_at: String,
-}
-
-/// Detachable planning skill; `builtin-default` is provided by code, others are per project.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillRecord {
-    /// Stable id; `builtin-default` for the shipped skill.
-    #[serde(default)]
-    pub id: String,
-    /// Display name.
-    #[serde(default)]
-    pub name: String,
-    /// Short description of the planning method.
-    #[serde(default)]
-    pub description: String,
-    /// Full instructions injected into every agent turn when this skill is active.
-    #[serde(default)]
-    pub instructions: String,
-    /// True only for the code-owned default skill.
-    #[serde(default)]
-    pub builtin: bool,
-    /// Creation instant; empty for the builtin skill.
-    #[serde(default)]
-    pub created_at: String,
-    /// Last update instant; empty for the builtin skill.
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-/// Project-level active goal and skill pointers.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct GoalState {
-    /// Currently active goal id, when the project has one.
-    #[serde(default)]
-    pub active_goal_id: Option<String>,
-    /// Currently active skill id.
-    #[serde(default = "default_skill_id")]
-    pub active_skill_id: String,
-}
-
-impl Default for GoalState {
-    fn default() -> Self {
-        Self {
-            active_goal_id: None,
-            active_skill_id: default_skill_id(),
-        }
-    }
-}
-
-/// Supplies the builtin skill id when older payloads omit it.
-fn default_skill_id() -> String {
-    DEFAULT_SKILL_ID.to_owned()
-}
-
-/// One ordered planning patch inside a plan; references real blueprint records.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanPatch {
-    /// Stable `patch_<hex>` id; generated when omitted.
-    #[serde(default)]
-    pub id: String,
-    /// One-line patch title.
-    #[serde(default)]
-    pub title: String,
-    /// What this patch changes and why it follows from the goal.
-    #[serde(default)]
-    pub summary: String,
-    /// `planned`, `in_progress` or `done`.
-    #[serde(default = "default_patch_status")]
-    pub status: String,
-    /// Schemas this patch creates or changes.
-    #[serde(default)]
-    pub schema_ids: Vec<String>,
-    /// Draft functions this patch creates or changes.
-    #[serde(default)]
-    pub draft_ids: Vec<String>,
-    /// Patch ids that must land before this one.
-    #[serde(default)]
-    pub depends_on: Vec<String>,
-}
-
-/// Default patch status for inputs that omit it.
-fn default_patch_status() -> String {
-    "planned".to_owned()
-}
-
-/// A goal-driven plan made of ordered patches; stored per goal and skill.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanRecord {
-    /// Stable `plan_<hex>` id; generated when omitted.
-    #[serde(default)]
-    pub id: String,
-    /// Goal this plan was built from.
-    #[serde(default)]
-    pub goal_id: String,
-    /// Goal revision the plan targets.
-    #[serde(default)]
-    pub goal_revision: i64,
-    /// Skill used to produce the plan.
-    #[serde(default)]
-    pub skill_id: String,
-    /// Plan title.
-    #[serde(default)]
-    pub title: String,
-    /// Short summary of the route through the patches.
-    #[serde(default)]
-    pub summary: String,
-    /// Ordered plan patches.
-    #[serde(default)]
-    pub patches: Vec<PlanPatch>,
-    /// Creation instant.
-    #[serde(default)]
-    pub created_at: String,
-    /// Last update instant.
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-/// Everything the store knows about the active goal, skill and latest plan.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct GoalContext {
-    /// Active goal/skill pointers.
-    #[serde(default)]
-    pub state: GoalState,
-    /// Active approved goal, when any.
-    #[serde(default)]
-    pub goal: Option<GoalRecord>,
-    /// Active skill record (falls back to the builtin default).
-    #[serde(default)]
-    pub skill: SkillRecord,
-    /// Latest plan for the active goal, when any.
-    #[serde(default)]
-    pub plan: Option<PlanRecord>,
-    /// Pending agent edit proposals for the active goal.
-    #[serde(default)]
-    pub proposals: Vec<GoalRevision>,
-    /// Every goal in the project.
-    #[serde(default)]
-    pub goals: Vec<GoalRecord>,
-    /// Builtin plus custom skills.
-    #[serde(default)]
-    pub skills: Vec<SkillRecord>,
 }
 
 /// Parses goal import text: JSON goal (`title`, `intent`, `constraints`) or plain text
@@ -3305,7 +3121,7 @@ mod tests {
         assert_eq!(builtin_skill("  ").expect("default").id, DEFAULT_SKILL_ID);
         assert!(builtin_skill("fnscope-nope").is_none());
         assert!(!is_builtin_skill_id("skill_abc"));
-        assert_eq!(builtin_skills().len(), 4);
+        assert_eq!(builtin_skills().len(), 6);
 
         assert!(builtin_skill_in_mode(CLI_SKILL_ID, "cli"));
         assert!(!builtin_skill_in_mode(CLI_SKILL_ID, "mcp"));

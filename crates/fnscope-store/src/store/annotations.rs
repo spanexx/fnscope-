@@ -41,7 +41,8 @@ impl Store {
         };
         let sql = format!(
             "SELECT id, target_kind, target_id, target_name, title, body, status, author,
-                    change_id, resolved_by, created_at, updated_at, author_kind, anchor_json
+                    change_id, resolved_by, created_at, updated_at, author_kind, anchor_json,
+                    plan_id, patch_id
              FROM annotations WHERE project_id = ?1{clause}
              ORDER BY created_at DESC, id DESC"
         );
@@ -66,7 +67,8 @@ impl Store {
         let annotation = connection
             .query_row(
                 "SELECT id, target_kind, target_id, target_name, title, body, status, author,
-                        change_id, resolved_by, created_at, updated_at, author_kind, anchor_json
+                        change_id, resolved_by, created_at, updated_at, author_kind, anchor_json,
+                        plan_id, patch_id
                  FROM annotations WHERE project_id = ?1 AND id = ?2",
                 params![project_id, id],
                 annotation_from_row,

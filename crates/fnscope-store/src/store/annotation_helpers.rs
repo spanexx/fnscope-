@@ -93,6 +93,8 @@ pub(crate) fn annotation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<A
         resolved_by: row.get(9)?,
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+        plan_id: row.get(14)?,
+        patch_id: row.get(15)?,
     })
 }
 

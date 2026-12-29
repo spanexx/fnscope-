@@ -192,10 +192,14 @@ pub(crate) async fn watcher_profile_delete(
     };
     match tokio::task::spawn_blocking(move || store.delete_watcher_profile(&id)).await {
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
-        Ok(Err(error)) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("could not delete the watcher: {error}"),
-        ),
+        Ok(Err(error)) => {
+            let status = if error.to_string().contains("built-in watcher profile") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            error_response(status, format!("could not delete the watcher: {error}"))
+        }
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("watcher delete task failed: {error}"),

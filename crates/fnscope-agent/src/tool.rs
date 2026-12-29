@@ -7,6 +7,7 @@
 
 use crate::permission::{Effect, PermissionGate, PermissionReply};
 use crate::spill;
+use crate::todo_types::TodoWriteArgs;
 use crate::tool_names::resolve_tool_name;
 use crate::tools::{validate_arguments, Tool, ToolCall, ToolResult, ToolSpec};
 use schemars::schema_for;
@@ -14,7 +15,6 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-
 /// Where a tool's effect actually happens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolOrigin {
@@ -652,31 +652,6 @@ impl<'a> ToolDispatcher<'a> {
 
 /// A typed, schema-owning `todo_write` handler.
 pub struct TodoWriteHandler;
-
-#[allow(dead_code)]
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum TodoStatus {
-    Pending,
-    InProgress,
-    Completed,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TodoTaskInput {
-    id: String,
-    title: String,
-    status: TodoStatus,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TodoWriteArgs {
-    tasks: Vec<TodoTaskInput>,
-}
 
 /// Typed schema for `todo_write`.
 pub fn todo_write_spec() -> ToolSpec {

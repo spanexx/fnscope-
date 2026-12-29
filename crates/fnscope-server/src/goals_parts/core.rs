@@ -4,7 +4,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use fnscope_model::{parse_goal_text, PlanRecord};
+use fnscope_model::{goal_areas, parse_goal_text, PlanRecord};
 use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -156,12 +156,16 @@ pub(crate) async fn goal_detail(
     })
     .await;
     match loaded {
-        Ok(Ok((Some(goal), revisions, plans))) => Json(json!({
-            "goal": goal,
-            "revisions": revisions,
-            "plans": plans,
-        }))
-        .into_response(),
+        Ok(Ok((Some(goal), revisions, plans))) => {
+            let areas = goal_areas(&goal);
+            Json(json!({
+                "goal": goal,
+                "areas": areas,
+                "revisions": revisions,
+                "plans": plans,
+            }))
+            .into_response()
+        }
         Ok(Ok((None, _, _))) => error_response(StatusCode::NOT_FOUND, "goal not found".to_owned()),
         Ok(Err(error)) => bad_request(format!("could not read goal: {error}")),
         Err(error) => blocking_error("goal task failed", error),

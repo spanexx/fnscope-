@@ -149,6 +149,7 @@ async fn goal_skill_plan_routes_round_trip_and_map_errors() {
         "Guests reserve rooms, see availability and pay"
     );
     assert_eq!(detail["revisions"].as_array().unwrap().len(), 4);
+    assert!(detail["areas"].as_array().unwrap().len() >= 2);
 
     let skills = call(
         app.clone(),
@@ -230,7 +231,7 @@ async fn goal_skill_plan_routes_round_trip_and_map_errors() {
                     "title": "Reservations plan",
                     "summary": "Schema then draft then code",
                     "patches": [
-                        { "id": "patch_schema", "title": "Add reservation schema", "summary": "dates and guest" },
+                        { "id": "patch_schema", "title": "Add reservation schema", "summary": "dates and guest", "goalRefs": ["Guests reserve rooms"] },
                         { "id": "patch_flow", "title": "Draft create reservation", "dependsOn": ["patch_schema"] }
                     ]
                 })),
@@ -245,6 +246,10 @@ async fn goal_skill_plan_routes_round_trip_and_map_errors() {
     assert_eq!(saved_plan["skillId"], skill_id);
     assert_eq!(saved_plan["patches"].as_array().unwrap().len(), 2);
     assert_eq!(saved_plan["patches"][1]["dependsOn"][0], "patch_schema");
+    assert_eq!(
+        saved_plan["patches"][0]["goalRefs"][0]["quote"],
+        "Guests reserve rooms"
+    );
 
     let bad_plan = call(
         app.clone(),
@@ -259,6 +264,19 @@ async fn goal_skill_plan_routes_round_trip_and_map_errors() {
     )
     .await;
     assert_eq!(bad_plan.status(), StatusCode::BAD_REQUEST);
+    let bad_quote = call(
+        app.clone(),
+        schema_request(
+            "POST",
+            &format!("{base}/plans"),
+            Some(json!({
+                "title": "Bad quote",
+                "patches": [{ "title": "Ghost", "goalRefs": ["Not in the goal"] }]
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(bad_quote.status(), StatusCode::BAD_REQUEST);
 
     let plans = call(
         app.clone(),
@@ -300,6 +318,43 @@ async fn goal_skill_plan_routes_round_trip_and_map_errors() {
     )
     .await;
     assert_eq!(body_json(state).await["activeSkillId"], "builtin-default");
+    let strategy = call(
+        app.clone(),
+        schema_request(
+            "PUT",
+            &format!("{base}/goal-state"),
+            Some(json!({ "activeStrategyId": "surgical-change" })),
+        ),
+    )
+    .await;
+    assert_eq!(strategy.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(strategy).await["activeStrategyId"],
+        "surgical-change"
+    );
+    let bad_strategy = call(
+        app.clone(),
+        schema_request(
+            "PUT",
+            &format!("{base}/goal-state"),
+            Some(json!({ "activeStrategyId": "ghost-flow" })),
+        ),
+    )
+    .await;
+    assert_eq!(bad_strategy.status(), StatusCode::BAD_REQUEST);
+    let listed_strategies = call(
+        app.clone(),
+        schema_request("GET", &format!("/api/strategies?scopeId={scope_id}"), None),
+    )
+    .await;
+    assert_eq!(listed_strategies.status(), StatusCode::OK);
+    let listed_strategies = body_json(listed_strategies).await;
+    assert_eq!(listed_strategies["activeStrategyId"], "surgical-change");
+    assert!(listed_strategies["strategies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == "feature-pipeline"));
 
     let bad_goal = call(
         app.clone(),

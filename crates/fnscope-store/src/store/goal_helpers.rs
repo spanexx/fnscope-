@@ -75,17 +75,19 @@ impl Store {
 
     /// Reads the active goal/skill row or the builtin defaults.
     pub(crate) fn load_goal_state(connection: &Connection, project_id: i64) -> Result<GoalState> {
-        let row: Option<(Option<String>, String)> = connection
+        let row: Option<(Option<String>, String, String)> = connection
             .query_row(
-                "SELECT active_goal_id, active_skill_id FROM project_goal_state WHERE project_id = ?1",
+                "SELECT active_goal_id, active_skill_id, active_strategy_id
+                 FROM project_goal_state WHERE project_id = ?1",
                 [project_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         Ok(match row {
-            Some((active_goal_id, active_skill_id)) => GoalState {
+            Some((active_goal_id, active_skill_id, active_strategy_id)) => GoalState {
                 active_goal_id,
                 active_skill_id,
+                active_strategy_id,
             },
             None => GoalState::default(),
         })
@@ -100,13 +102,20 @@ impl Store {
     ) -> Result<()> {
         connection.execute(
             "INSERT INTO project_goal_state
-             (project_id, active_goal_id, active_skill_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
+             (project_id, active_goal_id, active_skill_id, active_strategy_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(project_id) DO UPDATE SET
                 active_goal_id = excluded.active_goal_id,
                 active_skill_id = excluded.active_skill_id,
+                active_strategy_id = excluded.active_strategy_id,
                 updated_at = excluded.updated_at",
-            params![project_id, state.active_goal_id, state.active_skill_id, now],
+            params![
+                project_id,
+                state.active_goal_id,
+                state.active_skill_id,
+                state.active_strategy_id,
+                now
+            ],
         )?;
         Ok(())
     }
@@ -143,7 +152,8 @@ impl Store {
             return Ok(None);
         };
         let mut statement = connection.prepare(
-            "SELECT id, title, summary, status, schema_ids_json, draft_ids_json, depends_on_json
+            "SELECT id, title, summary, status, schema_ids_json, draft_ids_json, depends_on_json,
+                    goal_refs_json
              FROM plan_patches WHERE project_id = ?1 AND plan_id = ?2 ORDER BY position ASC",
         )?;
         let rows = statement.query_map(params![project_id, plan_id], |row| {
@@ -155,11 +165,12 @@ impl Store {
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
             ))
         })?;
         let mut patches = Vec::new();
         for row in rows {
-            let (id, title, summary, status, schema_ids, draft_ids, depends_on) = row?;
+            let (id, title, summary, status, schema_ids, draft_ids, depends_on, goal_refs) = row?;
             patches.push(PlanPatch {
                 id,
                 title,
@@ -168,6 +179,7 @@ impl Store {
                 schema_ids: parse_string_list(&schema_ids),
                 draft_ids: parse_string_list(&draft_ids),
                 depends_on: parse_string_list(&depends_on),
+                goal_refs: serde_json::from_str(&goal_refs).unwrap_or_default(),
             });
         }
         Ok(Some(PlanRecord {

@@ -3,6 +3,7 @@
 //! Callers use the `Store` facade methods and the exported ledger/artifact types.
 //! Git is not a dependency: fnscope-native artifacts are first-class change records.
 
+mod annotation_plan_links;
 mod artifact_snapshot;
 mod artifacts;
 mod change_blueprints;

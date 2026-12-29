@@ -40,8 +40,9 @@ async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
             get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
         if status == StatusCode::OK
             && current["watchers"].as_array().is_some_and(|rows| {
-                rows.len() == 2
-                    && rows
+                let enabled: Vec<_> = rows.iter().filter(|row| row["enabled"] == true).collect();
+                enabled.len() == 2
+                    && enabled
                         .iter()
                         .all(|row| row["countdown"]["state"] == "running")
             })
@@ -51,7 +52,11 @@ async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let rows = listed["watchers"].as_array().expect("watchers");
+    let all_rows = listed["watchers"].as_array().expect("watchers");
+    let rows: Vec<_> = all_rows
+        .iter()
+        .filter(|row| row["enabled"] == true)
+        .collect();
     assert_eq!(rows.len(), 2);
     for row in rows {
         assert_eq!(row["countdown"]["state"], "running");
@@ -79,7 +84,11 @@ async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
     assert_eq!(pong["paused"], 2, "activity pauses both running countdowns");
 
     let (_, paused) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
-    let rows = paused["watchers"].as_array().expect("watchers");
+    let all_rows = paused["watchers"].as_array().expect("watchers");
+    let rows: Vec<_> = all_rows
+        .iter()
+        .filter(|row| row["enabled"] == true)
+        .collect();
     let mut frozen = None;
     for row in rows {
         assert_eq!(row["countdown"]["state"], "paused");
@@ -92,8 +101,14 @@ async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
     }
     tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     let (_, still) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+    let paused_row = still["watchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["profile"]["id"] == "wat_a")
+        .expect("wat_a row");
     assert_eq!(
-        still["watchers"][0]["countdown"]["remainingSeconds"].as_i64(),
+        paused_row["countdown"]["remainingSeconds"].as_i64(),
         frozen,
         "a paused countdown keeps its frozen remaining time"
     );
@@ -144,7 +159,12 @@ async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
     assert_eq!(body_json(response).await["ok"], true);
 
     let (_, after) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
-    for row in after["watchers"].as_array().expect("watchers") {
+    for row in after["watchers"]
+        .as_array()
+        .expect("watchers")
+        .iter()
+        .filter(|row| row["enabled"] == true)
+    {
         let id = row["profile"]["id"].as_str().expect("id");
         assert!(row.get("countdown").is_none(), "{id} countdown is cleared");
         let expected = if id == "wat_a" {
@@ -219,8 +239,9 @@ async fn watcher_halt_vetoes_other_auto_continue_countdowns() {
             get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
         if status == StatusCode::OK
             && current["watchers"].as_array().is_some_and(|rows| {
-                rows.len() == 2
-                    && rows.iter().all(|row| {
+                let enabled: Vec<_> = rows.iter().filter(|row| row["enabled"] == true).collect();
+                enabled.len() == 2
+                    && enabled.iter().all(|row| {
                         row.get("countdown").is_none() && row["stop"]["reason"] == "halt"
                     })
             })
@@ -230,7 +251,11 @@ async fn watcher_halt_vetoes_other_auto_continue_countdowns() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let rows = listed["watchers"].as_array().expect("watchers");
+    let all_rows = listed["watchers"].as_array().expect("watchers");
+    let rows: Vec<_> = all_rows
+        .iter()
+        .filter(|row| row["enabled"] == true)
+        .collect();
     assert_eq!(rows.len(), 2);
     for row in rows {
         assert!(
@@ -294,7 +319,11 @@ async fn watchers_wake_in_deterministic_profile_order() {
         .into_iter()
         .map(|profile| profile.id)
         .collect();
-    assert_eq!(ids, vec!["z_first".to_owned(), "a_second".to_owned()]);
+    let custom: Vec<String> = ids
+        .into_iter()
+        .filter(|id| !id.starts_with("builtin-"))
+        .collect();
+    assert_eq!(custom, vec!["z_first".to_owned(), "a_second".to_owned()]);
 
     let response = call(
         app,

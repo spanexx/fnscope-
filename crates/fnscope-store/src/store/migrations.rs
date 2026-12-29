@@ -305,6 +305,55 @@ impl Store {
         if !has_anchor_json {
             connection.execute_batch("ALTER TABLE annotations ADD COLUMN anchor_json TEXT;")?;
         }
+        // Schema 34: planning links (goal quotes, strategy and work links). Every
+        // column is additive so existing rows load with empty links/defaults.
+        let columns_for = |table: &str| -> Result<Vec<String>> {
+            Ok(connection
+                .prepare(&format!("PRAGMA table_info({table})"))?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        };
+        for (table, column, ddl) in [
+            (
+                "plan_patches",
+                "goal_refs_json",
+                "ALTER TABLE plan_patches ADD COLUMN goal_refs_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+            (
+                "annotations",
+                "plan_id",
+                "ALTER TABLE annotations ADD COLUMN plan_id TEXT",
+            ),
+            (
+                "annotations",
+                "patch_id",
+                "ALTER TABLE annotations ADD COLUMN patch_id TEXT",
+            ),
+            (
+                "change_blueprints",
+                "plan_id",
+                "ALTER TABLE change_blueprints ADD COLUMN plan_id TEXT",
+            ),
+            (
+                "change_blueprints",
+                "patch_id",
+                "ALTER TABLE change_blueprints ADD COLUMN patch_id TEXT",
+            ),
+            (
+                "change_blueprints",
+                "strategy_id",
+                "ALTER TABLE change_blueprints ADD COLUMN strategy_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "project_goal_state",
+                "active_strategy_id",
+                "ALTER TABLE project_goal_state ADD COLUMN active_strategy_id TEXT NOT NULL DEFAULT 'feature-pipeline'",
+            ),
+        ] {
+            if !columns_for(table)?.iter().any(|name| name == column) {
+                connection.execute_batch(ddl)?;
+            }
+        }
         // Created after the v17 -> v18 rebuild because legacy event/trace tables lack session_id.
         connection.execute_batch(
             r#"
@@ -329,6 +378,7 @@ impl Store {
              FROM opencode_sessions",
             [],
         )?;
+        super::watcher_builtins::seed_builtin_watchers(&connection)?;
         connection.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
