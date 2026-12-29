@@ -93,3 +93,30 @@ Out of scope for this slice (recorded, not forgotten):
   user-owned server command, codegen of route handlers, and per-step request scripts.
 - direct agent tools for the workbench (the routes and UI exist; catalog wiring is a
   follow-up because catalog/permission/model files are at their debt ceilings).
+
+Addendum 2026-12-29 (third slice - Live Operator workspace loop, HUD reply visibility):
+- [agent decision] The workbench embeds no Assistant panel; the floating Live
+  Operator HUD is the only operator surface there (supersedes the earlier
+  "embeds the same assistant/Live Operator panel" note). Opening the full
+  assistant from the HUD raises the docked drawer above the workbench overlay
+  (html[data-api-workbench] fixed z-130) instead of leaving it behind z-88.
+  WHY: the drawer existed in the DOM but was covered by the workbench while the
+  HUD hid itself on drawerOpen, so the transcript path was a dead end.
+  SOURCE: user report "the assistant panel is not available in the API workspace".
+- [agent decision] The HUD keeps its subtle default orb, but a completed reply
+  stays in the expanded reply card until the user dismisses it or asks again
+  (no 6 s timer), the collapsed orb shows a small "Reply" badge, and the reply
+  card offers a Thread toggle showing the last 6 non-empty turns plus a Full
+  assistant link. The reply card/thread live in LiveOperatorReply.tsx.
+  WHY: the user wants to see what the reply was without opening the panel or
+  making the HUD less subtle; LiveOperatorHud is at its modularity ceiling.
+  SOURCE: user request 2026-12-29 ("we should be able to easily see what is the
+  reply ... without making it keeping it as subtle as it is now").
+- [agent decision] Follow-up stack: (2) lean live context index + selection/draft
+  reporting + on-demand listWorkbench filters + omit duplicate server saved
+  summary while live context exists; (3) operator tool guards (capture from
+  grammar, numeric status expected, duplicate-name create guard) and runStep.
+  WHY: full context scales with the workbench and bad capture/assertion/duplicate
+  records slipped through tool validation in the live operator test.
+  SOURCE: user request "flexible ... know it recognizes that we are in the API
+  workspace ... know what we have already ... without bloating the context".

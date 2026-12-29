@@ -81,6 +81,10 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
 
   useEffect(() => {
     if (!getUiState().liveOperatorEnabled) setUiState({ liveOperatorEnabled: true });
+    document.documentElement.dataset.apiWorkbench = 'true';
+    return () => {
+      delete document.documentElement.dataset.apiWorkbench;
+    };
   }, []);
 
   useEffect(() => {

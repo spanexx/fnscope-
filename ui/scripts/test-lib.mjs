@@ -225,6 +225,8 @@ const {
   defaultHudPosition,
   hudPanelLayout,
   hudPresentationText,
+  hudReplyPreview,
+  hudThreadTurns,
   hudVisible,
   isHudDrag,
   latestReply,
@@ -954,6 +956,49 @@ test('live operator presentation reuses the clean spoken summary', () => {
   const long = hudPresentationText('x'.repeat(300));
   assert.equal(long.length, 240);
   assert.ok(long.endsWith('\u2026'));
+});
+
+test('live operator reply surface keeps replies readable and threads bounded', () => {
+  const turns = [
+    { id: 1, role: 'user', content: '  ' },
+    { id: 2, role: 'user', content: 'create the endpoint' },
+    { id: 3, role: 'assistant', content: 'Created **GET /**' },
+    { id: 4, role: 'user', content: 'run it' },
+    { id: 5, role: 'assistant', content: '' },
+    { id: 6, role: 'assistant', content: 'HTTP 200' },
+  ];
+  assert.deepEqual(
+    hudThreadTurns(turns, 3).map((turn) => turn.id),
+    [3, 4, 6]
+  );
+  assert.deepEqual(
+    hudThreadTurns(turns).map((turn) => turn.id),
+    [2, 3, 4, 6]
+  );
+  assert.equal(hudReplyPreview('done\n\nready'), 'done ready');
+  const preview = hudReplyPreview('word '.repeat(100), 40);
+  assert.ok(preview.length <= 40);
+  assert.ok(preview.endsWith('\u2026'));
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const hud = read('src/assistant/LiveOperatorHud.tsx');
+  const reply = read('src/assistant/LiveOperatorReply.tsx');
+  const workbench = read('src/apiworkbench/ApiWorkbench.tsx');
+  const css = read('src/input.css');
+  // Reply card lives in its own black-box module; no six-second auto-dismiss.
+  assert.match(hud, /import \{ HudReplySurface \} from '\.\/LiveOperatorReply'/);
+  assert.match(hud, /<HudReplySurface/);
+  assert.match(hud, /data-live-reply-badge/);
+  assert.match(hud, /setThreadOpen\(\(open\) => !open\)/);
+  assert.equal(hud.includes('setDismissedId(reply.id), 6000'), false);
+  assert.match(reply, /data-live-reply-surface/);
+  assert.match(reply, /data-live-thread-toggle/);
+  assert.match(reply, /aria-label="Dismiss reply"/);
+  assert.match(reply, /data-live-thread/);
+  // The docked assistant is raised above the workbench overlay when opened from the HUD.
+  assert.match(workbench, /document\.documentElement\.dataset\.apiWorkbench = 'true'/);
+  assert.match(css, /html\[data-api-workbench='true'\] \.ws-assistant-dock\[data-open='true'\]/);
+  assert.match(css, /z-index: 130/);
 });
 
 test('live operator reply picks the newest answer and only consent chips', () => {
