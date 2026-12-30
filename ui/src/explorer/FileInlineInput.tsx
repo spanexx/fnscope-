@@ -23,7 +23,7 @@ interface FileInlineInputProps {
   embedded?: boolean;
 }
 
-/** Zed-style inline name input rendered inside the sidebar instead of a modal. */
+/** IDE-style inline name input rendered inside the sidebar instead of a modal. */
 export default function FileInlineInput({
   mode,
   folder,

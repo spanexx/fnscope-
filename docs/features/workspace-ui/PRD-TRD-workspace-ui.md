@@ -327,7 +327,7 @@ before that feature they are simply absent.
   rename); invalid input keeps the field open with an inline error. No initial content prompt.
   Bare names are saved exactly as typed (treated as plain text; the editor offers an extension
   suggestion when content clearly looks like TypeScript/Python/JavaScript/Rust).
-- Module tree is a recursive parent-child file tree (Zed/IDE-style): each top-level folder is
+- Module tree is a recursive parent-child file tree (IDE-style): each top-level folder is
   one expandable node whose subfolders nest underneath (folders before files, alphabetical),
   root files sit at the bottom without a synthetic `(root)` row, and empty folders come from
   `directories`. Folder expansion state and the Explorer scroll offset persist per scope across
@@ -341,7 +341,7 @@ before that feature they are simply absent.
   files only and hides the Entry points / Module tree switch (`showModeSwitch={false}`).
 - The explorer header shows no duplicate New file / New folder buttons; right-clicking the
   explorer (or File menu / `Ctrl+N` / `Alt+N`) is the single entry point.
-- Right-clicking the explorer opens a Zed-style context menu (`data-explorer-context-menu`):
+- Right-clicking the explorer opens an IDE-style context menu (`data-explorer-context-menu`):
   New File (`Ctrl+N`), New Folder (`Alt+N`), Rename/Delete for a file, Find in Folder…,
   Copy Path, Copy Relative Path, Expand All and Collapse All. Folder rows target the folder
   for creation (`data-folder-row`).

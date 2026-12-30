@@ -7,7 +7,7 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
 
 ### Changed
 
-- Module tree is a recursive parent-child file tree like Zed/IDEs: `frontend` is one expandable
+- Module tree is a recursive parent-child file tree like a normal IDE: `frontend` is one expandable
   root with nested `e2e`, `public`, `src` subfolders and files indented beneath; folders sort
   before files, empty directories are included, and `(root)`/flat `frontend/...` rows are gone.
 - Folder expansion and Explorer scroll state persist per scope across unmount/mode switches;
@@ -36,7 +36,7 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
   tooltips, desktop context-menu and page-reload guards.
 - IDE file management (create, rename/move, delete) in the Explorer and detached editors with
   contained `POST /files`, `PATCH /file` and `DELETE /file` routes and rescan updates.
-- Inline Zed-style Explorer naming for New File (`Ctrl+N`), New Folder (`Alt+N`) and Rename,
+- Inline IDE-style Explorer naming for New File (`Ctrl+N`), New Folder (`Alt+N`) and Rename,
   empty-folder creation via `POST /api/scopes/{id}/folders` and `directories` in the file list,
   a right-click explorer context menu, TypeScript/Python/JavaScript/Rust extension hints, and
   `Ctrl/Cmd+Shift+S` Save As.
