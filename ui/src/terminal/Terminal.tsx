@@ -29,6 +29,7 @@ import { desktopInvoke, isDesktopShell } from '../platform/desktop';
 import { promptFor, shortCwd } from './terminalInput';
 import { getUiState, setUiState, subscribeUiState } from '../state/uiState';
 import { PANEL_WINDOW } from '../state/panelRecovery';
+import { useFloatingPanelFrame } from '../components/panelWindowChrome';
 import type { TerminalSessionView, TerminalStatus } from '../types/index';
 import type { TerminalDocument, TerminalTone } from './document';
 import RenderDocument from './RenderDocument';
@@ -158,10 +159,9 @@ export default function Terminal({
   const uiState = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
   const history = uiState.terminalHistory;
   const maximized = uiState.terminalMaximized;
+  const floatingFrame = useFloatingPanelFrame();
   // A closed terminal must not remember the full-workspace flag and reopen huge.
-  useEffect(() => {
-    if (!open && maximized) setUiState({ terminalMaximized: false });
-  }, [open, maximized]);
+  useEffect(() => { if (!open && maximized) setUiState({ terminalMaximized: false }); }, [open, maximized]);
   const terminalTab = uiState.terminalTab;
   const terminalSessionId = uiState.terminalSessionId;
   const [ptySessions, setPtySessions] = useState<TerminalSessionView[]>([]);
@@ -730,7 +730,7 @@ export default function Terminal({
       aria-hidden={!open}
       style={maximized ? undefined : { height }}
     >
-      {!maximized && PANEL_WINDOW !== 'terminal' ? (
+      {!maximized && PANEL_WINDOW !== 'terminal' && !floatingFrame ? (
         <div
           className="ws-terminal-resizer"
           role="separator"
@@ -767,7 +767,7 @@ export default function Terminal({
             onClose={(sessionId) => void closeSession(sessionId)}
           />
         </div>
-        {PANEL_WINDOW === 'terminal' ? null : (
+        {PANEL_WINDOW === 'terminal' || floatingFrame ? null : (
           <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"

@@ -8,16 +8,8 @@ import JsonExplorer from '../components/JsonExplorer';
 import { SelectField, TypeField } from '../components/SelectField';
 import { ADD, CARD, INPUT, LABEL, PILL, TEXTAREA } from '../components/formStyles';
 import { ApiError, createSchema, deleteSchema, updateSchema } from '../api';
-import { PANEL_WINDOW } from '../state/panelRecovery'; import {
-  buildSchemaPayload,
-  constraintPillLabel,
-  draftFromSchema,
-  emptySchemaDraft,
-  formatSchemaReferrers,
-  parsePresetValue,
-  withConstraint,
-  type ConstraintPreset,
-} from './schema';
+import { PANEL_WINDOW } from '../state/panelRecovery'; import { useFloatingPanelFrame } from '../components/panelWindowChrome';
+import { buildSchemaPayload, constraintPillLabel, draftFromSchema, emptySchemaDraft, formatSchemaReferrers, parsePresetValue, withConstraint, type ConstraintPreset } from './schema';
 import type { SchemaField, SchemaRecord, SchemaRelation, ScopeDescriptor } from '../types/index';
 
 interface SchemaInspectorProps {
@@ -70,6 +62,8 @@ export default function SchemaInspector({
   onSaved,
   onDeleted,
 }: SchemaInspectorProps) {
+  const floatingFrame = useFloatingPanelFrame();
+  const hideWindowChrome = PANEL_WINDOW === 'inspector' || floatingFrame;
   const [draft, setDraft] = useState<SchemaRecord>(() =>
     schema ? draftFromSchema(schema) : emptySchemaDraft()
   );
@@ -352,7 +346,7 @@ export default function SchemaInspector({
             targetName={draft.name}
           />
         ) : null}
-        {PANEL_WINDOW === 'inspector' ? null : <IconButton label="Close schema inspector" onClick={onClose}>
+        {hideWindowChrome ? null : <IconButton label="Close schema inspector" onClick={onClose}>
           <X className="h-4 w-4" aria-hidden="true" />
         </IconButton>}
       </div>

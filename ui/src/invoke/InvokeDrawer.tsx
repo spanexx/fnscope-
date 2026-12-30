@@ -1,17 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Boxes,
-  ChevronDown,
-  FlaskConical,
-  Loader2,
-  Maximize2,
-  Minimize2,
-  Play,
-  RotateCcw,
-  SquareTerminal,
-  X,
-  Zap,
-} from 'lucide-react';
+import { Boxes, ChevronDown, FlaskConical, Loader2, Maximize2, Minimize2, Play, RotateCcw, SquareTerminal, X, Zap } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
@@ -26,6 +14,7 @@ import { buildArgsTemplate, formatSignature, parameterSummary, parseArgsInput } 
 import type { ArgsError } from './args';
 import { useInvoke } from './useInvoke';
 import { PANEL_WINDOW } from '../state/panelRecovery';
+import { useFloatingPanelFrame } from '../components/panelWindowChrome';
 export interface InvokeDrawerProps {
   scope: ScopeDescriptor;
   fn: FnRecord;
@@ -203,6 +192,8 @@ export default function InvokeDrawer({
   modeOverride = null,
   onModeChange,
 }: InvokeDrawerProps) {
+  const floatingFrame = useFloatingPanelFrame();
+  const hideWindowChrome = PANEL_WINDOW === 'inspector' || floatingFrame;
   const legacy = compatibility || Boolean(scope.compatibility);
   const mode = modeView(scope, legacy, modeOverride);
   const effectiveMode =
@@ -384,7 +375,7 @@ export default function InvokeDrawer({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
-            {onToggleExpanded && PANEL_WINDOW !== 'inspector' ? (
+            {onToggleExpanded && !hideWindowChrome ? (
               <IconButton
                 label={expanded ? 'Collapse invoke sandbox' : 'Expand invoke sandbox'}
                 size="sm"
@@ -399,7 +390,7 @@ export default function InvokeDrawer({
                 )}
               </IconButton>
             ) : null}
-            {PANEL_WINDOW === 'inspector' ? null : <IconButton label="Close invoke sandbox" size="sm" onClick={onClose}>
+            {hideWindowChrome ? null : <IconButton label="Close invoke sandbox" size="sm" onClick={onClose}>
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>}
           </div>

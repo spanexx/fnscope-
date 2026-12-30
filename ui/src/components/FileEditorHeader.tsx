@@ -23,6 +23,7 @@ export interface FileSourceControlHeaderState {
 import Badge from './Badge';
 import IconButton from './IconButton';
 import { PANEL_WINDOW } from '../state/panelRecovery';
+import { useFloatingPanelFrame } from './panelWindowChrome';
 
 interface FileEditorHeaderProps {
   path: string;
@@ -58,6 +59,8 @@ export default function FileEditorHeader({
   onClose,
   onFocusNode,
 }: FileEditorHeaderProps) {
+  const floatingFrame = useFloatingPanelFrame();
+  const hideWindowChrome = PANEL_WINDOW === 'inspector' || floatingFrame;
   return (
     <div
       className="flex shrink-0 items-center gap-1.5 border-b border-line px-3 py-2"
@@ -159,7 +162,7 @@ export default function FileEditorHeader({
       >
         <Network className="h-3.5 w-3.5" aria-hidden="true" />
       </IconButton>
-      {onToggleDetach ? (
+      {onToggleDetach && !hideWindowChrome ? (
         <IconButton
           label={detached ? 'Dock file editor' : 'Detach file editor'}
           size="sm"
@@ -173,7 +176,7 @@ export default function FileEditorHeader({
           )}
         </IconButton>
       ) : null}
-      {PANEL_WINDOW === 'inspector' ? null : (
+      {hideWindowChrome ? null : (
         <IconButton label="Close file editor" size="sm" onClick={onClose}>
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </IconButton>

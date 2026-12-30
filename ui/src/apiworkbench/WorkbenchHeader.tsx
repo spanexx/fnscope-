@@ -37,16 +37,18 @@ export default function WorkbenchHeader({
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
   return (
     <header className="api-topbar flex shrink-0 items-center gap-3 px-4">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <span className="api-logo">
-          <Waypoints className="h-[15px] w-[15px]" aria-hidden="true" />
-        </span>
-        <span className="font-serif text-[17px] font-semibold tracking-[-0.01em] text-ink">fnscope</span>
-        <span className="api-scope" title="Active scope">
-          {scopeLabel}
-          <ChevronDown className="api-scope-chevron h-3 w-3" aria-hidden="true" />
-        </span>
-      </div>
+      {API_WORKSPACE ? null : (
+        <div className="flex min-w-0 items-center gap-2.5" data-workbench-brand>
+          <span className="api-logo">
+            <Waypoints className="h-[15px] w-[15px]" aria-hidden="true" />
+          </span>
+          <span className="font-serif text-[17px] font-semibold tracking-[-0.01em] text-ink">fnscope</span>
+          <span className="api-scope" title="Active scope">
+            {scopeLabel}
+            <ChevronDown className="api-scope-chevron h-3 w-3" aria-hidden="true" />
+          </span>
+        </div>
+      )}
       <div className="pointer-events-none absolute left-1/2 hidden -translate-x-1/2 items-center md:flex">
         <span className="api-target">
           <span className="api-target-dot" aria-hidden="true" />
