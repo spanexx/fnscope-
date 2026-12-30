@@ -14,7 +14,8 @@ and no way to answer "how does the server behave when many users hit it?".
 - Run a virtual-user load simulation and report throughput, latency percentiles,
   failures, status counts and a plain-English verdict/advice.
 - Persist everything in the local SQLite store keyed by canonical project root.
-- Keep the existing workspace intact: workbench opens from the top bar as an overlay.
+- Keep the existing workspace intact: workbench opens as a detached native window on desktop
+  (the browser lane keeps the full-screen overlay fallback).
 
 ## Non-goals (this slice)
 - Scanning routes from existing frameworks or starting user-owned servers.
@@ -63,8 +64,9 @@ ramp <= 60,000 ms; response bodies truncated at 256 KiB; request timeout 15 s
   failed, `degraded` if p99 > 1000 ms or p95 > 400 ms, else `healthy`.
 
 ## UI
-Full-screen overlay (`[data-api-workbench]`) opened by the top-bar `API workbench`
-button. Tabs: Endpoints, Load, Scenarios, History.
+Detached API workspace window on desktop (`fnscope-panel-api-workbench`, `?workspace=api`), with
+the full-screen overlay (`[data-api-workbench]`) retained as the browser-lane fallback. Tabs:
+Endpoints, Load, Scenarios, History.
 - Endpoints: rail with filter, endpoint rows (method badge, path, auth lock),
   scenarios shortcut list, editable variables; centre builder (method, path, save,
   delete, send, name/description, Params/Auth/Headers/Body/Tests tabs); right
@@ -80,6 +82,19 @@ button. Tabs: Endpoints, Load, Scenarios, History.
 - Auth dialog: profile list (`secretSet`), kind, header/query, write-only secret
   input, save/delete with inline confirm.
 - Base URL and variables persist per scope in localStorage.
+
+### Detached workspace and bounded rail sections (2026-12-30)
+
+- On the desktop shell the API workbench opens as a detached native window
+  (`fnscope-panel-api-workbench`; URL `?workspace=api&scope=<id>&label=<name>`; 1280×860,
+  min 900×600) and focuses the existing window if already open; the browser lane keeps the
+  full-screen overlay fallback. The detached window renders only `ApiWorkbench` and closes
+  through native window close.
+- The Endpoints rail bounds Routes (`max-h-[260px]`), Scenarios (`max-h-[150px]`) and Variables
+  (`max-h-[220px]`); the Scenarios rail bounds the scenario list (`max-h-[260px]`) and Variables
+  (`max-h-[220px]`). Each bounded section uses `RailScroll` with hidden scrollbars and short
+  animated up/down chevrons while more rows exist in that direction, so Scenarios and Variables
+  stay visible below long route lists.
 
 ## Assistant power and live context (2026-12-29 addendum)
 

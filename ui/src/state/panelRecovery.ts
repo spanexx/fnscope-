@@ -41,6 +41,25 @@ export const PANEL_SCOPE =
 /** All detachable panel ids handled by reconciliation. */
 export const DETACHABLE_PANEL_IDS: readonly PanelId[] = ['assistant', 'terminal', 'inspector'];
 
+/** Native window label for the detached API workspace (shares the panel prefix). */
+export const API_WORKSPACE_LABEL = 'fnscope-panel-api-workbench';
+
+/** Parses `?workspace=api&scope=<id>&label=<name>` for a detached API workspace window. */
+export function parseApiWorkspaceWindow(
+  search: string
+): { scopeId: string; scopeLabel: string } | null {
+  const params = new URLSearchParams(search);
+  if (params.get('workspace') !== 'api') return null;
+  const scopeId = (params.get('scope') ?? '').trim();
+  if (!scopeId) return null;
+  const label = (params.get('label') ?? '').trim();
+  return { scopeId, scopeLabel: label || scopeId };
+}
+
+/** Detached API workspace descriptor for this document; null in the main workspace window. */
+export const API_WORKSPACE =
+  typeof window !== 'undefined' ? parseApiWorkspaceWindow(window.location.search) : null;
+
 /** Result of reconciling saved panel modes against open native window labels. */
 export interface PanelRecoveryResult {
   panels: PanelStates;

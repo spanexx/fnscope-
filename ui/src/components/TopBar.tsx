@@ -49,6 +49,7 @@ interface TopBarProps {
   onToggleAssistant: () => void;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
+  onOpenApiWorkbench: () => Promise<boolean> | boolean;
   desktop: boolean;
   openingFolder: boolean;
   onOpenFolder: () => void;
@@ -83,6 +84,7 @@ export default function TopBar({
   onToggleAssistant,
   terminalOpen,
   onToggleTerminal,
+  onOpenApiWorkbench,
   desktop,
   openingFolder,
   onOpenFolder,
@@ -255,7 +257,13 @@ export default function TopBar({
         aria-expanded={apiOpen}
         active={apiOpen}
         disabled={!activeScope}
-        onClick={() => setApiOpen(true)}
+        onClick={() => {
+          void Promise.resolve(onOpenApiWorkbench())
+            .then((opened) => {
+              if (!opened) setApiOpen(true);
+            })
+            .catch(() => setApiOpen(true));
+        }}
         title="Open the API workbench: endpoints, scenarios and load simulation"
       >
         <Waypoints className="h-4 w-4" aria-hidden="true" />

@@ -1,5 +1,6 @@
-import React from 'react';
-import { Lock } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Lock } from 'lucide-react';
+import { apiRailScrollEdges } from './railScroll';
 
 export const panelClass = 'rounded-lg border border-line bg-surface';
 export const inputClass =
@@ -125,3 +126,84 @@ export function IconAction({ label, variant = 'default', size = 'md', loading, c
 
 export const fieldClass = 'api-field';
 export const cardClass = 'api-card';
+
+interface RailScrollProps {
+  children: React.ReactNode;
+  /** Tailwind max-height class keeping the section bounded in the rail. */
+  maxHeightClass?: string;
+  className?: string;
+  dataRailScroll?: string;
+}
+
+/**
+ * Bounded API-rail scroller: hidden scrollbar plus a short animated edge arrow
+ * whenever more rows exist above or below the visible window.
+ */
+export function RailScroll({
+  children,
+  maxHeightClass = '',
+  className = '',
+  dataRailScroll = 'section',
+}: RailScrollProps) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [edges, setEdges] = useState({ up: false, down: false });
+
+  const update = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const next = apiRailScrollEdges(el.scrollTop, el.clientHeight, el.scrollHeight);
+    setEdges((prev) => (prev.up === next.up && prev.down === next.down ? prev : next));
+  }, []);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    for (const child of Array.from(el.children)) observer?.observe(child);
+    const mutations =
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(update) : null;
+    mutations?.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => {
+      el.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      observer?.disconnect();
+      mutations?.disconnect();
+    };
+  }, [update]);
+
+  return (
+    <div className={`relative min-h-0 ${className}`}>
+      <div
+        ref={ref}
+        data-api-rail-scroll={dataRailScroll}
+        onScroll={update}
+        className={`overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${maxHeightClass}`}
+      >
+        {children}
+      </div>
+      {edges.up ? (
+        <div
+          data-api-rail-scroll-hint="up"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 flex h-5 items-start justify-center bg-gradient-to-b from-panel/95 via-panel/55 to-transparent"
+        >
+          <ChevronUp className="h-3 w-3 animate-bounce text-accent motion-reduce:animate-none" />
+        </div>
+      ) : null}
+      {edges.down ? (
+        <div
+          data-api-rail-scroll-hint="down"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 flex h-5 items-end justify-center bg-gradient-to-t from-panel/95 via-panel/55 to-transparent"
+        >
+          <ChevronDown className="h-3 w-3 animate-bounce text-accent motion-reduce:animate-none" />
+        </div>
+      ) : null}
+    </div>
+  );
+}

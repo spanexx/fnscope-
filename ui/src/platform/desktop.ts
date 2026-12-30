@@ -126,10 +126,18 @@ export async function listenPanelClosed(
  * Open one native panel window on the same loopback origin. The caller supplies
  * the full URL so the pop-out can carry its panel id and current focus.
  */
+export interface PanelWindowSize {
+  width?: number;
+  height?: number;
+  minWidth?: number;
+  minHeight?: number;
+}
+
 export async function createPanelWindow(
   label: string,
   url: string,
-  title: string
+  title: string,
+  size: PanelWindowSize = {}
 ): Promise<boolean> {
   const internals = bridge();
   if (!internals) return false;
@@ -139,10 +147,10 @@ export async function createPanelWindow(
         label,
         url,
         title,
-        width: 520,
-        height: 720,
-        minWidth: 320,
-        minHeight: 260,
+        width: size.width ?? 520,
+        height: size.height ?? 720,
+        minWidth: size.minWidth ?? 320,
+        minHeight: size.minHeight ?? 260,
         resizable: true,
         focus: true,
       },

@@ -6,7 +6,7 @@ import ScenarioStepCard from './ScenarioStepCard';
 import VariablesPanel from './VariablesPanel';
 import { setWorkbenchSelection } from './contextBridge';
 import { ResizeHandle, useResizableColumns } from './resizable';
-import { EmptyHint, IconAction, fieldClass } from './ui';
+import { EmptyHint, IconAction, RailScroll, fieldClass } from './ui';
 
 interface Props {
   tabs?: React.ReactNode;
@@ -280,45 +280,49 @@ export default function ScenariosTab({
 
   return (
     <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: `${cols.left}px minmax(0,1fr) ${cols.right}px` }} data-scenarios-tab data-scenario-running={visualRunning ? 'true' : 'false'}>
-      <aside className="api-rail relative flex min-h-0 flex-col gap-2.5 overflow-y-auto p-3">
+      <aside className="api-rail relative flex min-h-0 flex-col gap-2.5 overflow-y-auto p-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {tabs}
-        <div className="relative">
+        <div className="relative shrink-0">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
           <input className={`${fieldClass} !pl-8`} placeholder="Filter scenarios…" value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter scenarios" />
         </div>
-        <div className="flex flex-col gap-0.5" data-scenario-list>
-          {filtered.map((scenario) => {
-            const scenarioReport = reports[scenario.id];
-            return (
-              <button
-                key={scenario.id}
-                type="button"
-                onClick={() => onSelect(scenario.id)}
-                data-scenario-row={scenario.id}
-                className={`api-enter group api-rail-row flex w-full items-start justify-between gap-2 py-2 text-left transition-colors ${
-                  scenario.id === active.id ? 'api-rail-row-active' : 'rounded-r-[8px] hover:bg-raised/50'
-                }`}
-              >
-                <span className="min-w-0">
-                  <span className="block truncate text-[12.5px] font-medium text-ink">{scenario.name}</span>
-                  <span className="block text-[10.5px] text-faint">
-                    {scenario.steps.length} steps{scenarioReport ? ` · ${Math.round(scenarioReport.durationMs)} ms · ${scenarioReport.ok ? 'passed' : 'failed'}` : ' · not run'}
+        <RailScroll maxHeightClass="max-h-[260px]" dataRailScroll="scenarios">
+          <div className="flex flex-col gap-0.5" data-scenario-list>
+            {filtered.map((scenario) => {
+              const scenarioReport = reports[scenario.id];
+              return (
+                <button
+                  key={scenario.id}
+                  type="button"
+                  onClick={() => onSelect(scenario.id)}
+                  data-scenario-row={scenario.id}
+                  className={`api-enter group api-rail-row flex w-full items-start justify-between gap-2 py-2 text-left transition-colors ${
+                    scenario.id === active.id ? 'api-rail-row-active' : 'rounded-r-[8px] hover:bg-raised/50'
+                  }`}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-[12.5px] font-medium text-ink">{scenario.name}</span>
+                    <span className="block text-[10.5px] text-faint">
+                      {scenario.steps.length} steps{scenarioReport ? ` · ${Math.round(scenarioReport.durationMs)} ms · ${scenarioReport.ok ? 'passed' : 'failed'}` : ' · not run'}
+                    </span>
                   </span>
-                </span>
-                {scenarioReport ? (
-                  scenarioReport.ok ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok api-pop" aria-label="Passed" /> : <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err api-pop" aria-label="Failed" />
-                ) : <span className="mt-1 h-3 w-3 shrink-0 rounded-full border border-line-strong" aria-label="Not run" />}
-              </button>
-            );
-          })}
-        </div>
-        <button type="button" onClick={onNew} className="api-dashed-btn" data-new-scenario>
+                  {scenarioReport ? (
+                    scenarioReport.ok ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok api-pop" aria-label="Passed" /> : <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err api-pop" aria-label="Failed" />
+                  ) : <span className="mt-1 h-3 w-3 shrink-0 rounded-full border border-line-strong" aria-label="Not run" />}
+                </button>
+              );
+            })}
+          </div>
+        </RailScroll>
+        <button type="button" onClick={onNew} className="api-dashed-btn shrink-0" data-new-scenario>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           New scenario
         </button>
-        <div className="api-divider mt-1 pt-3">
-          <VariablesPanel baseUrl={baseUrl} variables={variables} onChange={onVariablesChange} />
-        </div>
+        <section className="api-divider mt-1 flex min-h-0 shrink-0 flex-col pt-3" data-api-scenarios-variables-section>
+          <RailScroll maxHeightClass="max-h-[220px]" dataRailScroll="variables">
+            <VariablesPanel baseUrl={baseUrl} variables={variables} onChange={onVariablesChange} />
+          </RailScroll>
+        </section>
         <ResizeHandle side="left" active={cols.dragging === 'left'} onPointerDown={cols.startLeft} onDoubleClick={cols.resetLeft} />
       </aside>
 

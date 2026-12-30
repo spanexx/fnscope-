@@ -122,10 +122,15 @@ const {
   removeQuotedRange,
   toQuotedRanges,
 } = await bundle('src/assistant/quotedRanges.ts', 'quoted-ranges');
-const { panelIdFromWindowLabel, panelWindowLabel, reconcilePanelModes } = await bundle(
+const { API_WORKSPACE_LABEL, panelIdFromWindowLabel, panelWindowLabel, parseApiWorkspaceWindow, reconcilePanelModes } = await bundle(
   'src/state/panelRecovery.ts',
   'panel-recovery'
-);const {
+);
+const { apiRailScrollEdges } = await bundle(
+  'src/apiworkbench/railScroll.ts',
+  'api-rail-scroll'
+);
+const {
   boundaryTrail,
   moduleOfFile,
   resolveScopeBoundary,
@@ -1031,6 +1036,58 @@ test('live operator reply surface keeps replies readable and threads bounded', (
   assert.match(workbench, /document\.documentElement\.dataset\.apiWorkbench = 'true'/);
   assert.match(css, /html\[data-api-workbench='true'\] \.ws-assistant-dock\[data-open='true'\]/);
   assert.match(css, /z-index: 130/);
+});
+
+test('detached API workspace parses its URL and bounded API rails hint scroll', () => {
+  assert.equal(API_WORKSPACE_LABEL, 'fnscope-panel-api-workbench');
+  assert.equal(parseApiWorkspaceWindow('?panel=assistant'), null);
+  assert.equal(parseApiWorkspaceWindow('?workspace=api'), null);
+  assert.deepEqual(
+    parseApiWorkspaceWindow('?workspace=api&scope=project-1&label=Demo%20App'),
+    { scopeId: 'project-1', scopeLabel: 'Demo App' }
+  );
+  assert.deepEqual(parseApiWorkspaceWindow('?workspace=api&scope=scope_x'), {
+    scopeId: 'scope_x',
+    scopeLabel: 'scope_x',
+  });
+
+  assert.deepEqual(apiRailScrollEdges(0, 100, 100), { up: false, down: false });
+  assert.deepEqual(apiRailScrollEdges(0, 100, 240), { up: false, down: true });
+  assert.deepEqual(apiRailScrollEdges(80, 100, 240), { up: true, down: true });
+  assert.deepEqual(apiRailScrollEdges(140, 100, 240), { up: true, down: false });
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const endpoints = read('src/apiworkbench/EndpointsTab.tsx');
+  const scenarios = read('src/apiworkbench/ScenariosTab.tsx');
+  const ui = read('src/apiworkbench/ui.tsx');
+  const app = read('src/App.tsx');
+  const topbar = read('src/components/TopBar.tsx');
+  const desktop = read('src/platform/desktop.ts');
+  const workspaceWindow = read('src/apiworkbench/workspaceWindow.tsx');
+  assert.match(endpoints, /RailScroll/);
+  assert.match(endpoints, /max-h-\[260px\]/);
+  assert.match(endpoints, /data-api-endpoints-routes-section/);
+  assert.match(endpoints, /data-api-endpoints-scenarios-section/);
+  assert.match(endpoints, /data-api-endpoints-variables-section/);
+  assert.match(scenarios, /RailScroll/);
+  assert.match(scenarios, /max-h-\[260px\]/);
+  assert.match(scenarios, /data-api-scenarios-variables-section/);
+  assert.match(ui, /export function RailScroll/);
+  assert.match(ui, /data-api-rail-scroll-hint/);
+  assert.match(ui, /scrollbar-width:none/);
+  assert.match(ui, /animate-bounce/);
+  assert.match(desktop, /PanelWindowSize/);
+  assert.match(desktop, /width: size\.width \?\? 520/);
+  assert.match(app, /openApiWorkspaceWindow/);
+  assert.match(app, /<ApiWorkspaceWindow workspace=\{API_WORKSPACE\}/);
+  assert.match(workspaceWindow, /API_WORKSPACE_LABEL/);
+  assert.match(workspaceWindow, /url\.searchParams\.set\('workspace', 'api'\)/);
+  assert.match(workspaceWindow, /width: 1280, height: 860, minWidth: 900, minHeight: 600/);
+  assert.match(workspaceWindow, /export function ApiWorkspaceWindow/);
+  assert.match(workspaceWindow, /closePanelWindow\(\)/);
+  assert.match(topbar, /onOpenApiWorkbench/);
+  assert.match(topbar, /<ApiWorkbench/);
+  assert.match(topbar, /if \(!opened\) setApiOpen\(true\)/);
 });
 
 test('workbench live context is a bounded index with selection and on-demand detail', () => {
