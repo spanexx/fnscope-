@@ -26,7 +26,7 @@ pub(crate) const FILE_SAVE_BODY_LIMIT_BYTES: usize = MAX_EDITABLE_BYTES * 6 + 64
 /// Query for `GET /api/scopes/{id}/file/content`.
 #[derive(Deserialize)]
 pub(crate) struct FileContentQuery {
-    path: String,
+    pub(crate) path: String,
 }
 
 /// Body for `PUT /api/scopes/{id}/file`.
@@ -52,7 +52,7 @@ enum SaveOutcome {
 }
 
 /// Resolves a scope's canonical workspace root; manifest-only scopes have none.
-fn scope_root(state: &AppState, id: &str) -> Result<(ScopeConfig, PathBuf), Response> {
+pub(crate) fn scope_root(state: &AppState, id: &str) -> Result<(ScopeConfig, PathBuf), Response> {
     if !workspace::is_valid_scope_id(id) {
         return Err(unknown_scope(id));
     }

@@ -34,7 +34,9 @@ export type WorkspaceMessage =
   | { type: 'hello' }
   | { type: 'panel-closed'; panel: string }
   | { type: 'open-session'; sessionId: string }
-  | { type: 'quote-range'; range: QuotedFileRange };
+  | { type: 'quote-range'; range: QuotedFileRange }
+  | { type: 'file-renamed'; from: string; to: string }
+  | { type: 'file-removed'; path: string };
 
 function stringArray(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
@@ -117,6 +119,15 @@ export function normalizeWorkspaceMessage(value: unknown): WorkspaceMessage | nu
   if (record.type === 'quote-range') {
     const range = normalizeQuotedRange(record.range);
     return range ? { type: 'quote-range', range } : null;
+  }
+  if (record.type === 'file-renamed') {
+    const from = typeof record.from === 'string' ? record.from.trim() : '';
+    const to = typeof record.to === 'string' ? record.to.trim() : '';
+    return from && to ? { type: 'file-renamed', from, to } : null;
+  }
+  if (record.type === 'file-removed') {
+    const path = typeof record.path === 'string' ? record.path.trim() : '';
+    return path ? { type: 'file-removed', path } : null;
   }
   if (record.type === 'state') {
     const state = normalizeWorkspaceSnapshot(record.state);

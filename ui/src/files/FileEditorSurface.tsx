@@ -27,6 +27,9 @@ interface FileEditorSurfaceProps {
   onSelect: (id: string) => void;
   onOpenFunction: (id: string) => void;
   onOpenFile: (path: string) => void;
+  onCreateFile?: (path: string, content: string) => Promise<boolean>;
+  onRenameFile?: (path: string, newPath: string) => Promise<boolean>;
+  onDeleteFile?: (path: string) => Promise<boolean>;
   onDirtyChange: (dirty: boolean) => void;
   sourceControl: SourceControlHostController;
 }
@@ -52,6 +55,9 @@ export default function FileEditorSurface({
   onSelect,
   onOpenFunction,
   onOpenFile,
+  onCreateFile,
+  onRenameFile,
+  onDeleteFile,
   onDirtyChange,
   sourceControl,
 }: FileEditorSurfaceProps) {
@@ -114,6 +120,9 @@ export default function FileEditorSurface({
       onSelect={onSelect}
       onOpenFunction={onOpenFunction}
       onOpenFile={onOpenFile}
+      onCreateFile={onCreateFile}
+      onRenameFile={onRenameFile}
+      onDeleteFile={onDeleteFile}
     >
       {editor}
     </FileWorkspacePanel>

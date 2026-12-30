@@ -73,6 +73,20 @@ export function useWorkspaceSync({
         );
         return;
       }
+      if (message.type === 'file-renamed') {
+        window.dispatchEvent(
+          new CustomEvent('fnscope:file-renamed', {
+            detail: { from: message.from, to: message.to },
+          })
+        );
+        return;
+      }
+      if (message.type === 'file-removed') {
+        window.dispatchEvent(
+          new CustomEvent('fnscope:file-removed', { detail: { path: message.path } })
+        );
+        return;
+      }
       const welcome = !syncedRef.current || message.reply === true;
       if (
         !welcome &&

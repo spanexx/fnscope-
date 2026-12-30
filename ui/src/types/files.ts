@@ -38,3 +38,12 @@ export interface FileSaveResponse {
   mtimeMs: number;
   hash: string;
 }
+
+/** Result of renaming or moving one file inside the scope. */
+export interface FileRenameResponse {
+  ok: boolean;
+  path: string;
+  previousPath: string;
+  size: number;
+  mtimeMs: number;
+}

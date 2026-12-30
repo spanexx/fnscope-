@@ -12,6 +12,9 @@ interface FileWorkspacePanelProps {
   onSelect: (id: string) => void;
   onOpenFunction: (id: string) => void;
   onOpenFile: (path: string) => void;
+  onCreateFile?: (path: string, content: string) => Promise<boolean>;
+  onRenameFile?: (path: string, newPath: string) => Promise<boolean>;
+  onDeleteFile?: (path: string) => Promise<boolean>;
   children: React.ReactNode;
 }
 
@@ -26,6 +29,9 @@ export default function FileWorkspacePanel({
   onSelect,
   onOpenFunction,
   onOpenFile,
+  onCreateFile,
+  onRenameFile,
+  onDeleteFile,
   children,
 }: FileWorkspacePanelProps) {
   const [search, setSearch] = useState('');
@@ -45,6 +51,9 @@ export default function FileWorkspacePanel({
           onSelect={onSelect}
           onOpenFunction={onOpenFunction}
           onOpenFile={onOpenFile}
+          onCreateFile={onCreateFile}
+          onRenameFile={onRenameFile}
+          onDeleteFile={onDeleteFile}
           search={search}
           onSearchChange={setSearch}
           searchRef={searchRef}

@@ -113,6 +113,17 @@ const { functionLineRange, revealForFunction } = await bundle(
   'editor-reveal'
 );
 const {
+  checkFilePathInput,
+  fileName,
+  normalizeManagedPath,
+  parentDirectory,
+  renamedOpenFile,
+  shouldCloseOpenFile,
+  suggestNewFilePath,
+  validateNewFilePath,
+  validateRenameTarget,
+} = await bundle('src/files/fileManagement.ts', 'file-management');
+const {
   QUOTED_RANGE_LIMIT,
   mergeQuotedRange,
   normalizeQuotedRange,
@@ -8945,6 +8956,123 @@ test('assistant click-away, HUD tasks dropdown and docked stickers are wired', (
   assert.match(hud, /onToggleTasks=\{\(\) => setPeekOpen\(\(open\) => !open\)\}/);
   assert.match(parts, /export function HudPeekCard/);
   assert.match(hud, /<HudPeekCard ticker=\{ticker\}/);
+});
+
+test('file management helpers and explorer actions create rename delete across windows', () => {
+  assert.equal(normalizeManagedPath('.\\src\\app.ts'), 'src/app.ts');
+  assert.equal(parentDirectory('src/lib/a.ts'), 'src/lib');
+  assert.equal(parentDirectory('README.md'), '');
+  assert.equal(fileName('src/lib/a.ts'), 'a.ts');
+  assert.equal(suggestNewFilePath('src/app.ts'), 'src/new-file.ts');
+  assert.equal(suggestNewFilePath(null), 'new-file.ts');
+
+  assert.deepEqual(checkFilePathInput('src/app.ts'), { ok: true, path: 'src/app.ts' });
+  assert.deepEqual(checkFilePathInput('./src/a.ts'), { ok: true, path: 'src/a.ts' });
+  assert.deepEqual(checkFilePathInput('src\\a.ts'), { ok: true, path: 'src/a.ts' });
+  assert.equal(checkFilePathInput('').ok, false);
+  assert.equal(checkFilePathInput('../escape.ts').ok, false);
+  assert.equal(checkFilePathInput('src/../app.ts').ok, false);
+  assert.equal(checkFilePathInput('/absolute.ts').ok, false);
+  assert.equal(checkFilePathInput('C:\\work\\app.ts').ok, false);
+  assert.equal(checkFilePathInput('src/dir/').ok, false);
+  assert.equal(checkFilePathInput('src//a.ts').ok, false);
+  assert.equal(checkFilePathInput('src/a\0.ts').ok, false);
+  assert.equal(validateNewFilePath('src/a.ts', ['src/a.ts']).ok, false);
+  assert.equal(validateNewFilePath('src/b.ts', ['src/a.ts']).ok, true);
+  assert.equal(validateRenameTarget('src/b.ts', 'src/a.ts', ['src/a.ts']).ok, true);
+  assert.equal(validateRenameTarget('./src/a.ts', 'src/a.ts', ['src/a.ts']).ok, false);
+  assert.equal(validateRenameTarget('src/c.ts', 'src/a.ts', ['src/a.ts', 'src/c.ts']).ok, false);
+  assert.equal(renamedOpenFile('src/a.ts', 'src/a.ts', 'src/b.ts'), 'src/b.ts');
+  assert.equal(renamedOpenFile('src/other.ts', 'src/a.ts', 'src/b.ts'), 'src/other.ts');
+  assert.equal(renamedOpenFile(null, 'src/a.ts', 'src/b.ts'), null);
+  assert.equal(shouldCloseOpenFile('src/a.ts', './src/a.ts'), true);
+  assert.equal(shouldCloseOpenFile('src/other.ts', 'src/a.ts'), false);
+  assert.equal(shouldCloseOpenFile(null, 'src/a.ts'), false);
+
+  assert.deepEqual(normalizeWorkspaceMessage({ type: 'file-renamed', from: ' src/a.ts ', to: 'src/b.ts' }), {
+    type: 'file-renamed',
+    from: 'src/a.ts',
+    to: 'src/b.ts',
+  });
+  assert.equal(normalizeWorkspaceMessage({ type: 'file-renamed', from: '', to: 'src/b.ts' }), null);
+  assert.deepEqual(normalizeWorkspaceMessage({ type: 'file-removed', path: 'src/a.ts' }), {
+    type: 'file-removed',
+    path: 'src/a.ts',
+  });
+  assert.equal(normalizeWorkspaceMessage({ type: 'file-removed', path: ' ' }), null);
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const serverFile = (relative) => readFileSync(join(root, '..', relative), 'utf8');
+  const routing = serverFile('crates/fnscope-server/src/routing.rs');
+  const mutations = serverFile('crates/fnscope-server/src/routes/file_mutation_routes.rs');
+  const fileApi = read('src/files/fileApi.ts');
+  const api = read('src/api.ts');
+  const workspace = read('src/files/useFileWorkspace.ts');
+  const explorer = read('src/explorer/Explorer.tsx');
+  const tree = read('src/explorer/ModuleTree.tsx');
+  const dialog = read('src/explorer/FileActionDialog.tsx');
+  const panel = read('src/files/FileWorkspacePanel.tsx');
+  const surface = read('src/files/FileEditorSurface.tsx');
+  const app = read('src/App.tsx');
+  const sync = read('src/state/panelSync.ts');
+  const syncHook = read('src/state/useWorkspaceSync.ts');
+  const editor = read('src/components/FileEditor.tsx');
+
+  assert.match(routing, /\.post\(create_scope_file\)/);
+  assert.match(routing, /\.patch\(rename_scope_file\)/);
+  assert.match(routing, /\.delete\(delete_scope_file\)/);
+  assert.match(mutations, /create_scope_file/);
+  assert.match(mutations, /rename_scope_file/);
+  assert.match(mutations, /delete_scope_file/);
+  assert.match(mutations, /SAVE_LOCK/);
+  assert.match(mutations, /ensure_parent/);
+  assert.match(mutations, /StatusCode::CONFLICT/);
+  assert.match(mutations, /rescan_file/);
+  assert.match(fileApi, /export async function createScopeFile/);
+  assert.match(fileApi, /export async function renameScopeFile/);
+  assert.match(fileApi, /export async function deleteScopeFile/);
+  assert.match(fileApi, /method: 'POST'/);
+  assert.match(fileApi, /method: 'PATCH'/);
+  assert.match(fileApi, /method: 'DELETE'/);
+  assert.match(api, /createScopeFile, renameScopeFile, deleteScopeFile/);
+  assert.match(workspace, /const createFile = useCallback/);
+  assert.match(workspace, /const renameFile = useCallback/);
+  assert.match(workspace, /const deleteFile = useCallback/);
+  assert.match(workspace, /fnscope:workspace-changed/);
+  assert.match(workspace, /type: 'file-renamed'/);
+  assert.match(workspace, /type: 'file-removed'/);
+  assert.match(workspace, /applyOpenFileRename/);
+  assert.match(workspace, /applyOpenFileRemoval/);
+  assert.match(workspace, /shouldCloseOpenFile/);
+  assert.match(explorer, /data-file-new/);
+  assert.match(explorer, /<FileActionDialog/);
+  assert.match(explorer, /<ConfirmDialog/);
+  assert.match(explorer, /onCreateFile/);
+  assert.match(explorer, /onRenameFile/);
+  assert.match(explorer, /onDeleteFile/);
+  assert.match(tree, /data-file-rename=/);
+  assert.match(tree, /data-file-delete=/);
+  assert.match(dialog, /data-file-dialog/);
+  assert.match(dialog, /data-file-path-input/);
+  assert.match(dialog, /data-file-content-input/);
+  assert.match(dialog, /data-file-dialog-submit/);
+  assert.match(dialog, /validateNewFilePath/);
+  assert.match(dialog, /validateRenameTarget/);
+  assert.match(panel, /onCreateFile=\{onCreateFile\}/);
+  assert.match(panel, /onRenameFile=\{onRenameFile\}/);
+  assert.match(panel, /onDeleteFile=\{onDeleteFile\}/);
+  assert.match(surface, /onCreateFile=\{onCreateFile\}/);
+  assert.match(surface, /onRenameFile=\{onRenameFile\}/);
+  assert.match(surface, /onDeleteFile=\{onDeleteFile\}/);
+  assert.ok((app.match(/onCreateFile=\{createFile\}/g) ?? []).length >= 2);
+  assert.ok((app.match(/onRenameFile=\{renameFile\}/g) ?? []).length >= 2);
+  assert.ok((app.match(/onDeleteFile=\{deleteFile\}/g) ?? []).length >= 2);
+  assert.match(sync, /type: 'file-renamed'; from: string; to: string/);
+  assert.match(sync, /type: 'file-removed'; path: string/);
+  assert.match(syncHook, /fnscope:file-renamed/);
+  assert.match(syncHook, /fnscope:file-removed/);
+  assert.match(editor, /event\.key\.toLowerCase\(\) === 's'/);
+  assert.match(editor, /performSave\(/);
 });
 
 test('markdown preview toggler renders inside markdown file editors', () => {

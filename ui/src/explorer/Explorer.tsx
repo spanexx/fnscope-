@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { FolderTree, Inbox, LogIn, Plus, SearchX } from 'lucide-react';
 import Button from '../components/Button';
+import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
 import { ErrorState, LoadingState } from '../components/StatusState';
 import { formatCount } from '../lib/format';
 import { graphSummary } from '../graph/graph';
 import type { FnGraph, ScopeDescriptor, ScopeFileEntry, ShellStatus } from '../types/index';
+import { fileName, suggestNewFilePath } from '../files/fileManagement';
+import FileActionDialog, { type FileDialogRequest } from './FileActionDialog';
 import FunctionList, { FunctionRow } from './FunctionList';
 import ModuleTree from './ModuleTree';
 import Search from './Search';
@@ -27,6 +30,12 @@ export interface ExplorerProps {
   onSelect: (id: string) => void;
   onOpenFunction?: (id: string) => void;
   onOpenFile?: (path: string) => void;
+  /** Create a file and return true when the server accepted it. */
+  onCreateFile?: (path: string, content: string) => Promise<boolean>;
+  /** Rename/move a file and return true when the server accepted it. */
+  onRenameFile?: (path: string, newPath: string) => Promise<boolean>;
+  /** Delete a file (after the explorer's confirmation) and return true on success. */
+  onDeleteFile?: (path: string) => Promise<boolean>;
   search: string;
   onSearchChange: (value: string) => void;
   searchRef: React.RefObject<HTMLInputElement>;
@@ -53,6 +62,9 @@ export default function Explorer({
   onSelect,
   onOpenFunction,
   onOpenFile,
+  onCreateFile,
+  onRenameFile,
+  onDeleteFile,
   search,
   onSearchChange,
   searchRef,
@@ -64,7 +76,19 @@ export default function Explorer({
 }: ExplorerProps) {
   const [mode, setMode] = useState<ExplorerMode>('entries');
   const [showAll, setShowAll] = useState(false);
+  const [fileDialog, setFileDialog] = useState<FileDialogRequest | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const query = search.trim();
+  const canManageFiles = Boolean(scope && !scope.compatibility && onCreateFile);
+  const existingPaths = files.map((entry) => entry.path);
+  const removeFile = async () => {
+    if (!deleteTarget || !onDeleteFile || deleting) return;
+    setDeleting(true);
+    const removed = await onDeleteFile(deleteTarget);
+    setDeleting(false);
+    if (removed) setDeleteTarget(null);
+  };
 
   useEffect(() => {
     setShowAll(false);
@@ -100,6 +124,22 @@ export default function Explorer({
           inputRef={searchRef}
           disabled={!ready}
         />
+
+        {canManageFiles ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            block
+            className="mt-2"
+            data-file-new
+            onClick={() =>
+              setFileDialog({ mode: 'create', initialPath: suggestNewFilePath(openFile) })
+            }
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            New file
+          </Button>
+        ) : null}
 
         {onAddSchema ? (
           <Button
@@ -231,6 +271,12 @@ export default function Explorer({
             onSelect={onSelect}
             onOpenFunction={onOpenFunction}
             onOpenFile={onOpenFile}
+            onRenameFile={
+              onRenameFile
+                ? (path) => setFileDialog({ mode: 'rename', path })
+                : undefined
+            }
+            onDeleteFile={onDeleteFile ? (path) => setDeleteTarget(path) : undefined}
           />
         ) : (
           <FunctionList
@@ -243,6 +289,36 @@ export default function Explorer({
           />
         )}
       </div>
+      <FileActionDialog
+        request={fileDialog}
+        existingPaths={existingPaths}
+        onClose={() => setFileDialog(null)}
+        onSubmit={async (path, content) => {
+          if (!fileDialog) return false;
+          const accepted =
+            fileDialog.mode === 'rename'
+              ? Boolean(await onRenameFile?.(fileDialog.path, path))
+              : Boolean(await onCreateFile?.(path, content));
+          if (accepted) setFileDialog(null);
+          return accepted;
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={deleteTarget ? `Delete ${fileName(deleteTarget)}` : 'Delete file'}
+        body={
+          <>
+            Delete <span className="font-mono text-ink">{deleteTarget}</span>? This cannot be
+            undone. Open editors for this file will close.
+          </>
+        }
+        confirmLabel="Delete"
+        busy={deleting}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        onConfirm={() => void removeFile()}
+      />
     </div>
   );
 }

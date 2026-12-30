@@ -2,6 +2,7 @@
 import { asNumber, asString, isRecord, requestJsonDetailed } from '../api/http';
 import type {
   FileContentResponse,
+  FileRenameResponse,
   FileSaveResponse,
   ScopeFileEntry,
   ScopeFilesResponse,
@@ -64,6 +65,20 @@ export async function fetchFileContent(
   };
 }
 
+function saveResponse(
+  raw: Record<string, unknown>,
+  fallbackPath: string,
+  fallbackSize: number
+): FileSaveResponse {
+  return {
+    ok: true,
+    path: asString(raw.path, fallbackPath) || fallbackPath,
+    size: Math.max(0, asNumber(raw.size, fallbackSize)),
+    mtimeMs: Math.max(0, asNumber(raw.mtimeMs)),
+    hash: asString(raw.hash),
+  };
+}
+
 /** Saves one file with base-hash optimistic concurrency; 409 keeps its body. */
 export async function saveFileContent(
   scopeId: string,
@@ -80,11 +95,61 @@ export async function saveFileContent(
   if (!isRecord(raw) || raw.ok !== true) {
     throw new SyntaxError(`${url} did not save the file`);
   }
+  return saveResponse(raw, path, content.length);
+}
+
+/** Creates a new file; the server rejects overwriting an existing path with 409. */
+export async function createScopeFile(
+  scopeId: string,
+  path: string,
+  content = ''
+): Promise<FileSaveResponse> {
+  const url = `${fileScopeUrl(scopeId)}/files`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, content }),
+  });
+  if (!isRecord(raw) || raw.ok !== true) {
+    throw new SyntaxError(`${url} did not create the file`);
+  }
+  return saveResponse(raw, path, content.length);
+}
+
+/** Renames or moves one file; target conflicts come back as 409 from the server. */
+export async function renameScopeFile(
+  scopeId: string,
+  path: string,
+  newPath: string
+): Promise<FileRenameResponse> {
+  const url = `${fileScopeUrl(scopeId)}/file`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, newPath }),
+  });
+  if (!isRecord(raw) || raw.ok !== true) {
+    throw new SyntaxError(`${url} did not rename the file`);
+  }
   return {
     ok: true,
-    path: asString(raw.path, path) || path,
-    size: Math.max(0, asNumber(raw.size, content.length)),
+    path: asString(raw.path, newPath) || newPath,
+    previousPath: asString(raw.previousPath, path) || path,
+    size: Math.max(0, asNumber(raw.size)),
     mtimeMs: Math.max(0, asNumber(raw.mtimeMs)),
-    hash: asString(raw.hash),
   };
+}
+
+/** Deletes one file inside the scope. */
+export async function deleteScopeFile(
+  scopeId: string,
+  path: string
+): Promise<{ ok: boolean; path: string }> {
+  const params = new URLSearchParams({ path });
+  const url = `${fileScopeUrl(scopeId)}/file?${params.toString()}`;
+  const raw = await requestJsonDetailed(url, { method: 'DELETE' });
+  if (!isRecord(raw) || raw.ok !== true) {
+    throw new SyntaxError(`${url} did not delete the file`);
+  }
+  return { ok: true, path: asString(raw.path, path) || path };
 }

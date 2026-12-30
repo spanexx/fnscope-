@@ -9,7 +9,7 @@ import {
   requestJsonDetailed,
 } from './api/http';
 export { ApiError } from './api/http';
-export { fetchScopeFiles, fetchFileContent, saveFileContent } from './files/fileApi';
+export { fetchScopeFiles, fetchFileContent, saveFileContent, createScopeFile, renameScopeFile, deleteScopeFile } from './files/fileApi';
 import type {
   AgentEngineDescriptor,
   AgentEnginesResponse,

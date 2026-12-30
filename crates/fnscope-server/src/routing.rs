@@ -187,11 +187,16 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             post(source_control::reject_change_blueprint),
         )
         .route("/api/scopes/{id}/breadcrumbs", get(scoped_breadcrumbs))
-        .route("/api/scopes/{id}/files", get(list_scope_files))
+        .route(
+            "/api/scopes/{id}/files",
+            get(list_scope_files).post(create_scope_file),
+        )
         .route(
             "/api/scopes/{id}/file",
             get(scoped_file)
                 .put(save_scope_file)
+                .patch(rename_scope_file)
+                .delete(delete_scope_file)
                 .layer(DefaultBodyLimit::max(FILE_SAVE_BODY_LIMIT_BYTES)),
         )
         .route(
