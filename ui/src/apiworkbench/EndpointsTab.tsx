@@ -6,7 +6,7 @@ import ResponseView from './ResponseView';
 import VariablesPanel from './VariablesPanel';
 import { setWorkbenchSelection } from './contextBridge';
 import { ResizeHandle, useResizableColumns } from './resizable';
-import { AuthLock, EmptyHint, IconAction, MethodBadge, fieldClass } from './ui';
+import { AuthLock, EmptyHint, IconAction, MethodBadge, RailScroll, fieldClass } from './ui';
 
 interface Props {
   tabs?: React.ReactNode;
@@ -163,60 +163,68 @@ export default function EndpointsTab({
 
   return (
     <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: `${cols.left}px minmax(0,1fr) ${cols.right}px` }} data-endpoints-tab>
-      <aside className="api-rail relative flex min-h-0 flex-col gap-2.5 overflow-y-auto p-3">
+      <aside className="api-rail relative flex min-h-0 flex-col gap-2.5 overflow-y-auto p-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {tabs}
-        <div className="relative">
+        <div className="relative shrink-0">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
           <input className={`${fieldClass} !pl-8`} placeholder="Filter routes…" value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter endpoints" />
         </div>
-        <div className="flex items-center justify-between px-1">
-          <p className="api-label">Routes</p>
-          <IconAction label="New endpoint" size="sm" variant="ghost" onClick={startNew} data-new-endpoint>
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          </IconAction>
-        </div>
-        <div className="flex flex-col gap-0.5" data-endpoint-list>
-          {filtered.map((endpoint) => (
-            <button
-              key={endpoint.id}
-              type="button"
-              onClick={() => applyEndpoint(endpoint)}
-              data-endpoint-row={endpoint.id}
-              className={`api-enter api-rail-row flex items-center gap-2 py-1.5 text-left transition-colors ${
-                endpoint.id === selectedId && !creating ? 'api-rail-row-active' : 'rounded-r-[8px] hover:bg-raised/50'
-              }`}
-            >
-              <MethodBadge method={endpoint.method} />
-              <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink">{endpoint.path}</span>
-              {endpoint.authProfileId ? <AuthLock title="Requires auth profile" /> : null}
-            </button>
-          ))}
-          {filtered.length === 0 ? <EmptyHint>No endpoints yet. Use + to create one.</EmptyHint> : null}
-        </div>
-        <div className="api-divider mt-1 pt-3">
-          <div className="flex items-center justify-between px-1">
+        <section className="flex min-h-0 flex-col" data-api-endpoints-routes-section>
+          <div className="flex shrink-0 items-center justify-between px-1">
+            <p className="api-label">Routes</p>
+            <IconAction label="New endpoint" size="sm" variant="ghost" onClick={startNew} data-new-endpoint>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconAction>
+          </div>
+          <RailScroll maxHeightClass="max-h-[260px]" dataRailScroll="routes">
+            <div className="flex flex-col gap-0.5" data-endpoint-list>
+              {filtered.map((endpoint) => (
+                <button
+                  key={endpoint.id}
+                  type="button"
+                  onClick={() => applyEndpoint(endpoint)}
+                  data-endpoint-row={endpoint.id}
+                  className={`api-enter api-rail-row flex items-center gap-2 py-1.5 text-left transition-colors ${
+                    endpoint.id === selectedId && !creating ? 'api-rail-row-active' : 'rounded-r-[8px] hover:bg-raised/50'
+                  }`}
+                >
+                  <MethodBadge method={endpoint.method} />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink">{endpoint.path}</span>
+                  {endpoint.authProfileId ? <AuthLock title="Requires auth profile" /> : null}
+                </button>
+              ))}
+              {filtered.length === 0 ? <EmptyHint>No endpoints yet. Use + to create one.</EmptyHint> : null}
+            </div>
+          </RailScroll>
+        </section>
+        <section className="api-divider mt-1 flex min-h-0 shrink-0 flex-col pt-3" data-api-endpoints-scenarios-section>
+          <div className="flex shrink-0 items-center justify-between px-1">
             <p className="api-label">Scenarios</p>
             <IconAction label="New scenario" size="sm" variant="ghost" onClick={onNewScenario}>
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </IconAction>
           </div>
-          <div className="mt-1 flex flex-col gap-0.5">
-            {scenarios.map((scenario) => (
-              <button
-                key={scenario.id}
-                type="button"
-                onClick={() => onSelectScenario(scenario.id)}
-                className="flex items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-raised/50"
-              >
-                <span className="truncate">{scenario.name}</span>
-                <span className="font-mono text-[10px] text-faint">{scenario.steps.length} steps</span>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="api-divider mt-1 pt-3">
-          <VariablesPanel baseUrl={baseUrl} variables={variables} onChange={onVariablesChange} />
-        </div>
+          <RailScroll maxHeightClass="max-h-[150px]" dataRailScroll="scenarios" className="mt-1">
+            <div className="flex flex-col gap-0.5">
+              {scenarios.map((scenario) => (
+                <button
+                  key={scenario.id}
+                  type="button"
+                  onClick={() => onSelectScenario(scenario.id)}
+                  className="flex items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-raised/50"
+                >
+                  <span className="truncate">{scenario.name}</span>
+                  <span className="font-mono text-[10px] text-faint">{scenario.steps.length} steps</span>
+                </button>
+              ))}
+            </div>
+          </RailScroll>
+        </section>
+        <section className="api-divider mt-1 flex min-h-0 shrink-0 flex-col pt-3" data-api-endpoints-variables-section>
+          <RailScroll maxHeightClass="max-h-[220px]" dataRailScroll="variables">
+            <VariablesPanel baseUrl={baseUrl} variables={variables} onChange={onVariablesChange} />
+          </RailScroll>
+        </section>
         <ResizeHandle side="left" active={cols.dragging === 'left'} onPointerDown={cols.startLeft} onDoubleClick={cols.resetLeft} />
       </aside>
 

@@ -265,3 +265,19 @@ Remaining accepted notes: HUD dismissed state not persisted across reload; upser
 method string; UI HUD state transitions are covered by source assertions plus live browser probes
 rather than a DOM test harness; full gates run on the top branch (`cargo test --workspace -- --test-threads=1`
 green: 576 server/107 cli/bins/parsers, UI 251, check-ui 291, modularity 743 files, culture OK).
+
+## 2026-12-30 - Detached workspace and bounded rail sections
+
+- `parseApiWorkspaceWindow` accepts `?workspace=api&scope=<id>&label=<name>`, rejects missing
+  scope/other windows, and falls back to scope id when label is empty; `apiRailScrollEdges`
+  reports up/down hints with 1px tolerance.
+- Desktop `openApiWorkspaceWindow` reuses/focuses `fnscope-panel-api-workbench` or creates a
+  detached 1280×860 (min 900×600) window; browser/creation failure falls back to the in-window
+  overlay (`TopBar` keeps the overlay fallback state). The standalone `ApiWorkspaceWindow` renders
+  `ApiWorkbench` alone and closes via `closePanelWindow()`.
+- Endpoints rail: Routes `max-h-[260px]`, Scenarios `max-h-[150px]`, Variables `max-h-[220px]`;
+  Scenarios rail: list `max-h-[260px]`, Variables `max-h-[220px]`; `RailScroll` hides scrollbars
+  and overlays animated ChevronUp/Down hints (`motion-reduce:animate-none`).
+- Gates: `npm --prefix ui test` → 258 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `bash scripts/check-culture.sh` →
+  `CULTURE_OK`; `bash scripts/check-modularity.sh` → `MODULARITY_OK` (782 files, 59 debt entries).

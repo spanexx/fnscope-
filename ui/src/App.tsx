@@ -98,7 +98,9 @@ import {
   listenPanelClosed,
   listPanelWindows,
 } from './platform/desktop';
+import { ApiWorkspaceWindow, openApiWorkspaceWindow } from './apiworkbench/workspaceWindow';
 import {
+  API_WORKSPACE,
   PANEL_SCOPE,
   PANEL_SELECTION,
   PANEL_WINDOW,
@@ -151,6 +153,7 @@ import {
 import { useWorkspacePanelBridge } from './state/useWorkspacePanelBridge';
 import { useQuoteRevealTarget } from './state/useQuoteRevealTarget';
 import { pickInitialScopeId, rememberScopeId, scopeIdKey } from './state/scope';
+import { errorMessage, isAbortError } from './state/errors';
 import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';
 import Terminal from './terminal';
@@ -176,15 +179,6 @@ type GraphLoad =
   | { status: 'loading' }
   | { status: 'ready'; scopeId: string; graph: FnGraph }
   | { status: 'error'; scopeId: string; message: string; detail?: string };
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError';
-}
 
 /** The shared server can gain or lose projects while the window is open. */
 const LIVE_SCOPE_INTERVAL_MS = 3000;
@@ -2968,6 +2962,7 @@ function WorkspaceApp() {
             }
             setUiState({ terminalOpen: !ui.terminalOpen });
           }}
+          onOpenApiWorkbench={() => (scope ? openApiWorkspaceWindow(scope) : false)}
           desktop={isDesktopShell()}
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
@@ -3463,6 +3458,9 @@ function CanvasStatus({
 
 /** App owns providers and the workspace state; main.tsx only mounts it. */
 export default function App() {
+  if (API_WORKSPACE) {
+    return <ApiWorkspaceWindow workspace={API_WORKSPACE} />;
+  }
   return (
     <ThemeProvider>
       <ToastProvider>

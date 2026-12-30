@@ -84,3 +84,22 @@ Files changed:
 - `crates/fnscope-server/src/agent/tools/api_workbench*.rs` - capture/assertion validation,
   duplicate-name create guard, listWorkbench filters, runStep.
 - `ui/scripts/test-lib.mjs` - pure helper tests + HUD reply/drawer source assertions.
+
+## Delivery note - Detached workspace and bounded rail sections (2026-12-30)
+
+- `ui/src/state/panelRecovery.ts`: `API_WORKSPACE_LABEL`, `parseApiWorkspaceWindow`,
+  `API_WORKSPACE` parse `?workspace=api&scope=...&label=...`.
+- `ui/src/platform/desktop.ts`: `createPanelWindow` accepts `PanelWindowSize` (default
+  520×720 preserved); App opens `/` with `workspace=api` at 1280×860 (min 900×600), focuses an
+  existing `fnscope-panel-api-workbench` window, and falls back to the overlay when not on desktop
+  or when native creation fails. App owns `apiOpen` and renders the overlay fallback; TopBar
+  delegates via `onOpenApiWorkbench`; the standalone App branch renders `ApiWorkbench` only.
+- `ui/src/apiworkbench/railScroll.ts` + `RailScroll` in `ui.tsx` bound API rails with hidden
+  scrollbars and animated directional hints. `EndpointsTab` bounds Routes/Scenarios/Variables;
+  `ScenariosTab` bounds the scenario list and Variables; the outer rail hides its scrollbar.
+- `ui/src/state/errors.ts` extracts `errorMessage`/`isAbortError` from App to keep the App line
+  ratchet below its ceiling (`scripts/modularity-debt.txt` tightened 3473 → 3471).
+- `ui/scripts/test-lib.mjs`: pure URL/scroll-edge tests plus source invariants.
+- Verification: `npm --prefix ui test` → 258 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`;
+  `MODULARITY_OK` (782 files, 59 debt entries).
