@@ -304,8 +304,9 @@ function WorkspaceApp() {
   const graphIndexRef = useRef<Map<string, FnRecord> | null>(null);
   const selectFunctionRef = useRef<(id: string) => void>(() => {});
   const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { files: workspaceFiles, filesTruncated, openFile, editorReveal, changeSignal: fileChangeSignal, openFileAt, syncFileTarget, closeFile, confirmDiscard: confirmFileDiscard, setFileDirty, notifyWorkspacePaths } = useFileWorkspace({
+  const { files: workspaceFiles, filesTruncated, openFile, editorReveal, changeSignal: fileChangeSignal, openFileAt, syncFileTarget, closeFile, confirmDiscard: confirmFileDiscard, setFileDirty, notifyWorkspacePaths, createFile, renameFile, deleteFile } = useFileWorkspace({
     scopeId,
+    onNotify: push,
     onOpenFile: () => {
       setAssistantOpen(false);
       if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
@@ -315,7 +316,6 @@ function WorkspaceApp() {
       setDrawerOpen(true); setDrawerExpanded(true);
     },
   });
-
   const panels = ui.panels;
   const stickerClearance = useDrawerClearance(Boolean(openFile && drawerOpen));
   const canPopOut = isDesktopShell();
@@ -2833,7 +2833,7 @@ function WorkspaceApp() {
         scope={scope} openFile={openFile} graph={graph} files={workspaceFiles} filesTruncated={filesTruncated}
         selectedId={selectedId} reveal={editorReveal} changeSignal={fileChangeSignal} detached={detachedFile} canDetach={!PANEL_WINDOW}
         onToggleDetach={toggleFileDetach} onClose={closeDrawer} onFocusNode={applyScopeFocus}
-        onSelect={selectFunction} onOpenFunction={openFunctionInEditor} onOpenFile={openFileAt} onDirtyChange={setFileDirty} sourceControl={sourceControl}
+        onSelect={selectFunction} onOpenFunction={openFunctionInEditor} onOpenFile={openFileAt} onCreateFile={createFile} onRenameFile={renameFile} onDeleteFile={deleteFile} onDirtyChange={setFileDirty} sourceControl={sourceControl}
       />
     ) : draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
       <DraftInspector
@@ -2985,7 +2985,7 @@ function WorkspaceApp() {
           openFile={openFile}
           onSelect={selectFunction}
           onOpenFunction={openFunctionInEditor}
-          onOpenFile={openFileAt}
+          onOpenFile={openFileAt} onCreateFile={createFile} onRenameFile={renameFile} onDeleteFile={deleteFile}
           search={search}
           onSearchChange={setSearch}
           searchRef={searchRef}

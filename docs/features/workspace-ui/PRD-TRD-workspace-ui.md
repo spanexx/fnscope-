@@ -279,6 +279,21 @@ before that feature they are simply absent.
 - In the native desktop shell the browser context menu is suppressed and `F5`/`Mod+R` page
   reloads are blocked so the window behaves like a desktop application rather than a browser tab.
 
+## IDE file management (2026-12-30)
+
+- Additive scoped file mutation routes (all path-contained in the scope root and followed by a
+  rescan with source `"editor"`):
+  - `POST /api/scopes/{id}/files` `{path, content?}` creates a text file (parent dirs created,
+    409 on existing target, rejects binary extensions/NUL/traversal);
+  - `PATCH /api/scopes/{id}/file` `{path, newPath}` renames/moves a file (409 target conflict);
+  - `DELETE /api/scopes/{id}/file?path=` deletes a file only;
+  - existing `GET /files`, `GET /file/content` and `PUT /file` save are unchanged.
+- Explorer provides a `New file` dialog plus per-file hover/context `Rename` and `Delete`
+  actions with confirmation; creating opens the new file, renaming updates an open file path and
+  reveal/dirty state, deleting closes the open editor when it targets that file. Detached editor
+  windows follow rename/delete through `file-renamed`/`file-removed` workspace-sync messages in
+  addition to SSE refresh. Save remains `Ctrl/Cmd+S` and the File menu Save action.
+
 ## References
 
 - `docs/features/workspace-ui/GRILL-workspace-ui.txt`

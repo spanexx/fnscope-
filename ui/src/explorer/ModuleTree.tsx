@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, FileCode, Folder } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileCode, Folder, Pencil, Trash2 } from 'lucide-react';
 import EmptyState from '../components/EmptyState';
 import { formatCount } from '../lib/format';
 import type { FnGraph, ScopeFileEntry } from '../types/index';
@@ -16,6 +16,8 @@ interface ModuleTreeProps {
   onSelect: (id: string) => void;
   onOpenFunction?: (id: string) => void;
   onOpenFile?: (path: string) => void;
+  onRenameFile?: (path: string) => void;
+  onDeleteFile?: (path: string) => void;
 }
 
 /**
@@ -32,6 +34,8 @@ export default function ModuleTree({
   onSelect,
   onOpenFunction,
   onOpenFile,
+  onRenameFile,
+  onDeleteFile,
 }: ModuleTreeProps) {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
@@ -121,7 +125,7 @@ export default function ModuleTree({
                   const hasFunctions = file.functions.length > 0;
                   return (
                     <div key={file.path}>
-                      <div className="flex items-center pl-5 pr-2">
+                      <div className="group flex items-center pl-5 pr-2">
                         {hasFunctions ? (
                           <button
                             type="button"
@@ -166,6 +170,40 @@ export default function ModuleTree({
                             {formatCount(file.functionCount)}
                           </span>
                         </button>
+                        {onRenameFile || onDeleteFile ? (
+                          <span className="ml-1 flex shrink-0 items-center gap-0.5">
+                            {onRenameFile ? (
+                              <button
+                                type="button"
+                                data-file-rename={file.path}
+                                aria-label={`Rename ${file.path}`}
+                                title="Rename file"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  onRenameFile(file.path);
+                                }}
+                                className="grid h-6 w-6 place-items-center rounded text-faint opacity-70 transition-colors hover:bg-wash hover:text-ink group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
+                              >
+                                <Pencil className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            ) : null}
+                            {onDeleteFile ? (
+                              <button
+                                type="button"
+                                data-file-delete={file.path}
+                                aria-label={`Delete ${file.path}`}
+                                title="Delete file"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  onDeleteFile(file.path);
+                                }}
+                                className="grid h-6 w-6 place-items-center rounded text-faint opacity-70 transition-colors hover:bg-err/10 hover:text-err group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            ) : null}
+                          </span>
+                        ) : null}
                       </div>
 
                       {fileOpen
