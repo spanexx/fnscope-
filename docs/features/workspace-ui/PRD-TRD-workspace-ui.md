@@ -365,8 +365,9 @@ before that feature they are simply absent.
   are inside a floating panel so AssistantHeader, Terminal, FileEditorHeader, InvokeDrawer,
   InvokeEmpty, SchemaInspector and DraftInspector hide duplicate close/detach/float/expand
   controls while keeping their content toolbars (tabs, model/status, path/language, fields).
-- Native panel windows (assistant, terminal, inspector, API workspace) use one OS titlebar
-  with decorated, resizable, minimizable, maximizable, closable Tauri windows created through
-  `create_panel_window`; the in-app `TopBar`/sidebar/canvas/provenance are not rendered in
-  panel windows, duplicate in-app close buttons are removed, and the detached API workspace
-  header keeps only API target/base URL/auth/theme/tabs (no duplicate brand/close chrome).
+- Native panel windows (assistant, terminal, inspector, API workspace) are created through
+  Tauri's async-safe `plugin:webview|create_webview_window` path so content always loads, with
+  native decorations on (OS minimize/maximize/close) and one OS titlebar; the in-app
+  `TopBar`/sidebar/canvas/provenance are not rendered in panel windows, duplicate in-app close
+  buttons are removed, and the detached API workspace header keeps only API
+  target/base URL/auth/theme/tabs (no duplicate brand/close chrome).
