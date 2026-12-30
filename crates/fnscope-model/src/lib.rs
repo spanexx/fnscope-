@@ -1560,7 +1560,7 @@ outputs, errors and which schemas they read or mutate). Wire each draft to those
 3. Draft-by-draft: detail ordered steps, validation, branch cases and error paths inside each \
 draft so the behaviour is complete before code exists.\n\
 4. Save the ordered patches with plan.upsert, linking the real schemaIds and draftIds and \
-listing dependsOn patch ids.\n\
+listing dependsOn patch ids; before marking a patch done, attach stored sch_.../dfn_... IDs (after code-first work run workspace.scanProject and backfill the scanned schemaIds/draftIds via plan.upsert).\n\
 5. Gradual code generation: order patches so foundational schemas and drafts land first; only \
 then generate code for one coherent patch at a time, verify it, and move to the next.\n\
 Base every patch on the current approved goal; propose goal edits for approval instead of \

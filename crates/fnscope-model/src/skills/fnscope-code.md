@@ -1,7 +1,6 @@
 # fnscope Code Mode QuickJS Cookbook
 
-Use this before multi-step Code Mode work. Aim for 1-3 `code.run` scripts: build the
-blueprint, write files, then verify or live-test.
+Aim for 1-3 `code.run` scripts: build the blueprint, write files, then verify or live-test.
 
 ## Runtime and hard limits
 - JavaScript only in embedded QuickJS; TypeScript is rejected.
@@ -14,14 +13,14 @@ blueprint, write files, then verify or live-test.
 - Plan mode rejects every `[mut]` call before dispatch. Catch the `FnscopeError`; do not
   retry mutating calls in plan mode.
 - Without a live UI, do not call `ui.*` or `app.*`. In limited access, if a call fails with
-  `permission_unavailable`, stop and tell the user clearly.
+  `permission_unavailable`, stop and report it.
 
 ## Exact return shapes and gotchas
 - `workspace.read_file` returns `{ path, lines, offset, limit, truncated, text, root }`, not
-  a raw string and not `.content`. Read `.text` and check `.truncated`.
-- `workspace.list_dir` returns `{ path, entries }` (directory names end in `/`) and
-  `await fnscope.list()` returns `[{ name, mutating, summary }]` (plan mode omits mutating
-  tools). Check `Array.isArray(...)` before `.map(...)` on those arrays.
+  `.content`. Read `.text` and check `.truncated`.
+- `workspace.list_dir` returns `{ path, entries }` and `await fnscope.list()` returns
+  `[{ name, mutating, summary }]` (plan mode omits mutating tools). Check `Array.isArray(...)`
+  before `.map(...)`.
 - `blueprint.upsertSchema` relations use `kind`, a real `targetSchemaId` (`sch_...`, never a
   name) and `sourceField`. Never send both `field` and `sourceField` on one relation
   (`invalid schema: duplicate field sourceField`).
@@ -72,6 +71,8 @@ try {
 ## Rescans and costs
 - DB-only mutations (`blueprint.*`, `plan.*`, `goal.proposeEdit`) trigger 0 filesystem
   rescans.
+- Done patch links: attach stored `schemaIds`/`draftIds`; code-first work calls
+  `workspace.scanProject` and backfills real ids via `plan.upsert`.
 - Filesystem-mutating calls (`workspace.write_file`, `workspace.patch_file`,
   `workspace.generateCode` with `dryRun: false`, `workspace.invokeFn`, `terminal.run` and
   similar) coalesce into exactly 1 final `GraphChanged` rescan at script exit.

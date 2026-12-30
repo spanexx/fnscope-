@@ -84,6 +84,7 @@ pub fn flow_findings(store: &Store, root: &Path) -> Vec<WatcherFinding> {
                 .to_owned(),
         ));
     }
+    findings.extend(blueprint_link_findings(store, root, plan));
     let changes = store.list_change_blueprints(root, None).unwrap_or_default();
     findings.extend(change_findings(strategy, plan, &plans, &patches, &changes));
     let tasks = store
@@ -97,6 +98,49 @@ pub fn flow_findings(store: &Store, root: &Path) -> Vec<WatcherFinding> {
     findings.extend(patch_work_findings(plan, &changes, &tasks));
     findings.extend(annotation_findings(store, root, &plans, &patches));
     findings
+}
+
+/// Backstop for legacy or externally modified plans: done patches in a project
+/// with stored blueprint records must carry schemaIds or draftIds.
+fn blueprint_link_findings(
+    store: &Store,
+    root: &Path,
+    plan: Option<&PlanRecord>,
+) -> Vec<WatcherFinding> {
+    let Some(plan) = plan else {
+        return Vec::new();
+    };
+    let has_schemas = store
+        .list_schemas(root)
+        .map(|items| !items.is_empty())
+        .unwrap_or(false);
+    let has_drafts = store
+        .list_drafts(root)
+        .map(|items| !items.is_empty())
+        .unwrap_or(false);
+    if !has_schemas && !has_drafts {
+        return Vec::new();
+    }
+    let unlinked: Vec<String> = plan
+        .patches
+        .iter()
+        .filter(|patch| {
+            patch.status == "done" && patch.schema_ids.is_empty() && patch.draft_ids.is_empty()
+        })
+        .map(|patch| patch.id.clone())
+        .collect();
+    if unlinked.is_empty() {
+        return Vec::new();
+    }
+    vec![finding(
+        "warn",
+        "patches-no-blueprint-links".to_owned(),
+        "Done patches have no Blueprint links".to_owned(),
+        format!(
+            "Patch(es) {} are done without schemaIds or draftIds while the Blueprint has stored records. Call blueprint.listSchemas / blueprint.listDrafts (and workspace.scanProject for code-first work), then attach the matching sch_... / dfn_... IDs via plan.upsert.",
+            unlinked.join(", ")
+        ),
+    )]
 }
 
 /// Checks Change Blueprint strategy, plan and patch links against all stored plans.
