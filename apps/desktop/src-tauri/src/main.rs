@@ -72,8 +72,8 @@ fn list_panel_windows(app: AppHandle) -> Vec<String> {
 }
 
 /// Creates a decorated native panel window with normal desktop window controls.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
+#[tauri::command]
 fn create_panel_window(
     app: AppHandle,
     label: String,
