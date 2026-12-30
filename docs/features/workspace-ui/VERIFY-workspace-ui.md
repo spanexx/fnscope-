@@ -236,6 +236,12 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   `package.json` under it (root `empty`, `frontend`, `README.md`); folder/file expansion and
   scroll state round-trip per scope; `npm --prefix ui test` → 267 pass, 0 fail;
   `UI_CHECK_OK (321 source files)`; `MODULARITY_OK (804 files, 59 debt entries)`.
+- Function layer follow-up: browser fresh tab showed `src` → `utils` → `errors.ts`/`strings.ts`
+  expanded with signature rows (`constructor(code: string, details: Record<string, unknown>)`,
+  `slugify(value: string): string`, `format(value: string): string`) immediately; inline input
+  computed `borderColor: rgb(90, 82, 70)`, `boxShadow: none`, parent border `0px` (no glow).
+  Screenshot `10-function-layer-tree.png`; gates 269 pass, `UI_CHECK_OK (322 source files)`,
+  `MODULARITY_OK`, `CULTURE_OK`.
 - Detached/floating chrome: source/unit tests cover `panelWindowTitle`, `create_panel_window`
   flags/title, single floating header (minimize/dock, maximize/restore, close, pop out),
   floating-context duplicate control suppression, and native panel windows omitting

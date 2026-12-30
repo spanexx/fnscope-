@@ -83,11 +83,7 @@ export default function FileInlineInput({
   return (
     <div
       data-explorer-inline-input={mode}
-      className={
-        embedded
-          ? 'rounded-md border border-accent/35 bg-panel/80 p-1'
-          : 'border-b border-accent/30 bg-panel/90 px-2 py-1.5'
-      }
+      className={embedded ? 'p-1' : 'bg-panel/90 px-2 py-1.5'}
     >
       <input
         ref={inputRef}
@@ -113,7 +109,7 @@ export default function FileInlineInput({
         disabled={busy}
         autoComplete="off"
         spellCheck={false}
-        className="h-8 w-full rounded border border-accent/50 bg-surface px-2 font-mono text-[12.5px] text-ink placeholder:text-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/30 disabled:opacity-50"
+        className="h-8 w-full rounded border border-line bg-panel px-2 font-mono text-[12.5px] text-ink placeholder:text-faint focus:border-line-strong focus:outline-none disabled:opacity-50"
       />
       {error ? (
         <p role="alert" data-file-inline-error className="mt-1.5 text-[11.5px] text-err">

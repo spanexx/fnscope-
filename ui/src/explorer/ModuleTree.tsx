@@ -57,10 +57,19 @@ export default function ModuleTree({
   scopeId = '',
 }: ModuleTreeProps) {
   const initial = useMemo(() => readExplorerTreeState(scopeId), [scopeId]);
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
-    () => new Set(initial.folders)
-  );
-  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set(initial.files));
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
+    if (initial.initialized) return new Set(initial.folders);
+    const selectedFile = selectedId
+      ? normalizePath((graph.functions || []).find((fn) => fn.id === selectedId)?.filePath || '')
+      : '';
+    return new Set(selectedFile ? ancestorFolderPaths(selectedFile, false) : []);
+  });
+  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => {
+    if (initial.initialized) return new Set(initial.files);
+    return new Set(
+      (graph.functions || []).map((fn) => normalizePath(fn.filePath)).filter(Boolean)
+    );
+  });
   const tree = useMemo(
     () => buildExplorerFileTree(graph.functions || [], files, directories),
     [graph, files, directories]

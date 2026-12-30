@@ -3,6 +3,7 @@ import { CornerDownRight, LogIn } from 'lucide-react';
 import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import { formatCount } from '../lib/format';
+import { signature } from '../views/helpers';
 import type { FnGraph, FnRecord } from '../types/index';
 import { ENTRY_POINT_LIMIT, entryPointPage } from './entryPoints';
 import { basename } from './grouping';
@@ -60,10 +61,19 @@ export function FunctionRow({
       />
       <span className="min-w-0 flex-1">
         <span
-          className={`block truncate font-mono text-[14px] ${selected ? 'text-accent' : 'text-ink'}`}
+          className={`block truncate font-mono ${
+            indent ? 'text-[12px]' : 'text-[14px]'
+          } ${selected ? 'text-accent' : 'text-ink'}`}
+          title={indent ? signature(fn) : undefined}
         >
-          <HighlightedName name={fn.name} query={query} />
-          <span className="text-faint">()</span>
+          {indent ? (
+            signature(fn)
+          ) : (
+            <>
+              <HighlightedName name={fn.name} query={query} />
+              <span className="text-faint">()</span>
+            </>
+          )}
         </span>
         <span className="mt-0.5 block truncate text-[12px] text-muted">{subtitle}</span>
       </span>

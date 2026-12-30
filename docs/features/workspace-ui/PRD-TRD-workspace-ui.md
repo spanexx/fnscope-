@@ -335,6 +335,11 @@ before that feature they are simply absent.
   `selectedId` changes to a new function, and function rows scroll into view only on a real
   false→true selection transition, so leaving and returning never jumps back to a previously
   focused function after the user collapsed/scrolled away.
+- The folder → file → function hierarchy is restored on first load: before any saved tree
+  state exists, function-bearing files start expanded and the selected function's ancestor
+  folders open, so files show their fnscope function signatures (`name(params): return`,
+  line/steps) immediately; user collapse/expand state persists afterwards. Inline creation
+  inputs use a plain line border with no accent glow/ring.
 - The Explorer has one search field (`#explorer-search`, placeholder `Search functions & files…`)
   that returns matching functions plus repository content matches under Files; there is no
   separate Search in repository button in the sidebar. The detached file-editor explorer shows

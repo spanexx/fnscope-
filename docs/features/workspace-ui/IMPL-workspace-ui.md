@@ -402,6 +402,10 @@ opensrc entry and IMPL update.
   `ModuleTree` restores it on mount, only auto-expands when `selectedId` changes, and
   `FunctionList` scrolls only on false→true selection; `Explorer` restores/saves the scroll
   container. Test count 267.
+- Function layer follow-up: `explorerTreeState` gains an `initialized` flag; on first mount
+  `ModuleTree` expands all function-bearing files plus the selected function's ancestor folders,
+  and `FunctionRow` renders the full `signature(fn)` in indent/module-tree mode. Inline input
+  uses plain `border-line` with no accent glow/ring.
 - Inline input now renders inside the target folder node via `ModuleTree` `inlineFolder` /
   `inlineInput` (nearest-folder fallback) with `FileInlineInput embedded`.
   Removed `ExplorerSearchButton`; the single Explorer search renders `ExplorerSearchResults`
