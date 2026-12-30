@@ -38,6 +38,18 @@ registry, without losing the Cards runner or browser-lane honesty.
 6. Browser lane shows Cards "Desktop only" but PTY tabs work.
 7. `npm test`, `UI_CHECK_OK`, `ui/build.sh`, `check-culture` pass.
 
+## Scope working directory and UI simplification (2026-12-30)
+
+- `POST /api/terminal/sessions` accepts additive optional `scopeId`; `SessionView` echoes the
+  bound `scopeId` when supplied. A loopback-only `GET /api/terminal/scope-cwd?scopeId=` resolves
+  the canonical project root for that scope (400 for missing/unknown scope).
+- When a create omits `cwd`, a supplied `scopeId` starts the shell in that canonical scope root;
+  an explicit `cwd` still wins. Sessions without `scopeId` keep the previous behavior.
+- The terminal header is a single compact row (tabs + add/close), Cards is relabeled `Commands`,
+  and the suggestion popup above the command input is removed for a simpler native-terminal feel.
+- Changing the active scope selects/creates a shell scoped to the new project root; old tabs stay
+  open, and pre-existing sessions without `scopeId` are not reused for a scope.
+
 ## Evidence
 
 `docs/features/terminal-tabs/VERIFY-terminal-tabs.md`.
