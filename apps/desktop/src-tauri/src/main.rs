@@ -71,6 +71,44 @@ fn list_panel_windows(app: AppHandle) -> Vec<String> {
         .collect()
 }
 
+/// Creates a decorated native panel window with normal desktop window controls.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn create_panel_window(
+    app: AppHandle,
+    label: String,
+    url: String,
+    title: String,
+    width: f64,
+    height: f64,
+    min_width: f64,
+    min_height: f64,
+) -> Result<(), String> {
+    if !label.starts_with(PANEL_WINDOW_PREFIX) {
+        return Err("panel windows must use the fnscope panel label prefix".to_owned());
+    }
+    if app.get_webview_window(&label).is_some() {
+        return Ok(());
+    }
+    let parsed = url::Url::parse(&url).map_err(|error| format!("invalid panel URL: {error}"))?;
+    let title = title.trim();
+    let title = if title.is_empty() { "fnscope panel" } else { title };
+    let window = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed))
+        .title(title)
+        .inner_size(width.max(320.0), height.max(260.0))
+        .min_inner_size(min_width.max(240.0), min_height.max(180.0))
+        .resizable(true)
+        .minimizable(true)
+        .maximizable(true)
+        .closable(true)
+        .decorations(true)
+        .focused(true)
+        .build()
+        .map_err(|error| format!("could not create panel window: {error}"))?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
 /// Focuses and unminimizes an open native detachable panel window.
 #[tauri::command]
 fn focus_panel_window(app: AppHandle, label: String) -> bool {
@@ -272,6 +310,7 @@ fn main() {
             load_ui_state,
             save_ui_state,
             list_panel_windows,
+            create_panel_window,
             focus_panel_window,
             terminal_run,
             terminal_start,

@@ -8,7 +8,7 @@ import JsonExplorer from '../components/JsonExplorer';
 import { SelectField, TypeField } from '../components/SelectField';
 import { ADD, CARD, INPUT, LABEL, PILL, TEXTAREA } from '../components/formStyles';
 import { ApiError, createSchema, deleteSchema, updateSchema } from '../api';
-import {
+import { PANEL_WINDOW } from '../state/panelRecovery'; import {
   buildSchemaPayload,
   constraintPillLabel,
   draftFromSchema,
@@ -352,9 +352,9 @@ export default function SchemaInspector({
             targetName={draft.name}
           />
         ) : null}
-        <IconButton label="Close schema inspector" onClick={onClose}>
+        {PANEL_WINDOW === 'inspector' ? null : <IconButton label="Close schema inspector" onClick={onClose}>
           <X className="h-4 w-4" aria-hidden="true" />
-        </IconButton>
+        </IconButton>}
       </div>
 
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">

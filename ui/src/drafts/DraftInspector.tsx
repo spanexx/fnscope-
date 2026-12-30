@@ -6,6 +6,7 @@ import IconButton from '../components/IconButton';
 import { SelectField } from '../components/SelectField';
 import { INPUT, LABEL, TEXTAREA } from '../components/formStyles';
 import { ApiError, createDraft, deleteDraft, updateDraft } from '../api';
+import { PANEL_WINDOW } from '../state/panelRecovery';
 import {
   buildDraftPayload,
   emptyDraft,
@@ -199,9 +200,9 @@ export default function DraftInspector({
             targetName={draft.name}
           />
         ) : null}
-        <IconButton label="Close draft inspector" onClick={onClose}>
+        {PANEL_WINDOW === 'inspector' ? null : <IconButton label="Close draft inspector" onClick={onClose}>
           <X className="h-4 w-4" aria-hidden="true" />
-        </IconButton>
+        </IconButton>}
       </div>
 
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">

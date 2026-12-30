@@ -40,7 +40,7 @@ ui/src/goals/GoalDialog.tsx	1088	size
 ui/src/invoke/InvokeDrawer.tsx	583	size
 ui/src/schemas/SchemaInspector.tsx	834	size
 ui/src/state/uiState.ts	654	size
-ui/src/terminal/Terminal.tsx	1099	size
+ui/src/terminal/Terminal.tsx	1098	size
 ui/src/views/NodeView.tsx	1436	size
 ui/src/views/schema/SchemaLayer.tsx	1192	size
 ui/src/views/SplitSelection.tsx	535	size

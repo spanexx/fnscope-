@@ -155,7 +155,7 @@ const {
   removeQuotedRange,
   toQuotedRanges,
 } = await bundle('src/assistant/quotedRanges.ts', 'quoted-ranges');
-const { API_WORKSPACE_LABEL, panelIdFromWindowLabel, panelWindowLabel, parseApiWorkspaceWindow, reconcilePanelModes } = await bundle(
+const { API_WORKSPACE_LABEL, panelIdFromWindowLabel, panelWindowLabel, panelWindowTitle, parseApiWorkspaceWindow, reconcilePanelModes } = await bundle(
   'src/state/panelRecovery.ts',
   'panel-recovery'
 );
@@ -7200,6 +7200,66 @@ test('detached panels close natively and terminal keeps the PTY interactive', ()
   assert.match(provider, /appendLiveEvent\(/);
   assert.match(provider, /useAssistantWindowSync\(\{/);
   assert.match(provider, /panelWindow: PANEL_WINDOW === 'assistant'/);
+});
+
+test('detached panel windows keep one native header with desktop window controls', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const repoFile = (relative) => readFileSync(join(root, '..', relative), 'utf8');
+  const app = read('src/App.tsx');
+  const desktop = read('src/platform/desktop.ts');
+  const mainRs = repoFile('apps/desktop/src-tauri/src/main.rs');
+  const permissions = repoFile('apps/desktop/src-tauri/permissions/app.toml');
+  const assistantHeader = read('src/assistant/AssistantHeader.tsx');
+  const terminal = read('src/terminal/Terminal.tsx');
+  const editorHeader = read('src/components/FileEditorHeader.tsx');
+  const workbenchHeader = read('src/apiworkbench/WorkbenchHeader.tsx');
+  const invokeEmpty = read('src/invoke/InvokeEmpty.tsx');
+  const invokeDrawer = read('src/invoke/InvokeDrawer.tsx');
+  const schemaInspector = read('src/schemas/SchemaInspector.tsx');
+  const draftInspector = read('src/drafts/DraftInspector.tsx');
+
+  assert.equal(panelWindowTitle('inspector', 'Demo App'), 'fnscope \u00b7 Inspector \u00b7 Demo App');
+  assert.equal(panelWindowTitle('terminal', ''), 'fnscope \u00b7 Terminal');
+  assert.equal(panelWindowTitle('assistant'), 'fnscope \u00b7 Assistant');
+
+  // Panel windows never mount the main shell chrome or a floating frame header.
+  assert.match(app, /topBar=\{PANEL_WINDOW \? null : \(/);
+  assert.match(app, /sidebar=\{PANEL_WINDOW \? null : \(/);
+  assert.match(app, /canvas=\{PANEL_WINDOW \? null : \(/);
+  assert.match(app, /provenance=\{PANEL_WINDOW \? null : \(/);
+  assert.match(app, /panelWindowTitle\(panelId, scopeLabel\)/);
+  assert.match(app, /!PANEL_WINDOW && assistantContent && panels\.assistant\.mode === 'floating'/);
+  assert.match(app, /!PANEL_WINDOW && drawerContent && panels\.inspector\.mode === 'floating'/);
+  assert.match(app, /!PANEL_WINDOW && terminalContent && panels\.terminal\.mode === 'floating'/);
+
+  // Native windows request real decorated desktop controls through Rust and the legacy plugin path.
+  assert.match(desktop, /desktopInvoke\('create_panel_window'/);
+  assert.match(desktop, /decorations: true/);
+  assert.match(desktop, /resizable: true/);
+  assert.match(desktop, /minimizable: true/);
+  assert.match(desktop, /maximizable: true/);
+  assert.match(mainRs, /fn create_panel_window\(/);
+  assert.match(mainRs, /\.title\(title\)/);
+  assert.match(mainRs, /\.resizable\(true\)/);
+  assert.match(mainRs, /\.minimizable\(true\)/);
+  assert.match(mainRs, /\.maximizable\(true\)/);
+  assert.match(mainRs, /\.decorations\(true\)/);
+  assert.match(mainRs, /create_panel_window,/);
+  assert.match(permissions, /"create_panel_window"/);
+
+  // In-window close buttons are omitted; native OS close owns the window lifecycle.
+  assert.match(
+    assistantHeader,
+    /panelMode !== 'window' \? \(\s*<>[\s\S]*?label="Close assistant"[\s\S]*?<\/>\s*\) : null/
+  );
+  assert.match(terminal, /!maximized && PANEL_WINDOW !== 'terminal'/);
+  assert.match(terminal, /PANEL_WINDOW === 'terminal' \? null : \([\s\S]*?aria-label="Close terminal"[\s\S]*?\)\}/);
+  assert.match(editorHeader, /PANEL_WINDOW === 'inspector' \? null : \(\s*<IconButton label="Close file editor"/);
+  assert.match(workbenchHeader, /API_WORKSPACE \? null : \(\s*<IconAction label="Close API workbench"/);
+  assert.match(invokeEmpty, /PANEL_WINDOW === 'inspector' \? null : <IconButton label="Close invoke sandbox"/);
+  assert.match(invokeDrawer, /PANEL_WINDOW === 'inspector' \? null : <IconButton label="Close invoke sandbox"/);
+  assert.match(schemaInspector, /PANEL_WINDOW === 'inspector' \? null : <IconButton label="Close schema inspector"/);
+  assert.match(draftInspector, /PANEL_WINDOW === 'inspector' \? null : <IconButton label="Close draft inspector"/);
 });
 
 test('orphaned native panel windows recover to docked without touching live ones', () => {

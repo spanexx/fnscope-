@@ -27,11 +27,8 @@ import {
 } from '../api';
 import { desktopInvoke, isDesktopShell } from '../platform/desktop';
 import { promptFor, shortCwd } from './terminalInput';
-import {
-  getUiState,
-  setUiState,
-  subscribeUiState,
-} from '../state/uiState';
+import { getUiState, setUiState, subscribeUiState } from '../state/uiState';
+import { PANEL_WINDOW } from '../state/panelRecovery';
 import type { TerminalSessionView, TerminalStatus } from '../types/index';
 import type { TerminalDocument, TerminalTone } from './document';
 import RenderDocument from './RenderDocument';
@@ -733,7 +730,7 @@ export default function Terminal({
       aria-hidden={!open}
       style={maximized ? undefined : { height }}
     >
-      {!maximized ? (
+      {!maximized && PANEL_WINDOW !== 'terminal' ? (
         <div
           className="ws-terminal-resizer"
           role="separator"
@@ -770,55 +767,57 @@ export default function Terminal({
             onClose={(sessionId) => void closeSession(sessionId)}
           />
         </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            aria-pressed={maximized}
-            onClick={() => setUiState({ terminalMaximized: !maximized })}
-            title={maximized ? 'Restore terminal size' : 'Maximize terminal'}
-            aria-label={maximized ? 'Restore terminal size' : 'Maximize terminal'}
-            className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            {maximized ? (
-              <Minimize2 className="h-3 w-3" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="h-3 w-3" aria-hidden="true" />
-            )}
-          </button>
-          {onFloat ? (
+        {PANEL_WINDOW === 'terminal' ? null : (
+          <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              onClick={onFloat}
-              title="Float the terminal over the canvas"
-              aria-label="Float terminal"
-              data-terminal-float
+              aria-pressed={maximized}
+              onClick={() => setUiState({ terminalMaximized: !maximized })}
+              title={maximized ? 'Restore terminal size' : 'Maximize terminal'}
+              aria-label={maximized ? 'Restore terminal size' : 'Maximize terminal'}
               className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
-              <PictureInPicture2 className="h-3 w-3" aria-hidden="true" />
+              {maximized ? (
+                <Minimize2 className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3 w-3" aria-hidden="true" />
+              )}
             </button>
-          ) : null}
-          {canPopOut && onPopOut ? (
+            {onFloat ? (
+              <button
+                type="button"
+                onClick={onFloat}
+                title="Float the terminal over the canvas"
+                aria-label="Float terminal"
+                data-terminal-float
+                className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                <PictureInPicture2 className="h-3 w-3" aria-hidden="true" />
+              </button>
+            ) : null}
+            {canPopOut && onPopOut ? (
+              <button
+                type="button"
+                onClick={onPopOut}
+                title="Pop out to a native window"
+                aria-label="Pop out terminal to a native window"
+                data-terminal-popout
+                className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </button>
+            ) : null}
             <button
               type="button"
-              onClick={onPopOut}
-              title="Pop out to a native window"
-              aria-label="Pop out terminal to a native window"
-              data-terminal-popout
+              onClick={closeTerminal}
+              title="Close terminal (Ctrl+J)"
+              aria-label="Close terminal"
               className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              <X className="h-3 w-3" aria-hidden="true" />
             </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={closeTerminal}
-            title="Close terminal (Ctrl+J)"
-            aria-label="Close terminal"
-            className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <X className="h-3 w-3" aria-hidden="true" />
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       <div

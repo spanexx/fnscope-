@@ -25,7 +25,7 @@ import TraceOutput from './TraceOutput';
 import { buildArgsTemplate, formatSignature, parameterSummary, parseArgsInput } from './args';
 import type { ArgsError } from './args';
 import { useInvoke } from './useInvoke';
-
+import { PANEL_WINDOW } from '../state/panelRecovery';
 export interface InvokeDrawerProps {
   scope: ScopeDescriptor;
   fn: FnRecord;
@@ -384,7 +384,7 @@ export default function InvokeDrawer({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
-            {onToggleExpanded ? (
+            {onToggleExpanded && PANEL_WINDOW !== 'inspector' ? (
               <IconButton
                 label={expanded ? 'Collapse invoke sandbox' : 'Expand invoke sandbox'}
                 size="sm"
@@ -399,9 +399,9 @@ export default function InvokeDrawer({
                 )}
               </IconButton>
             ) : null}
-            <IconButton label="Close invoke sandbox" size="sm" onClick={onClose}>
+            {PANEL_WINDOW === 'inspector' ? null : <IconButton label="Close invoke sandbox" size="sm" onClick={onClose}>
               <X className="h-3.5 w-3.5" aria-hidden="true" />
-            </IconButton>
+            </IconButton>}
           </div>
         </div>
 
