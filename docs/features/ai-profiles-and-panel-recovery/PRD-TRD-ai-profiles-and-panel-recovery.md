@@ -42,6 +42,17 @@ New routes:
 
 `GET /api/agent/catalog` merges the active profile's saved `models` under the profile's name so offline/custom endpoints remain selectable.
 
+### Active provider model resolution (2026-12-30)
+
+- The composer resolves an active profile's models from the live provider catalog returned by
+  `GET /api/agent/catalog` (provider entries not attributed to the saved-profile label),
+  relabels them under the profile name, and prefers them over stale saved `profile.models` ids
+  when the live endpoint reports ids the profile never saved. Saved models remain the fallback
+  when no live provider ids exist and for pending profile-tab previews.
+- The composer trigger and picker share that scoped list so the committed model title and
+  reasoning variants stay consistent; choosing a provider preset or changing the base URL clears
+  the previous provider's ids, and fetching `/models` replaces the saved list.
+
 ## Detachable panel recovery contract
 
 - `ui/src/lib/panelRecovery.ts` defines `panelWindowLabel`, `panelIdFromWindowLabel`, and `reconcilePanelModes(panels, openLabels)`.

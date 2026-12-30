@@ -45,6 +45,17 @@ Status: Implemented (2026-12-24); origin pack reconstructed post-edit at operato
 - `docs/contract/rust-api.md` — added §56 documenting provider profiles and `/api/ai/profiles*` routes.
 - `docs/features/ai-profiles-and-panel-recovery/{GRILL,PRD-TRD,IMPL}-ai-profiles-and-panel-recovery.md/.txt` — this pack.
 
+### Delivery notes
+
+- **2026-12-30 — active provider consistency (drift D-112).** New `ui/src/ai/profileModels.ts`
+  (`profileModelOptions`, `composerPickerModels`) resolves the active profile against the live
+  provider catalog and prefers live ids over stale saved ids, keeping offline saved fallback and
+  pending-tab previews. `ui/src/ai/ModelBrowser.tsx` and `ui/src/ai/ComposerModelControl.tsx`
+  resolve the selected option from the scoped list so title/reasoning match the picker.
+  `ui/src/ai/profiles.ts` clears old ids on preset switch/base-URL edit and replaces fetched
+  models; `ui/src/ai/ProviderProfilesPanel.tsx` uses those pure helpers. Verification recorded in
+  `docs/drift.md` D-112.
+
 ## Deviations & surface honesty
 
 - Origin pack was written after initial code edits (reconstructed from session evidence) and explicitly labelled as such.

@@ -37,6 +37,8 @@ import {
 } from './settingsUi';
 import {
   PROVIDER_PRESETS,
+  applyFetchedModels,
+  applyProviderBaseUrl,
   applyProviderPreset,
   emptyProviderDraft,
   findActiveProfile,
@@ -201,14 +203,7 @@ export default function ProviderProfilesPanel({
         setNotice('Endpoint answered, but returned no models.');
         return;
       }
-      setDraft((previous) => {
-        const merged = mergeProfileModels(previous.models, fetchedIds);
-        return {
-          ...previous,
-          models: merged,
-          model: previous.model || fetchedIds[0] || '',
-        };
-      });
+      setDraft((previous) => applyFetchedModels(previous, fetchedIds));
       setModelQuery('');
       setShowAllModels(false);
       if (result.profile && settings) {
@@ -554,7 +549,9 @@ export default function ProviderProfilesPanel({
               <input
                 type="url"
                 value={draft.baseUrl}
-                onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })}
+                onChange={(event) =>
+                  setDraft((previous) => applyProviderBaseUrl(previous, event.target.value))
+                }
                 placeholder="https://api.openai.com/v1"
                 spellCheck={false}
                 autoComplete="url"

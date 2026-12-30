@@ -21,7 +21,7 @@ crates/fnscope-core/src/scope_boundary.rs	600	size
 crates/fnscope-enrich/src/lib.rs	1307	size
 crates/fnscope-model/src/lib.rs	3155	size
 ui/src/ai/AiSettingsDialog.tsx	1133	size
-ui/src/ai/ProviderProfilesPanel.tsx	817	size
+ui/src/ai/ProviderProfilesPanel.tsx	814	size
 ui/src/annotations/AnnotationsContext.tsx	574	size
 ui/src/annotations/AnnotationsPanel.tsx	609	size
 ui/src/api.ts	3091	size
