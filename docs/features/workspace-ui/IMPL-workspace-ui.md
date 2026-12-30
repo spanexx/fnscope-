@@ -407,3 +407,16 @@ opensrc entry and IMPL update.
   Removed `ExplorerSearchButton`; the single Explorer search renders `ExplorerSearchResults`
   (function matches + debounced `/search` content matches under Files). `FileWorkspacePanel`
   passes `showModeSwitch={false}` so detached file-editor explorers show only the file tree.
+
+### 2026-12-30 — single floating/native panel window chrome (D-128)
+
+- New `components/panelWindowChrome.tsx` (`FloatingPanelFrameProvider` / `useFloatingPanelFrame`);
+  `DetachablePanel` owns one header (pop out, minimize/dock, maximize/restore with saved bounds,
+  close) and wraps children in the floating context. Child headers hide duplicate window
+  controls only while keeping toolbars.
+- `apps/desktop/src-tauri/src/main.rs` adds `create_panel_window` with explicit
+  decorated/resizable/minimizable/maximizable/closable flags and useful titles
+  (`panelWindowTitle` in `state/panelRecovery.ts`); `platform/desktop.ts` falls back to the
+  plugin window with the same flags for older desktop binaries. App panel windows omit
+  `TopBar`, sidebar, canvas and provenance authoritatively; detached API workspace hides
+  duplicate brand/close chrome.

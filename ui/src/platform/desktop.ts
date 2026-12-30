@@ -141,6 +141,22 @@ export async function createPanelWindow(
 ): Promise<boolean> {
   const internals = bridge();
   if (!internals) return false;
+  // The Rust command owns the explicit native chrome flags; the plugin call
+  // keeps older desktop binaries working with the same decorated controls.
+  try {
+    await desktopInvoke('create_panel_window', {
+      label,
+      url,
+      title,
+      width: size.width ?? 520,
+      height: size.height ?? 720,
+      minWidth: size.minWidth ?? 320,
+      minHeight: size.minHeight ?? 260,
+    });
+    return true;
+  } catch {
+    // Older desktop binaries predate create_panel_window; fall through.
+  }
   try {
     await internals.invoke('plugin:webview|create_webview_window', {
       options: {
@@ -151,7 +167,11 @@ export async function createPanelWindow(
         height: size.height ?? 720,
         minWidth: size.minWidth ?? 320,
         minHeight: size.minHeight ?? 260,
+        decorations: true,
         resizable: true,
+        minimizable: true,
+        maximizable: true,
+        closable: true,
         focus: true,
       },
     });

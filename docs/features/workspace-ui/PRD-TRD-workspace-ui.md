@@ -351,3 +351,17 @@ before that feature they are simply absent.
   same JSON body allowance as save.
 - `Ctrl/Cmd+Shift+S` and File → Save active file as… open the save picker (`showSaveFilePicker`)
   with a download fallback so a file can be copied to another computer location.
+
+## Detached and floating panel window chrome (2026-12-30)
+
+- Floating `DetachablePanel` windows have one window header with normal desktop controls:
+  Pop out, Minimize to dock, Maximize/Restore (16px viewport margin, saved bounds preserved)
+  and Close, plus drag/resize. A `FloatingPanelFrameProvider` context tells child tools they
+  are inside a floating panel so AssistantHeader, Terminal, FileEditorHeader, InvokeDrawer,
+  InvokeEmpty, SchemaInspector and DraftInspector hide duplicate close/detach/float/expand
+  controls while keeping their content toolbars (tabs, model/status, path/language, fields).
+- Native panel windows (assistant, terminal, inspector, API workspace) use one OS titlebar
+  with decorated, resizable, minimizable, maximizable, closable Tauri windows created through
+  `create_panel_window`; the in-app `TopBar`/sidebar/canvas/provenance are not rendered in
+  panel windows, duplicate in-app close buttons are removed, and the detached API workspace
+  header keeps only API target/base URL/auth/theme/tabs (no duplicate brand/close chrome).

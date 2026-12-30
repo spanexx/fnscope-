@@ -6,6 +6,8 @@ import EmptyState from '../components/EmptyState';
 import IconButton from '../components/IconButton';
 import { LoadingState } from '../components/StatusState';
 import { isLiveMode, liveRunnerLabel } from './invokeMode';
+import { PANEL_WINDOW } from '../state/panelRecovery';
+import { useFloatingPanelFrame } from '../components/panelWindowChrome';
 import { runShortcutHint } from '../state/shortcuts';
 import type { ScopeDescriptor, ShellStatus } from '../types/index';
 
@@ -26,6 +28,8 @@ export default function InvokeEmpty({
   status,
   onClose,
 }: InvokeEmptyProps) {
+  const floatingFrame = useFloatingPanelFrame();
+  const hideWindowChrome = PANEL_WINDOW === 'inspector' || floatingFrame;
   const legacy = compatibility || Boolean(scope?.compatibility);
   const route = scope
     ? legacy
@@ -104,9 +108,9 @@ export default function InvokeEmpty({
           <span className="truncate text-[14px] font-medium text-ink">Invoke sandbox</span>
           <Badge tone={modeTone}>{modeLabel}</Badge>
         </div>
-        <IconButton label="Close invoke sandbox" size="sm" onClick={onClose}>
+        {hideWindowChrome ? null : <IconButton label="Close invoke sandbox" size="sm" onClick={onClose}>
           <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </IconButton>
+        </IconButton>}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-3">

@@ -6,6 +6,8 @@ import IconButton from '../components/IconButton';
 import { SelectField } from '../components/SelectField';
 import { INPUT, LABEL, TEXTAREA } from '../components/formStyles';
 import { ApiError, createDraft, deleteDraft, updateDraft } from '../api';
+import { PANEL_WINDOW } from '../state/panelRecovery';
+import { useFloatingPanelFrame } from '../components/panelWindowChrome';
 import {
   buildDraftPayload,
   emptyDraft,
@@ -63,6 +65,8 @@ export default function DraftInspector({
   onSaved,
   onDeleted,
 }: DraftInspectorProps) {
+  const floatingFrame = useFloatingPanelFrame();
+  const hideWindowChrome = PANEL_WINDOW === 'inspector' || floatingFrame;
   const [draft, setDraft] = useState<DraftFnRecord>(() =>
     source ? cloneDraft(source) : emptyDraft()
   );
@@ -199,9 +203,9 @@ export default function DraftInspector({
             targetName={draft.name}
           />
         ) : null}
-        <IconButton label="Close draft inspector" onClick={onClose}>
+        {hideWindowChrome ? null : <IconButton label="Close draft inspector" onClick={onClose}>
           <X className="h-4 w-4" aria-hidden="true" />
-        </IconButton>
+        </IconButton>}
       </div>
 
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">

@@ -72,6 +72,13 @@ export function panelWindowLabel(panelId: PanelId): string {
   return `${PANEL_WINDOW_PREFIX}${panelId}`;
 }
 
+/** Human title for a detached panel window; includes the active scope when known. */
+export function panelWindowTitle(panelId: PanelId, scopeLabel?: string | null): string {
+  const panel = panelId === 'inspector' ? 'Inspector' : panelId === 'terminal' ? 'Terminal' : 'Assistant';
+  const scope = (scopeLabel ?? '').trim();
+  return scope ? `fnscope \u00b7 ${panel} \u00b7 ${scope}` : `fnscope \u00b7 ${panel}`;
+}
+
 /** Extracts the detachable panel id from a native window label, if it matches. */
 export function panelIdFromWindowLabel(label: string): PanelId | null {
   if (!label.startsWith(PANEL_WINDOW_PREFIX)) return null;

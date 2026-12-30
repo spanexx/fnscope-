@@ -140,12 +140,10 @@ export default function AssistantHeader({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
-
   const togglePopover = () => {
     setExportMenu(false);
     setOpen((current) => !current);
   };
-
   const detachLabel = canPopOut && onPopOut ? 'Detach assistant' : 'Float assistant';
   const detachAction = canPopOut && onPopOut ? onPopOut : onFloat;
   const versionLabel = engineVersionLabel(engineVersion);
@@ -213,26 +211,28 @@ export default function AssistantHeader({
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          {panelMode !== 'window' ? (
-            <IconButton
-              label={detachLabel}
-              size="sm"
-              disabled={!detachAction}
-              onClick={detachAction}
-              title={
-                detachAction
-                  ? canPopOut && onPopOut
-                    ? 'Detach into a native window'
-                    : 'Float the assistant over the canvas'
-                  : 'Close the separate window to detach again'
-              }
-            >
-              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </IconButton>
+          {panelMode === 'docked' ? (
+            <>
+              <IconButton
+                label={detachLabel}
+                size="sm"
+                disabled={!detachAction}
+                onClick={detachAction}
+                title={
+                  detachAction
+                    ? canPopOut && onPopOut
+                      ? 'Detach into a native window'
+                      : 'Float the assistant over the canvas'
+                    : 'Close the separate window to detach again'
+                }
+              >
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </IconButton>
+              <IconButton label="Close assistant" size="sm" onClick={onClose}>
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </IconButton>
+            </>
           ) : null}
-          <IconButton label="Close assistant" size="sm" onClick={onClose}>
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </IconButton>
         </div>
 
         {open ? (

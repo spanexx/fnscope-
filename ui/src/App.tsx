@@ -105,15 +105,13 @@ import {
   PANEL_SELECTION,
   PANEL_WINDOW,
   panelIdFromWindowLabel,
-  panelWindowLabel,
+  panelWindowLabel, panelWindowTitle,
   reconcilePanelModes,
 } from './state/panelRecovery';
 import { indexFunctions, resolveDefaultFunctionId } from './graph/graph';
-import {
-  SourceControlHost, useCanvasChangeSync, useSourceControlHost, changeMarksFromEvent,
+import { SourceControlHost, useCanvasChangeSync, useSourceControlHost, changeMarksFromEvent,
   changeSourceLabel, clearJustUpdated, marksFromChanges, mergeChangeMarks,
-  parseGraphChanged, type ChangeMark,
-} from './source-control';
+  parseGraphChanged, type ChangeMark } from './source-control';
 import type { NodeDirection } from './views/nodeViewModel';
 import { buildSchemaPayload, normalizeSchemaRecord, schemaListsEqual } from './schemas/schema';
 import type { FunctionSchemaLink } from './schemas/schemaLinks';
@@ -384,14 +382,16 @@ function WorkspaceApp() {
           url.searchParams.set('id', selectedId);
         }
       }
+      const scopeLabel = boot.status === 'ready'
+        ? boot.list.scopes.find((entry) => entry.id === scopeId)?.label : undefined;
       const opened = await createPanelWindow(
         label,
         url.toString(),
-        `fnscope · ${panelId}`
+        panelWindowTitle(panelId, scopeLabel)
       );
       if (opened) updatePanel(panelId, { mode: 'window' });
     },
-    [canPopOut, scopeId, draftSelectedIds, schemaSelectedIds, selectedId, openFile, updatePanel]
+    [canPopOut, scopeId, draftSelectedIds, schemaSelectedIds, selectedId, openFile, updatePanel, boot]
   );
 
   // A pop-out window renders one panel only; the data hooks still run.
@@ -2928,7 +2928,7 @@ function WorkspaceApp() {
       <AnnotationsProvider scope={scope}>
       <>
       <AppShell
-        topBar={
+        topBar={PANEL_WINDOW ? null : (
         <TopBar
           scopes={scopes}
           activeScope={scope}
@@ -2975,8 +2975,8 @@ function WorkspaceApp() {
               : undefined
           }
         />
-      }
-      sidebar={
+      )}
+      sidebar={PANEL_WINDOW ? null : (
         <Explorer
           graph={graph}
           files={workspaceFiles}
@@ -2995,8 +2995,8 @@ function WorkspaceApp() {
           onRetry={requestReload}
           onAddSchema={scope && !scope.compatibility ? addSchema : undefined}
         />
-      }
-      canvas={
+      )}
+      canvas={PANEL_WINDOW ? null : (
         <div data-workspace-canvas className="flex h-full min-h-0 flex-col">
           <ScopeTrailBar
             boundary={scopeBoundary}
@@ -3130,7 +3130,7 @@ function WorkspaceApp() {
         )}
           </div>
         </div>
-      }
+      )}
       assistant={panelDocked('assistant') ? assistantContent : null}
       assistantOpen={
         Boolean(scope) &&
@@ -3169,7 +3169,7 @@ function WorkspaceApp() {
         ) : null
       }
       drawerOpen={drawerOpen && (panels.inspector.mode === 'docked' || PANEL_WINDOW === 'inspector')}
-      provenance={
+      provenance={PANEL_WINDOW ? null : (
         <ProvenanceStrip
           status={status}
           scope={scope}
@@ -3180,7 +3180,7 @@ function WorkspaceApp() {
           onToggleLiveOperator={toggleLiveOperator}
           {...sourceControl.stripProps}
         />
-      }
+      )}
       terminal={panelDocked('terminal') ? terminalContent : null}
         sidebarOpen={sidebarOpen}
         sidebarWidth={ui.sidebarWidth}

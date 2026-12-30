@@ -155,7 +155,7 @@ const {
   removeQuotedRange,
   toQuotedRanges,
 } = await bundle('src/assistant/quotedRanges.ts', 'quoted-ranges');
-const { API_WORKSPACE_LABEL, panelIdFromWindowLabel, panelWindowLabel, parseApiWorkspaceWindow, reconcilePanelModes } = await bundle(
+const { API_WORKSPACE_LABEL, panelIdFromWindowLabel, panelWindowLabel, panelWindowTitle, parseApiWorkspaceWindow, reconcilePanelModes } = await bundle(
   'src/state/panelRecovery.ts',
   'panel-recovery'
 );
@@ -7180,7 +7180,7 @@ test('detached panels close natively and terminal keeps the PTY interactive', ()
     app,
     /onMoveToBackground=\{\(\) => \{[\s\S]*?PANEL_WINDOW === 'assistant'[\s\S]*?closePanelWindow/
   );
-  assert.match(header, /panelMode !== 'window' \?/);
+  assert.match(header, /panelMode === 'docked' \?/);
   assert.equal(header.includes('hidden={panelMode'), false);
   assert.match(terminal, /autoFocus\?: boolean/);
   assert.match(terminal, /window\.addEventListener\('pagehide', onPageHide\)/);
@@ -7200,6 +7200,126 @@ test('detached panels close natively and terminal keeps the PTY interactive', ()
   assert.match(provider, /appendLiveEvent\(/);
   assert.match(provider, /useAssistantWindowSync\(\{/);
   assert.match(provider, /panelWindow: PANEL_WINDOW === 'assistant'/);
+});
+
+test('detached panel windows keep one native header with desktop window controls', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const repoFile = (relative) => readFileSync(join(root, '..', relative), 'utf8');
+  const app = read('src/App.tsx');
+  const desktop = read('src/platform/desktop.ts');
+  const mainRs = repoFile('apps/desktop/src-tauri/src/main.rs');
+  const permissions = repoFile('apps/desktop/src-tauri/permissions/app.toml');
+  const assistantHeader = read('src/assistant/AssistantHeader.tsx');
+  const terminal = read('src/terminal/Terminal.tsx');
+  const editorHeader = read('src/components/FileEditorHeader.tsx');
+  const workbenchHeader = read('src/apiworkbench/WorkbenchHeader.tsx');
+  const invokeEmpty = read('src/invoke/InvokeEmpty.tsx');
+  const invokeDrawer = read('src/invoke/InvokeDrawer.tsx');
+  const schemaInspector = read('src/schemas/SchemaInspector.tsx');
+  const draftInspector = read('src/drafts/DraftInspector.tsx');
+
+  assert.equal(panelWindowTitle('inspector', 'Demo App'), 'fnscope \u00b7 Inspector \u00b7 Demo App');
+  assert.equal(panelWindowTitle('terminal', ''), 'fnscope \u00b7 Terminal');
+  assert.equal(panelWindowTitle('assistant'), 'fnscope \u00b7 Assistant');
+
+  // Panel windows never mount the main shell chrome or a floating frame header.
+  assert.match(app, /topBar=\{PANEL_WINDOW \? null : \(/);
+  assert.match(app, /sidebar=\{PANEL_WINDOW \? null : \(/);
+  assert.match(app, /canvas=\{PANEL_WINDOW \? null : \(/);
+  assert.match(app, /provenance=\{PANEL_WINDOW \? null : \(/);
+  assert.match(app, /panelWindowTitle\(panelId, scopeLabel\)/);
+  assert.match(app, /!PANEL_WINDOW && assistantContent && panels\.assistant\.mode === 'floating'/);
+  assert.match(app, /!PANEL_WINDOW && drawerContent && panels\.inspector\.mode === 'floating'/);
+  assert.match(app, /!PANEL_WINDOW && terminalContent && panels\.terminal\.mode === 'floating'/);
+
+  // Native windows request real decorated desktop controls through Rust and the legacy plugin path.
+  assert.match(desktop, /desktopInvoke\('create_panel_window'/);
+  assert.match(desktop, /decorations: true/);
+  assert.match(desktop, /resizable: true/);
+  assert.match(desktop, /minimizable: true/);
+  assert.match(desktop, /maximizable: true/);
+  assert.match(mainRs, /fn create_panel_window\(/);
+  assert.match(mainRs, /\.title\(title\)/);
+  assert.match(mainRs, /\.resizable\(true\)/);
+  assert.match(mainRs, /\.minimizable\(true\)/);
+  assert.match(mainRs, /\.maximizable\(true\)/);
+  assert.match(mainRs, /\.decorations\(true\)/);
+  assert.match(mainRs, /create_panel_window,/);
+  assert.match(permissions, /"create_panel_window"/);
+
+  // In-window close buttons are omitted; native OS close owns the window lifecycle.
+  assert.match(
+    assistantHeader,
+    /panelMode === 'docked' \? \(\s*<>[\s\S]*?label="Close assistant"[\s\S]*?<\/>\s*\) : null/
+  );
+  assert.match(terminal, /!maximized && PANEL_WINDOW !== 'terminal' && !floatingFrame/);
+  assert.match(terminal, /PANEL_WINDOW === 'terminal' \|\| floatingFrame \? null : \([\s\S]*?aria-label="Close terminal"[\s\S]*?\)\}/);
+  assert.match(editorHeader, /const hideWindowChrome = PANEL_WINDOW === 'inspector' \|\| floatingFrame;/);
+  assert.match(editorHeader, /hideWindowChrome \? null : \(\s*<IconButton label="Close file editor"/);
+  assert.match(workbenchHeader, /API_WORKSPACE \? null : \(\s*<IconAction label="Close API workbench"/);
+  assert.match(invokeEmpty, /const hideWindowChrome = PANEL_WINDOW === 'inspector' \|\| floatingFrame;/);
+  assert.match(invokeEmpty, /hideWindowChrome \? null : <IconButton label="Close invoke sandbox"/);
+  assert.match(invokeDrawer, /const hideWindowChrome = PANEL_WINDOW === 'inspector' \|\| floatingFrame;/);
+  assert.match(invokeDrawer, /hideWindowChrome \? null : <IconButton label="Close invoke sandbox"/);
+  assert.match(schemaInspector, /const hideWindowChrome = PANEL_WINDOW === 'inspector' \|\| floatingFrame;/);
+  assert.match(schemaInspector, /hideWindowChrome \? null : <IconButton label="Close schema inspector"/);
+  assert.match(draftInspector, /const hideWindowChrome = PANEL_WINDOW === 'inspector' \|\| floatingFrame;/);
+  assert.match(draftInspector, /hideWindowChrome \? null : <IconButton label="Close draft inspector"/);
+});
+
+test('floating detachable panels own one desktop-style header and hide inner window controls', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const frame = read('src/components/DetachablePanel.tsx');
+  const chrome = read('src/components/panelWindowChrome.tsx');
+  const assistantHeader = read('src/assistant/AssistantHeader.tsx');
+  const terminal = read('src/terminal/Terminal.tsx');
+  const editorHeader = read('src/components/FileEditorHeader.tsx');
+  const invokeEmpty = read('src/invoke/InvokeEmpty.tsx');
+  const invokeDrawer = read('src/invoke/InvokeDrawer.tsx');
+  const schemaInspector = read('src/schemas/SchemaInspector.tsx');
+  const draftInspector = read('src/drafts/DraftInspector.tsx');
+  const workbenchHeader = read('src/apiworkbench/WorkbenchHeader.tsx');
+
+  assert.match(chrome, /export function FloatingPanelFrameProvider/);
+  assert.match(chrome, /export function useFloatingPanelFrame/);
+  assert.match(frame, /import \{ FloatingPanelFrameProvider \} from '\.\/panelWindowChrome'/);
+  assert.match(frame, /<FloatingPanelFrameProvider>\{children\}<\/FloatingPanelFrameProvider>/);
+  assert.match(frame, /const \[maximized, setMaximized\] = useState\(false\)/);
+  assert.match(frame, /function maximizedFrame\(\): PanelBounds/);
+  assert.match(frame, /FLOATING_MAXIMIZE_MARGIN = 16/);
+  assert.match(frame, /data-maximized=\{maximized \? 'true' : 'false'\}/);
+  assert.match(frame, /data-panel-drag/);
+  assert.match(frame, /data-panel-dock/);
+  assert.match(frame, /data-panel-maximize/);
+  assert.match(frame, /data-panel-popout/);
+  assert.match(frame, /data-panel-close/);
+  assert.match(frame, /data-panel-resize/);
+  assert.match(frame, /onClick=\{\(\) => onModeChange\('docked'\)\}/);
+  assert.match(frame, /aria-pressed=\{maximized\}/);
+  assert.match(frame, /setMaximized\(\(current\) => !current\)/);
+  assert.match(frame, /Maximize2/);
+  assert.match(frame, /Minimize2/);
+  assert.match(frame, /<Minus /);
+  assert.match(frame, /onClose/);
+
+  // Child toolbars stay, but their duplicate window-level controls disappear in floating frames.
+  assert.match(assistantHeader, /panelMode === 'docked' \?/);
+  assert.equal(assistantHeader.includes("panelMode !== 'window'"), false);
+  assert.match(terminal, /useFloatingPanelFrame\(\)/);
+  assert.match(terminal, /const floatingFrame = useFloatingPanelFrame\(\)/);
+  assert.match(terminal, /PANEL_WINDOW === 'terminal' \|\| floatingFrame \? null/);
+  assert.match(editorHeader, /useFloatingPanelFrame/);
+  assert.match(editorHeader, /onToggleDetach && !hideWindowChrome/);
+  assert.match(invokeDrawer, /onToggleExpanded && !hideWindowChrome/);
+  assert.match(invokeEmpty, /hideWindowChrome \? null : <IconButton label="Close invoke sandbox"/);
+  assert.match(schemaInspector, /hideWindowChrome \? null : <IconButton label="Close schema inspector"/);
+  assert.match(draftInspector, /hideWindowChrome \? null : <IconButton label="Close draft inspector"/);
+
+  // Detached native API workbench drops the duplicate brand block but keeps target/theme/tabs.
+  assert.match(workbenchHeader, /API_WORKSPACE \? null : \(\s*<div className="flex min-w-0 items-center gap-2\.5" data-workbench-brand>/);
+  assert.match(workbenchHeader, /data-base-url/);
+  assert.match(workbenchHeader, /data-live-operator-toggle/);
+  assert.match(workbenchHeader, /Switch to \$\{nextTheme\} palette/);
 });
 
 test('orphaned native panel windows recover to docked without touching live ones', () => {

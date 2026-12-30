@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, GripHorizontal, PanelBottom, X } from 'lucide-react';
+import { ExternalLink, GripHorizontal, Maximize2, Minimize2, Minus, X } from 'lucide-react';
 import {
   clampPanelBounds,
   PANEL_MIN_HEIGHT,
@@ -8,6 +8,21 @@ import {
   type PanelId,
   type PanelMode,
 } from '../state/uiState';
+import { FloatingPanelFrameProvider } from './panelWindowChrome';
+
+/** Breathing room kept around a maximized floating panel. */
+const FLOATING_MAXIMIZE_MARGIN = 16;
+
+/** Near-full viewport frame used while a floating panel is maximized. */
+function maximizedFrame(): PanelBounds {
+  const margin = FLOATING_MAXIMIZE_MARGIN;
+  return {
+    x: margin,
+    y: margin,
+    width: Math.max(PANEL_MIN_WIDTH, window.innerWidth - margin * 2),
+    height: Math.max(PANEL_MIN_HEIGHT, window.innerHeight - margin * 2),
+  };
+}
 
 interface DetachablePanelProps {
   panelId: PanelId;
@@ -53,6 +68,7 @@ export default function DetachablePanel({
   const [frame, setFrame] = useState<PanelBounds>(() =>
     clampPanelBounds(bounds, window.innerWidth, window.innerHeight)
   );
+  const [maximized, setMaximized] = useState(false);
   const frameRef = useRef(frame);
   const dragRef = useRef<DragState | null>(null);
   const frameRequest = useRef<number | null>(null);
@@ -120,6 +136,12 @@ export default function DetachablePanel({
     event.preventDefault();
     event.stopPropagation();
     if (listenersRef.current) finish();
+    if (maximized) {
+      const expanded = maximizedFrame();
+      frameRef.current = expanded;
+      setFrame(expanded);
+      setMaximized(false);
+    }
     dragRef.current = {
       mode: kind,
       startX: event.clientX,
@@ -170,18 +192,21 @@ export default function DetachablePanel({
   // A native pop-out owns its own window; the main shell renders no second copy.
   if (mode === 'window') return null;
 
+  const displayFrame = maximized ? maximizedFrame() : frame;
+
   return (
     <section
       data-detachable-panel={panelId}
       data-panel-mode="floating"
       data-floating-panel={panelId}
+      data-maximized={maximized ? 'true' : 'false'}
       aria-label={`${title} floating panel`}
       className="fixed z-[55] flex flex-col overflow-hidden border border-line-strong bg-surface shadow-[0_24px_80px_rgb(var(--shadow)/0.32)]"
       style={{
-        left: frame.x,
-        top: frame.y,
-        width: frame.width,
-        height: frame.height,
+        left: displayFrame.x,
+        top: displayFrame.y,
+        width: displayFrame.width,
+        height: displayFrame.height,
       }}
     >
       <header
@@ -194,17 +219,6 @@ export default function DetachablePanel({
           {title}
         </span>
         <span className="ml-auto flex items-center gap-0.5">
-          <button
-            type="button"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => onModeChange('docked')}
-            title="Dock this panel"
-            aria-label="Dock panel"
-            data-panel-dock
-            className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <PanelBottom className="h-3 w-3" aria-hidden="true" />
-          </button>
           {canPopOut ? (
             <button
               type="button"
@@ -221,6 +235,33 @@ export default function DetachablePanel({
           <button
             type="button"
             onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => onModeChange('docked')}
+            title="Minimize to dock"
+            aria-label="Minimize panel to dock"
+            data-panel-dock
+            className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => setMaximized((current) => !current)}
+            aria-pressed={maximized}
+            title={maximized ? 'Restore panel size' : 'Maximize panel'}
+            aria-label={maximized ? 'Restore panel size' : 'Maximize panel'}
+            data-panel-maximize
+            className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            {maximized ? (
+              <Minimize2 className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            onPointerDown={(event) => event.stopPropagation()}
             onClick={onClose}
             title="Close this panel"
             aria-label="Close panel"
@@ -232,7 +273,9 @@ export default function DetachablePanel({
         </span>
       </header>
 
-      <div className="detachable-body relative min-h-0 flex-1 overflow-hidden">{children}</div>
+      <div className="detachable-body relative min-h-0 flex-1 overflow-hidden">
+        <FloatingPanelFrameProvider>{children}</FloatingPanelFrameProvider>
+      </div>
 
       <div
         role="separator"
