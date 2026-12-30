@@ -630,6 +630,10 @@ const {
   normalizeGeneratePlan,
   planSummary: codegenSummary,
 } = await bundle('src/blueprints/codegen.ts', 'codegen');
+const { normalizeRepoSearchResult } = await bundle(
+  'src/files/repoSearchApi.ts',
+  'repo-search-api'
+);
 
 const {
   findingCardId,
@@ -1186,6 +1190,50 @@ test('desktop menu bar, shortcuts help and browser-behavior guards are wired', (
   assert.match(css, /--ws-header-h: 70px/);
   assert.match(css, /\.ws-menubar\s*\{/);
   assert.match(css, /html\[data-panel-window\] \.ws-menubar/);
+});
+
+test('repository search modal normalizes matches and is wired from explorer and Edit menu', () => {
+  assert.deepEqual(
+    normalizeRepoSearchResult({
+      ok: true,
+      matches: [
+        { path: 'src/a.ts', line: '4', text: 'const x = 1' },
+        { path: '', line: 1, text: 'bad' },
+        null,
+      ],
+      truncated: true,
+      scannedFiles: 7,
+    }),
+    {
+      matches: [{ path: 'src/a.ts', line: 4, text: 'const x = 1' }],
+      truncated: true,
+      scannedFiles: 7,
+    }
+  );
+  assert.throws(() => normalizeRepoSearchResult({ ok: false }));
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const api = read('src/files/repoSearchApi.ts');
+  const modal = read('src/files/RepoSearchModal.tsx');
+  const explorer = read('src/explorer/Explorer.tsx');
+  const menu = read('src/components/AppMenuBar.tsx');
+  const shortcuts = read('src/state/shortcuts.ts');
+  assert.match(api, /requestJsonDetailed/);
+  assert.match(api, /\/search\?/);
+  assert.match(modal, /data-repo-search-dialog/);
+  assert.match(modal, /data-repo-search-input/);
+  assert.match(modal, /data-repo-search-result/);
+  assert.match(modal, /searchRepository/);
+  assert.match(modal, /useFocusTrap/);
+  assert.match(explorer, /data-open-repo-search/);
+  assert.match(explorer, /fnscope:open-repo-search/);
+  assert.match(explorer, /<RepoSearchModal/);
+  assert.match(explorer, /startLine: line, endLine: line/);
+  assert.match(menu, /fnscope:open-repo-search/);
+  assert.match(menu, /Mod\+Shift\+F/);
+  assert.match(menu, /Search in repository/);
+  assert.match(shortcuts, /repo-search/);
+  assert.match(shortcuts, /Search in repository/);
 });
 
 test('workbench live context is a bounded index with selection and on-demand detail', () => {

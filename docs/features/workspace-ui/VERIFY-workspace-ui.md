@@ -183,6 +183,11 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   `npm --prefix ui run check` → `UI_CHECK_OK`; `bash ui/build.sh`; `MODULARITY_OK`;
   `cargo fmt --all -- --check`; `cargo test -p fnscope-server file_route -- --test-threads=1`
   → 6 passed (create/rename/delete/containment/rescan).
+- 2026-12-30 repository search modal: `normalizeRepoSearchResult` test plus source guards for
+  the `/search` route/API, focus-trapped modal, Explorer trigger/event/open-at-line, and Edit
+  menu/shortcut entry. `npm --prefix ui test` → 261 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (308 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (788 files, 59 debt
+  entries); Rust `repo_search` test covers case-insensitive lines, truncation and empty query.
 - 2026-12-30 desktop shell chrome: `SHORTCUT_CATALOG`/`shortcutLabel`/`shortcutTitle` tests,
   source guards for `AppMenuBar` (File/Edit/View/Help, F5/Mod+R and context-menu guards,
   editor-menu commands, shortcut labels), `ShortcutHelpDialog` (focus trap/filter/catalog),

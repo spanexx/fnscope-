@@ -108,3 +108,9 @@
 - Action: added optional `comment` to `QuotedFileRange` (UI + server), normalized/capped 500, emitted `User comment:` in prompt section, `FileEditorQuoteAction` comment input (`data-quote-comment`), FileEditor submits `{ ...quoteRange, comment }`, composer chip shows comment, server `quote_comment_tests` covers assembly. Contract §60, context-assembly PRD/IMPL/VERIFY, drift D-119 updated. Rebased onto item 10.
 - Verification: `npm --prefix ui test` -> 260 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (306 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (786 files, 59 debt entries); Rust `cargo fmt` + `quote_comment_tests` recorded in VERIFY.
 - Verdict: pass. Next: re-gate/rebuild after rebase, push/PR, then item 12.
+
+### 12 — 2026-12-30 — repository keyword search modal (branch `fix/repo-search-modal`)
+
+- Action: added `GET /api/scopes/{id}/search?q=&limit=` (`routes/repo_search.rs`, case-insensitive bounded line search, Rust unit test), `files/repoSearchApi.ts`, focus-trapped `files/RepoSearchModal.tsx` (debounce/grouping/keyboard nav/open-at-line), Explorer `Search in repository…` trigger + `fnscope:open-repo-search` listener, and Edit > Search in repository/`Mod+Shift+F` + shortcut catalog entry. PRD-TRD/IMPL/VERIFY and drift D-120 updated. Branch started from item 9 and will rebase onto item 11.
+- Verification: `npm --prefix ui test` -> 261 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (308 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (788 files, 59 debt entries); Rust `cargo fmt` + `repo_search` test recorded in VERIFY.
+- Verdict: pass. Next: rebase onto item 11, push/PR; then item 13.
