@@ -11,7 +11,7 @@ import {
 } from './api/http';
 export { ApiError } from './api/http';
 export * from './api/terminal';
-export { fetchScopeFiles, fetchFileContent, saveFileContent, createScopeFile, renameScopeFile, deleteScopeFile } from './files/fileApi';
+export { fetchScopeFiles, fetchFileContent, saveFileContent, createScopeFile, createScopeFolder, renameScopeFile, deleteScopeFile } from './files/fileApi';
 import type {
   AgentEngineDescriptor,
   AgentEnginesResponse,

@@ -9,6 +9,8 @@ interface ConfirmDialogProps {
   title: string;
   body: React.ReactNode;
   confirmLabel: string;
+  /** Destructive confirmations use the danger button tone. */
+  danger?: boolean;
   busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -20,6 +22,7 @@ export default function ConfirmDialog({
   title,
   body,
   confirmLabel,
+  danger = false,
   busy = false,
   onConfirm,
   onCancel,
@@ -61,7 +64,7 @@ export default function ConfirmDialog({
           <Button type="button" variant="secondary" onClick={onCancel} disabled={busy}>
             Cancel
           </Button>
-          <Button type="button" variant="primary" onClick={onConfirm} disabled={busy}>
+          <Button type="button" variant={danger ? 'danger' : 'primary'} onClick={onConfirm} disabled={busy}>
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
             {busy ? 'Removing…' : confirmLabel}
           </Button>

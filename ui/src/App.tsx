@@ -304,7 +304,7 @@ function WorkspaceApp() {
   const graphIndexRef = useRef<Map<string, FnRecord> | null>(null);
   const selectFunctionRef = useRef<(id: string) => void>(() => {});
   const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { files: workspaceFiles, filesTruncated, openFile, editorReveal, changeSignal: fileChangeSignal, openFileAt, syncFileTarget, closeFile, confirmDiscard: confirmFileDiscard, setFileDirty, notifyWorkspacePaths, createFile, renameFile, deleteFile } = useFileWorkspace({
+  const { files: workspaceFiles, directories: workspaceDirectories, filesTruncated, openFile, editorReveal, changeSignal: fileChangeSignal, openFileAt, syncFileTarget, closeFile, confirmDiscard: confirmFileDiscard, setFileDirty, notifyWorkspacePaths, createFile, createFolder, renameFile, deleteFile } = useFileWorkspace({
     scopeId,
     onNotify: push,
     onOpenFile: () => {
@@ -2830,10 +2830,10 @@ function WorkspaceApp() {
   const drawerContent =
     openFile && scope ? (
       <FileEditorSurface
-        scope={scope} openFile={openFile} graph={graph} files={workspaceFiles} filesTruncated={filesTruncated}
+        scope={scope} openFile={openFile} graph={graph} files={workspaceFiles} directories={workspaceDirectories} filesTruncated={filesTruncated}
         selectedId={selectedId} reveal={editorReveal} changeSignal={fileChangeSignal} detached={detachedFile} canDetach={!PANEL_WINDOW}
         onToggleDetach={toggleFileDetach} onClose={closeDrawer} onFocusNode={applyScopeFocus}
-        onSelect={selectFunction} onOpenFunction={openFunctionInEditor} onOpenFile={openFileAt} onCreateFile={createFile} onRenameFile={renameFile} onDeleteFile={deleteFile} onDirtyChange={setFileDirty} sourceControl={sourceControl}
+        onSelect={selectFunction} onOpenFunction={openFunctionInEditor} onOpenFile={openFileAt} onCreateFile={createFile} onCreateFolder={createFolder} onRenameFile={renameFile} onDeleteFile={deleteFile} onDirtyChange={setFileDirty} sourceControl={sourceControl}
       />
     ) : draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
       <DraftInspector
@@ -2985,7 +2985,7 @@ function WorkspaceApp() {
           openFile={openFile}
           onSelect={selectFunction}
           onOpenFunction={openFunctionInEditor}
-          onOpenFile={openFileAt} onCreateFile={createFile} onRenameFile={renameFile} onDeleteFile={deleteFile}
+          directories={workspaceDirectories} onOpenFile={openFileAt} onCreateFile={createFile} onCreateFolder={createFolder} onRenameFile={renameFile} onDeleteFile={deleteFile}
           search={search}
           onSearchChange={setSearch}
           searchRef={searchRef}
@@ -3308,13 +3308,13 @@ function WorkspaceApp() {
             deleted.
           </>
         }
-        confirmLabel="Remove scope"
+        confirmLabel="Remove scope" danger
         busy={Boolean(removeTarget && removingScopeId === removeTarget.id)}
         onConfirm={() => void confirmRemoveScope()}
         onCancel={cancelRemoveScope}
       />
       <SourceControlHost scope={scope} controller={sourceControl} />
-      {ui.liveOperatorEnabled && scope ? (
+      {!PANEL_WINDOW && ui.liveOperatorEnabled && scope ? (
         <LiveOperatorHud
           enabled
           position={ui.liveOperatorPos}

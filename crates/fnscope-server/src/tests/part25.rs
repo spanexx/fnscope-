@@ -117,7 +117,35 @@ async fn file_routes_create_rename_delete_refresh_inventory_graph_and_guard_esca
         json!({ "path": "src/nested/deep.ts", "content": "export const deep = 1;\n" }),
     );
     assert_eq!(call(app.clone(), nested).await.status(), StatusCode::OK);
-    assert!(project.join("src/nested/deep.ts").is_file());
+    assert!(project.join("src/empty-folder").is_dir() == false);
+    let folder_uri = format!("{base}/folders");
+    let folder = json_request(
+        "POST",
+        folder_uri.clone(),
+        json!({ "path": "src/empty-folder" }),
+    );
+    assert_eq!(call(app.clone(), folder).await.status(), StatusCode::OK);
+    assert!(project.join("src/empty-folder").is_dir());
+    let duplicate_folder = json_request(
+        "POST",
+        folder_uri.clone(),
+        json!({ "path": "src/empty-folder" }),
+    );
+    assert_eq!(
+        call(app.clone(), duplicate_folder).await.status(),
+        StatusCode::CONFLICT
+    );
+    let escaped_folder = json_request("POST", folder_uri, json!({ "path": "../outside-dir" }));
+    assert_eq!(
+        call(app.clone(), escaped_folder).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let (_, listed_with_folder) = get_json(app.clone(), &format!("{base}/files")).await;
+    assert!(listed_with_folder["directories"]
+        .as_array()
+        .expect("directories")
+        .iter()
+        .any(|entry| entry == "src/empty-folder"));
     let _ = tokio::time::timeout(Duration::from_secs(3), events.recv()).await;
 
     for bad_path in ["../outside/new.ts", "/tmp/escape.ts", "src/escape/new.ts"] {

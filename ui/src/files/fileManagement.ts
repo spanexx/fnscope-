@@ -67,6 +67,35 @@ export function validateNewFilePath(raw: string, existingPaths: string[]): FileP
   return checked;
 }
 
+/** Joins a new entry name inside the folder targeted by the explorer inline input. */
+export function joinExplorerPath(folder: string, rawName: string): string {
+  const dir = normalizeManagedPath(folder).replace(/\/+$/, '');
+  const name = normalizeManagedPath(rawName);
+  if (!dir) return name;
+  return name ? `${dir}/${name}` : dir;
+}
+
+/** New-folder check: no collision with existing files or directories. */
+export function validateNewDirectoryPath(
+  raw: string,
+  existingPaths: string[],
+  existingDirectories: string[] = []
+): FilePathCheck {
+  const checked = checkFilePathInput(raw);
+  if (!checked.ok) return checked;
+  const taken = new Set(
+    [...existingPaths, ...existingDirectories].map(normalizeManagedPath).filter(Boolean)
+  );
+  if (taken.has(checked.path)) {
+    return { ok: false, message: `An item already exists at ${checked.path}.` };
+  }
+  const inside = [...taken].some((entry) => entry.startsWith(`${checked.path}/`));
+  if (inside) {
+    return { ok: false, message: `A file already exists at ${checked.path}.` };
+  }
+  return checked;
+}
+
 /** Rename check: a different normalized path that does not collide with another file. */
 export function validateRenameTarget(
   raw: string,

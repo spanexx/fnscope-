@@ -115,14 +115,20 @@ const { functionLineRange, revealForFunction } = await bundle(
 const {
   checkFilePathInput,
   fileName,
+  joinExplorerPath,
   normalizeManagedPath,
   parentDirectory,
   renamedOpenFile,
   shouldCloseOpenFile,
   suggestNewFilePath,
+  validateNewDirectoryPath,
   validateNewFilePath,
   validateRenameTarget,
 } = await bundle('src/files/fileManagement.ts', 'file-management');
+const { detectLanguageSuggestion } = await bundle(
+  'src/files/languageSuggestion.ts',
+  'language-suggestion'
+);
 const { holdFilePaths, isFilePathHeld } = await bundle(
   'src/files/fileMutationGuard.ts',
   'file-mutation-guard'
@@ -1232,6 +1238,7 @@ test('repository search modal normalizes matches and is wired from explorer and 
   const api = read('src/files/repoSearchApi.ts');
   const modal = read('src/files/RepoSearchModal.tsx');
   const explorer = read('src/explorer/Explorer.tsx');
+  const searchButton = read('src/explorer/ExplorerSearchButton.tsx');
   const menu = read('src/components/AppMenuBar.tsx');
   const shortcuts = read('src/state/shortcuts.ts');
   assert.match(api, /requestJsonDetailed/);
@@ -1239,9 +1246,12 @@ test('repository search modal normalizes matches and is wired from explorer and 
   assert.match(modal, /data-repo-search-dialog/);
   assert.match(modal, /data-repo-search-input/);
   assert.match(modal, /data-repo-search-result/);
+  assert.match(modal, /data-repo-search-file/);
+  assert.match(modal, /openMatch\(file\.rows\[0\]\.match\)/);
   assert.match(modal, /searchRepository/);
   assert.match(modal, /useFocusTrap/);
-  assert.match(explorer, /data-open-repo-search/);
+  assert.match(searchButton, /data-open-repo-search/);
+  assert.match(explorer, /<ExplorerSearchButton/);
   assert.match(explorer, /fnscope:open-repo-search/);
   assert.match(explorer, /<RepoSearchModal/);
   assert.match(explorer, /startLine: line, endLine: line/);
@@ -7108,7 +7118,8 @@ test('detached panels close natively and terminal keeps the PTY interactive', ()
     app,
     /onMoveToBackground=\{\(\) => \{[\s\S]*?PANEL_WINDOW === 'assistant'[\s\S]*?closePanelWindow/
   );
-  assert.match(header, /hidden=\{panelMode === 'window'\}/);
+  assert.match(header, /panelMode !== 'window' \?/);
+  assert.equal(header.includes('hidden={panelMode'), false);
   assert.match(terminal, /autoFocus\?: boolean/);
   assert.match(terminal, /window\.addEventListener\('pagehide', onPageHide\)/);
   assert.match(terminal, /event\.key\.toLowerCase\(\) === 'c' && activeRun\.current/);
@@ -9147,6 +9158,16 @@ test('file management helpers and explorer actions create rename delete across w
   assert.equal(shouldCloseOpenFile('src/a.ts', './src/a.ts'), true);
   assert.equal(shouldCloseOpenFile('src/other.ts', 'src/a.ts'), false);
   assert.equal(shouldCloseOpenFile(null, 'src/a.ts'), false);
+  assert.equal(joinExplorerPath('src', 'sdk'), 'src/sdk');
+  assert.equal(joinExplorerPath('src', 'nested/notes.txt'), 'src/nested/notes.txt');
+  assert.equal(joinExplorerPath('', 'README'), 'README');
+  assert.equal(validateNewDirectoryPath('src/new', ['README.md'], ['src']).ok, true);
+  assert.equal(validateNewDirectoryPath('src/new', [], ['src/new']).ok, false);
+  assert.equal(validateNewDirectoryPath('src/new', ['src/new/file.ts'], []).ok, false);
+  assert.equal(detectLanguageSuggestion('sdk', '')?.extension, undefined);
+  assert.equal(detectLanguageSuggestion('sdk', 'const x: string = "a";')?.path, 'sdk.ts');
+  assert.equal(detectLanguageSuggestion('tool', 'def run():\n    return 1\n')?.path, 'tool.py');
+  assert.equal(detectLanguageSuggestion('app.ts', 'const x = 1;'), null);
 
   assert.deepEqual(normalizeWorkspaceMessage({ type: 'file-renamed', from: ' src/a.ts ', to: 'src/b.ts' }), {
     type: 'file-renamed',
@@ -9169,7 +9190,8 @@ test('file management helpers and explorer actions create rename delete across w
   const workspace = read('src/files/useFileWorkspace.ts');
   const explorer = read('src/explorer/Explorer.tsx');
   const tree = read('src/explorer/ModuleTree.tsx');
-  const dialog = read('src/explorer/FileActionDialog.tsx');
+  const inline = read('src/explorer/FileInlineInput.tsx');
+  const contextMenu = read('src/explorer/ExplorerContextMenu.tsx');
   const panel = read('src/files/FileWorkspacePanel.tsx');
   const surface = read('src/files/FileEditorSurface.tsx');
   const app = read('src/App.tsx');
@@ -9178,23 +9200,29 @@ test('file management helpers and explorer actions create rename delete across w
   const editor = read('src/components/FileEditor.tsx');
 
   assert.match(routing, /\.post\(create_scope_file\)/);
+  assert.match(routing, /\/folders", post\(create_scope_folder\)/);
   assert.match(routing, /\.patch\(rename_scope_file\)/);
   assert.match(routing, /\.delete\(delete_scope_file\)/);
   assert.match(mutations, /create_scope_file/);
+  assert.match(mutations, /create_scope_folder/);
   assert.match(mutations, /rename_scope_file/);
   assert.match(mutations, /delete_scope_file/);
+  assert.match(mutations, /folder already exists/);
   assert.match(mutations, /SAVE_LOCK/);
   assert.match(mutations, /ensure_parent/);
   assert.match(mutations, /StatusCode::CONFLICT/);
   assert.match(mutations, /rescan_file/);
   assert.match(fileApi, /export async function createScopeFile/);
+  assert.match(fileApi, /export async function createScopeFolder/);
   assert.match(fileApi, /export async function renameScopeFile/);
   assert.match(fileApi, /export async function deleteScopeFile/);
+  assert.match(fileApi, /\/folders/);
   assert.match(fileApi, /method: 'POST'/);
   assert.match(fileApi, /method: 'PATCH'/);
   assert.match(fileApi, /method: 'DELETE'/);
-  assert.match(api, /createScopeFile, renameScopeFile, deleteScopeFile/);
+  assert.match(api, /createScopeFile, createScopeFolder, renameScopeFile, deleteScopeFile/);
   assert.match(workspace, /const createFile = useCallback/);
+  assert.match(workspace, /const createFolder = useCallback/);
   assert.match(workspace, /const renameFile = useCallback/);
   assert.match(workspace, /const deleteFile = useCallback/);
   assert.match(workspace, /fnscope:workspace-changed/);
@@ -9203,20 +9231,33 @@ test('file management helpers and explorer actions create rename delete across w
   assert.match(workspace, /applyOpenFileRename/);
   assert.match(workspace, /applyOpenFileRemoval/);
   assert.match(workspace, /shouldCloseOpenFile/);
+  const searchButton = read('src/explorer/ExplorerSearchButton.tsx');
   assert.match(explorer, /data-file-new/);
-  assert.match(explorer, /<FileActionDialog/);
-  assert.match(explorer, /<ConfirmDialog/);
+  assert.match(explorer, /data-folder-new/);
+  assert.match(searchButton, /data-open-repo-search/);
+  assert.match(explorer, /<FileInlineInput/);
+  assert.match(explorer, /<ExplorerContextMenu/);
+  assert.match(explorer, /<ExplorerDeleteDialog/);
+  assert.match(read('src/explorer/ExplorerDeleteDialog.tsx'), /<ConfirmDialog/);
   assert.match(explorer, /onCreateFile/);
+  assert.match(explorer, /onCreateFolder/);
   assert.match(explorer, /onRenameFile/);
   assert.match(explorer, /onDeleteFile/);
+  assert.equal(explorer.includes('FileActionDialog'), false);
   assert.match(tree, /data-file-rename=/);
   assert.match(tree, /data-file-delete=/);
-  assert.match(dialog, /data-file-dialog/);
-  assert.match(dialog, /data-file-path-input/);
-  assert.match(dialog, /data-file-content-input/);
-  assert.match(dialog, /data-file-dialog-submit/);
-  assert.match(dialog, /validateNewFilePath/);
-  assert.match(dialog, /validateRenameTarget/);
+  assert.match(tree, /data-folder-row=/);
+  assert.match(inline, /data-explorer-inline-input/);
+  assert.match(inline, /data-file-inline-field/);
+  assert.match(inline, /data-file-inline-error/);
+  assert.match(inline, /validateNewFilePath/);
+  assert.match(inline, /validateNewDirectoryPath/);
+  assert.match(inline, /validateRenameTarget/);
+  assert.match(contextMenu, /data-explorer-context-menu/);
+  assert.match(contextMenu, /New File/);
+  assert.match(contextMenu, /New Folder/);
+  assert.match(contextMenu, /Copy Path/);
+  assert.match(contextMenu, /Expand All/);
   assert.match(panel, /onCreateFile=\{onCreateFile\}/);
   assert.match(panel, /onRenameFile=\{onRenameFile\}/);
   assert.match(panel, /onDeleteFile=\{onDeleteFile\}/);

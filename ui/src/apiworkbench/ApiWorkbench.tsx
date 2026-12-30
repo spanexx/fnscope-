@@ -320,7 +320,7 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
   useEffect(() => () => clearWorkbenchContext(), []);
 
   return (
-    <div className="api-shell fixed inset-0 z-[88] flex flex-col text-ink" data-api-workbench>
+    <div className="api-shell fixed inset-0 z-[130] flex flex-col text-ink" data-api-workbench>
       <WorkbenchHeader
         scopeLabel={scopeLabel}
         baseUrl={baseUrl}

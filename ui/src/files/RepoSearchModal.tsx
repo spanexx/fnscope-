@@ -187,11 +187,17 @@ export default function RepoSearchModal({
           ) : (
             grouped.map((file) => (
               <section key={file.path} className="mb-1.5">
-                <div className="flex items-center gap-1.5 px-2 py-1 font-mono text-[10.5px] text-muted">
+                <button
+                  type="button"
+                  data-repo-search-file={file.path}
+                  title={`Open ${file.path} at line ${file.rows[0].match.line}`}
+                  onClick={() => openMatch(file.rows[0].match)}
+                  className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left font-mono text-[10.5px] text-muted transition-colors hover:bg-raised/70 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
                   <FileSearch className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
                   <span className="truncate">{file.path}</span>
                   <span className="ml-auto shrink-0 text-faint">{file.rows.length}</span>
-                </div>
+                </button>
                 {file.rows.map(({ match, index }) => (
                   <button
                     key={`${match.path}:${match.line}`}

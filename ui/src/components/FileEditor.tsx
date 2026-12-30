@@ -3,6 +3,7 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import FileEditorBanners from './FileEditorBanners';
 import FileEditorHeader, { type FileSourceControlHeaderState } from './FileEditorHeader';
+import FileEditorLanguageHint from './FileEditorLanguageHint';
 import FileEditorQuoteAction from './FileEditorQuoteAction';
 import FileMarkdownPreview from './FileMarkdownPreview';
 import { ErrorState, LoadingState } from './StatusState';
@@ -24,6 +25,7 @@ import { useAssistant } from '../assistant/AssistantProvider';
 import { ApiError, fetchFileContent, saveFileContent } from '../api';
 import type { EditorReveal } from '../files/editorReveal';
 import { isFilePathHeld } from '../files/fileMutationGuard';
+import { saveTextFileAs } from '../files/saveAs';
 import { useEditorMenuBridge } from '../state/editorMenu';
 import { languageForPath } from '../graph/graph';
 import type { FileContentResponse, FileSaveResponse } from '../types/index';
@@ -44,13 +46,13 @@ interface FileEditorProps {
   sourceControlRanges?: SourceControlLineRange[];
   /** True while the editor lives in a floating or native detached surface. */
   detached?: boolean;
+  onRenameSuggested?: (newPath: string) => Promise<boolean>;
   onToggleDetach?: () => void;
   onClose: () => void;
   onFocusNode: () => void;
   onSaved?: (result: FileSaveResponse) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
-
 /**
  * Editable full-file surface rendered in the drawer, orthogonal to the locked
  * five canvas views. CodeMirror owns the buffer; React owns load, debounced
@@ -65,6 +67,7 @@ export default function FileEditor({
   sourceControl,
   sourceControlRanges = [],
   detached = false,
+  onRenameSuggested,
   onToggleDetach,
   onClose,
   onFocusNode,
@@ -93,27 +96,24 @@ export default function FileEditor({
   const savingRef = useRef(false);
   const checkingRef = useRef(false);
   const mountedRef = useRef(true);
-  const saveRef = useRef<() => void>(() => {});
+  const saveRef = useRef<() => void>(() => {}); const saveAsRef = useRef<() => void>(() => {});
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
   const lastSignalSeq = useRef(changeSignal.seq);
-
   useEffect(
     () => () => {
       mountedRef.current = false;
     },
     []
   );
-
   const updateDirty = useCallback((next: boolean) => {
     if (dirtyRef.current === next) return;
     dirtyRef.current = next;
     setDirty(next);
     if (next) setNotice(null);
   }, []);
-
   const applySnapshot = useCallback((next: FileContentResponse) => {
     snapshotRef.current = next;
     savedRef.current = next.content;
@@ -131,7 +131,6 @@ export default function FileEditor({
       applyingRef.current = false;
     }
   }, [updateDirty]);
-
   const loadFromDisk = useCallback(
     async (signal?: AbortSignal) => {
       setLoading(true);
@@ -151,13 +150,11 @@ export default function FileEditor({
     },
     [scopeId, path, updateDirty]
   );
-
   useEffect(() => {
     const controller = new AbortController();
     void loadFromDisk(controller.signal);
     return () => controller.abort();
   }, [loadFromDisk]);
-
   const ready = snapshot !== null;
   useEffect(() => {
     if (!ready || !hostRef.current || viewRef.current) return undefined;
@@ -214,7 +211,7 @@ export default function FileEditor({
     if (quote) assistant.addQuotedRange(quote);
   };
 
-  useEditorMenuBridge(saveRef, quoteSelectionRef);
+  useEditorMenuBridge(saveRef, quoteSelectionRef, saveAsRef);
 
   useEffect(() => {
     if (!markdownPreview) viewRef.current?.requestMeasure();
@@ -321,6 +318,7 @@ export default function FileEditor({
     if (!dirtyRef.current || conflict) return;
     void performSave(snapshotRef.current?.hash ?? '');
   };
+  saveAsRef.current = () => void saveTextFileAs(path.split('/').pop() || path, viewRef.current?.state.doc.toString() ?? snapshotRef.current?.content ?? '');
 
   // Debounced autosave: every edit resets the 800 ms quiet window. Conflict
   // states pause saving until the user explicitly reloads or overwrites.
@@ -370,7 +368,7 @@ export default function FileEditor({
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       event.stopPropagation();
-      saveRef.current();
+      if (event.shiftKey) saveAsRef.current(); else saveRef.current();
     }
   };
 
@@ -406,6 +404,8 @@ export default function FileEditor({
         onClose={onClose}
         onFocusNode={onFocusNode}
       />
+
+      <FileEditorLanguageHint path={path} content={viewRef.current?.state.doc.toString() ?? snapshot?.content ?? ''} onRename={onRenameSuggested} />
 
       <FileEditorBanners
         conflict={conflict}

@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { FolderTree, Inbox, LogIn, Plus, Search as SearchIcon, SearchX } from 'lucide-react';
+import { FolderTree, Inbox, LogIn, Plus, SearchX } from 'lucide-react';
 import Button from '../components/Button';
-import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
 import { ErrorState, LoadingState } from '../components/StatusState';
 import RepoSearchModal from '../files/RepoSearchModal';
@@ -10,8 +9,11 @@ import { formatCount } from '../lib/format';
 import { shortcutLabel } from '../state/shortcuts';
 import { graphSummary } from '../graph/graph';
 import type { FnGraph, ScopeDescriptor, ScopeFileEntry, ShellStatus } from '../types/index';
-import { fileName, suggestNewFilePath } from '../files/fileManagement';
-import FileActionDialog, { type FileDialogRequest } from './FileActionDialog';
+import { parentDirectory } from '../files/fileManagement';
+import ExplorerContextMenu, { type ExplorerMenuTarget } from './ExplorerContextMenu';
+import ExplorerDeleteDialog from './ExplorerDeleteDialog';
+import ExplorerSearchButton from './ExplorerSearchButton';
+import FileInlineInput, { type InlineMode } from './FileInlineInput';
 import FunctionList, { FunctionRow } from './FunctionList';
 import ModuleTree from './ModuleTree';
 import Search from './Search';
@@ -27,14 +29,18 @@ export interface ExplorerProps {
   graph: FnGraph | null;
   /** Full server file inventory, including zero-function files. */
   files?: ScopeFileEntry[];
+  /** Directories in the scope, including empty folders created inline. */
+  directories?: string[];
   filesTruncated?: boolean;
   selectedId: string | null;
   openFile?: string | null;
   onSelect: (id: string) => void;
   onOpenFunction?: (id: string) => void;
   onOpenFile?: (path: string, reveal?: EditorReveal | null) => void;
-  /** Create a file and return true when the server accepted it. */
+  /** Create an empty file and return true when the server accepted it. */
   onCreateFile?: (path: string, content: string) => Promise<boolean>;
+  /** Create an empty folder and return true when the server accepted it. */
+  onCreateFolder?: (path: string) => Promise<boolean>;
   /** Rename/move a file and return true when the server accepted it. */
   onRenameFile?: (path: string, newPath: string) => Promise<boolean>;
   /** Delete a file (after the explorer's confirmation) and return true on success. */
@@ -52,6 +58,13 @@ export interface ExplorerProps {
 
 type ExplorerMode = 'entries' | 'modules';
 
+interface InlineState {
+  mode: InlineMode;
+  folder: string;
+  initial: string;
+  renameFrom?: string;
+}
+
 /**
  * Sidebar explorer: same frame as the shell placeholder, backed by real
  * manifest data. Selection, trail and search live in App; this only renders.
@@ -59,6 +72,7 @@ type ExplorerMode = 'entries' | 'modules';
 export default function Explorer({
   graph,
   files = [],
+  directories = [],
   filesTruncated = false,
   selectedId,
   openFile = null,
@@ -66,6 +80,7 @@ export default function Explorer({
   onOpenFunction,
   onOpenFile,
   onCreateFile,
+  onCreateFolder,
   onRenameFile,
   onDeleteFile,
   search,
@@ -79,26 +94,40 @@ export default function Explorer({
 }: ExplorerProps) {
   const [mode, setMode] = useState<ExplorerMode>('entries');
   const [showAll, setShowAll] = useState(false);
-  const [fileDialog, setFileDialog] = useState<FileDialogRequest | null>(null);
+  const [inline, setInline] = useState<InlineState | null>(null);
+  const [menu, setMenu] = useState<ExplorerMenuTarget | null>(null);
+  const [treeAction, setTreeAction] = useState<{ seq: number; kind: 'expand' | 'collapse' } | null>(
+    null
+  );
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
   const [repoSearchOpen, setRepoSearchOpen] = useState(false);
   const query = search.trim();
   const canManageFiles = Boolean(scope && !scope.compatibility && onCreateFile);
   const existingPaths = files.map((entry) => entry.path);
-  const removeFile = async () => {
-    if (!deleteTarget || !onDeleteFile || deleting) return;
-    setDeleting(true);
-    const removed = await onDeleteFile(deleteTarget);
-    setDeleting(false);
-    if (removed) setDeleteTarget(null);
+  const defaultFolder = parentDirectory(openFile || '');
+  const runTreeAction = (kind: 'expand' | 'collapse') => {
+    setMode('modules');
+    setTreeAction((previous) => ({ seq: (previous?.seq ?? 0) + 1, kind }));
+  };
+  const openCreate = (nextMode: 'file' | 'folder', folder = defaultFolder) => {
+    if (!canManageFiles) return;
+    setMode('modules');
+    setInline({ mode: nextMode, folder, initial: '' });
   };
 
   useEffect(() => {
     const openSearch = () => setRepoSearchOpen(true);
+    const openNewFile = () => openCreate('file');
+    const openNewFolder = () => openCreate('folder');
     window.addEventListener('fnscope:open-repo-search', openSearch);
-    return () => window.removeEventListener('fnscope:open-repo-search', openSearch);
-  }, []);
+    window.addEventListener('fnscope:explorer-new-file', openNewFile);
+    window.addEventListener('fnscope:explorer-new-folder', openNewFolder);
+    return () => {
+      window.removeEventListener('fnscope:open-repo-search', openSearch);
+      window.removeEventListener('fnscope:explorer-new-file', openNewFile);
+      window.removeEventListener('fnscope:explorer-new-folder', openNewFolder);
+    };
+  });
 
   useEffect(() => {
     setShowAll(false);
@@ -113,8 +142,33 @@ export default function Explorer({
     setMode(next);
   };
 
+  const openContextMenu = (event: React.MouseEvent) => {
+    if (!canManageFiles) return;
+    const target = event.target as HTMLElement;
+    const fileRow = target.closest<HTMLElement>('[data-file-row]');
+    const folderRow = target.closest<HTMLElement>('[data-folder-row]');
+    const file = fileRow?.getAttribute('data-file-row') ?? null;
+    const folder =
+      folderRow?.getAttribute('data-folder-row') ?? (file ? parentDirectory(file) : defaultFolder);
+    event.preventDefault();
+    event.stopPropagation();
+    setMenu({ x: event.clientX, y: event.clientY, folder, file });
+  };
+
+  const submitInline = async (path: string) => {
+    if (!inline) return false;
+    const accepted =
+      inline.mode === 'rename'
+        ? Boolean(await onRenameFile?.(inline.renameFrom ?? '', path))
+        : inline.mode === 'folder'
+          ? Boolean(await onCreateFolder?.(path))
+          : Boolean(await onCreateFile?.(path, ''));
+    if (accepted) setInline(null);
+    return accepted;
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col" onContextMenu={openContextMenu}>
       <div className="border-b border-line/70 p-3">
         <div className="mb-2 flex items-center justify-between gap-2">
           <span className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-faint">
@@ -136,35 +190,35 @@ export default function Explorer({
         />
 
         {canManageFiles ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            block
-            className="mt-2"
-            data-file-new
-            onClick={() =>
-              setFileDialog({ mode: 'create', initialPath: suggestNewFilePath(openFile) })
-            }
-          >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            New file
-          </Button>
+          <div className="mt-2 flex gap-1.5">
+            <Button
+              size="sm"
+              variant="secondary"
+              className="flex-1"
+              data-file-new
+              title={`New file (${shortcutLabel('Mod+N')})`}
+              onClick={() => openCreate('file')}
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              New file
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="flex-1"
+              data-folder-new
+              onClick={() => openCreate('folder')}
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              New folder
+            </Button>
+          </div>
         ) : null}
 
-        <button
-          type="button"
-          data-open-repo-search
+        <ExplorerSearchButton
           disabled={!ready || !scope}
-          onClick={() => setRepoSearchOpen(true)}
-          title={`Search the repository (${shortcutLabel('Mod+Shift+F')})`}
-          className="mt-2 flex h-8 w-full items-center gap-2 rounded-md border border-line bg-panel px-2.5 text-left text-[12px] text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <SearchIcon className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">Search in repository…</span>
-          <kbd className="shrink-0 rounded-sm border border-line bg-raised px-1 py-0.5 font-mono text-[10px] text-faint">
-            {shortcutLabel('Mod+Shift+F')}
-          </kbd>
-        </button>
+          onOpen={() => setRepoSearchOpen(true)}
+        />
 
         {onAddSchema ? (
           <Button
@@ -217,6 +271,19 @@ export default function Explorer({
         className="min-h-0 flex-1 overflow-y-auto"
         aria-busy={status === 'loading'}
       >
+        {inline ? (
+          <FileInlineInput
+            key={`${inline.mode}:${inline.folder}:${inline.renameFrom ?? ''}`}
+            mode={inline.mode}
+            folder={inline.folder}
+            initial={inline.initial}
+            renameFrom={inline.renameFrom}
+            existingPaths={existingPaths}
+            existingDirectories={directories}
+            onCancel={() => setInline(null)}
+            onSubmit={submitInline}
+          />
+        ) : null}
         {status === 'loading' ? (
           <LoadingState
             label={scope ? `Loading ${scope.label}` : 'Loading workspace scopes'}
@@ -290,6 +357,7 @@ export default function Explorer({
           <ModuleTree
             graph={graph}
             files={files}
+            directories={directories}
             filesTruncated={filesTruncated}
             selectedId={selectedId}
             openFile={openFile}
@@ -298,10 +366,11 @@ export default function Explorer({
             onOpenFile={onOpenFile}
             onRenameFile={
               onRenameFile
-                ? (path) => setFileDialog({ mode: 'rename', path })
+                ? (path) => setInline({ mode: 'rename', folder: '', initial: path, renameFrom: path })
                 : undefined
             }
             onDeleteFile={onDeleteFile ? (path) => setDeleteTarget(path) : undefined}
+            treeAction={treeAction}
           />
         ) : (
           <FunctionList
@@ -314,36 +383,32 @@ export default function Explorer({
           />
         )}
       </div>
-      <FileActionDialog
-        request={fileDialog}
-        existingPaths={existingPaths}
-        onClose={() => setFileDialog(null)}
-        onSubmit={async (path, content) => {
-          if (!fileDialog) return false;
-          const accepted =
-            fileDialog.mode === 'rename'
-              ? Boolean(await onRenameFile?.(fileDialog.path, path))
-              : Boolean(await onCreateFile?.(path, content));
-          if (accepted) setFileDialog(null);
-          return accepted;
-        }}
-      />
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title={deleteTarget ? `Delete ${fileName(deleteTarget)}` : 'Delete file'}
-        body={
-          <>
-            Delete <span className="font-mono text-ink">{deleteTarget}</span>? This cannot be
-            undone. Open editors for this file will close.
-          </>
-        }
-        confirmLabel="Delete"
-        busy={deleting}
-        onCancel={() => {
-          if (!deleting) setDeleteTarget(null);
-        }}
-        onConfirm={() => void removeFile()}
-      />
+      {menu ? (
+        <ExplorerContextMenu
+          target={menu}
+          onClose={() => setMenu(null)}
+          onNewFile={() => openCreate('file', menu.folder)}
+          onNewFolder={() => openCreate('folder', menu.folder)}
+          onRename={
+            menu.file
+              ? () => setInline({ mode: 'rename', folder: '', initial: menu.file!, renameFrom: menu.file! })
+              : undefined
+          }
+          onDelete={menu.file ? () => setDeleteTarget(menu.file!) : undefined}
+          onFind={() => setRepoSearchOpen(true)}
+          onCopyPath={() => void navigator.clipboard?.writeText(menu.file ?? menu.folder)}
+          onCopyRelativePath={() => void navigator.clipboard?.writeText(menu.file ?? menu.folder)}
+          onExpandAll={() => runTreeAction('expand')}
+          onCollapseAll={() => runTreeAction('collapse')}
+        />
+      ) : null}
+      {deleteTarget && onDeleteFile ? (
+        <ExplorerDeleteDialog
+          target={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleteFile={onDeleteFile}
+        />
+      ) : null}
       <RepoSearchModal
         open={repoSearchOpen}
         scopeId={scope?.id ?? null}

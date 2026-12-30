@@ -39,7 +39,12 @@ export async function fetchScopeFiles(
   const files = raw.files
     .map(normalizeFileEntry)
     .filter((entry): entry is ScopeFileEntry => entry !== null);
-  return { ok: true, files, truncated: raw.truncated === true };
+  const directories = Array.isArray(raw.directories)
+    ? raw.directories
+        .map((entry) => asString(entry).replace(/\\/g, '/').replace(/\/+$/, '').trim())
+        .filter(Boolean)
+    : [];
+  return { ok: true, files, directories, truncated: raw.truncated === true };
 }
 
 /** Reads raw UTF-8 file content plus its base hash and mtime. */
@@ -114,6 +119,23 @@ export async function createScopeFile(
     throw new SyntaxError(`${url} did not create the file`);
   }
   return saveResponse(raw, path, content.length);
+}
+
+/** Creates a new empty folder; the server rejects existing paths with 409. */
+export async function createScopeFolder(
+  scopeId: string,
+  path: string
+): Promise<{ ok: boolean; path: string }> {
+  const url = `${fileScopeUrl(scopeId)}/folders`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  if (!isRecord(raw) || raw.ok !== true) {
+    throw new SyntaxError(`${url} did not create the folder`);
+  }
+  return { ok: true, path: asString(raw.path, path) || path };
 }
 
 /** Renames or moves one file; target conflicts come back as 409 from the server. */

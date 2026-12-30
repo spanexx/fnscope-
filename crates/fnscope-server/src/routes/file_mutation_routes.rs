@@ -24,6 +24,12 @@ pub(crate) struct CreateFileRequest {
     content: String,
 }
 
+/// Body for `POST /api/scopes/{id}/folders`.
+#[derive(Deserialize)]
+pub(crate) struct CreateFolderRequest {
+    path: String,
+}
+
 /// Body for `PATCH /api/scopes/{id}/file`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,6 +219,63 @@ pub(crate) async fn create_scope_file(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("file create task failed: {error}"),
+        ),
+    }
+}
+
+/// POST /api/scopes/{id}/folders - create a new directory without overwriting.
+pub(crate) async fn create_scope_folder(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<CreateFolderRequest>,
+) -> Response {
+    let (_scope, root) = match scope_root(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let relative = match validate_relative_path(&request.path) {
+        Ok(path) => path,
+        Err((status, message)) => return error_response(status, message),
+    };
+    let Some(target) = contained(&root, &relative) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "path is outside the workspace".to_owned(),
+        );
+    };
+    let response_path = relative.clone();
+    let created = tokio::task::spawn_blocking(move || -> Result<(), FileError> {
+        let _guard = SAVE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if target.exists() {
+            return Err((
+                StatusCode::CONFLICT,
+                format!("folder already exists: {relative}"),
+            ));
+        }
+        ensure_parent(&root, &relative)?;
+        std::fs::create_dir(&target).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                (
+                    StatusCode::CONFLICT,
+                    format!("folder already exists: {relative}"),
+                )
+            } else {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("could not create folder {relative}: {error}"),
+                )
+            }
+        })
+    })
+    .await;
+    match created {
+        Ok(Ok(())) => Json(json!({ "ok": true, "path": response_path })).into_response(),
+        Ok(Err((status, message))) => error_response(status, message),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("folder create task failed: {error}"),
         ),
     }
 }

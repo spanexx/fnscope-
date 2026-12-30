@@ -315,3 +315,20 @@ before that feature they are simply absent.
 - `wireframe/fnscope-workspace/` — validated pre-impl simulation
 - `docs/contract/rust-api.md` — locked API and additive addendum
 - `docs/drift.md` — Preview→Story and validation gaps
+
+## Inline explorer creation and context menu (2026-12-30)
+
+- File/folder creation and rename happen inline inside the Explorer sidebar input row
+  (`data-explorer-inline-input`), not in a modal. Enter commits, Escape cancels; no initial
+  content prompt. Bare names are saved exactly as typed (treated as plain text; the editor offers
+  an extension suggestion when content clearly looks like TypeScript/Python/JavaScript/Rust).
+- Right-clicking the explorer opens a Zed-style context menu (`data-explorer-context-menu`):
+  New File (`Ctrl+N`), New Folder (`Alt+N`), Rename/Delete for a file, Find in Folder…,
+  Copy Path, Copy Relative Path, Expand All and Collapse All. Folder rows target the folder
+  for creation (`data-folder-row`).
+- Additive `POST /api/scopes/{id}/folders` `{path}` creates a contained empty folder (409 on
+  conflict); `GET /api/scopes/{id}/files` now also returns `directories: string[]` so empty
+  folders appear in the Module tree. `POST /files` accepts truly empty content and gets the
+  same JSON body allowance as save.
+- `Ctrl/Cmd+Shift+S` and File → Save active file as… open the save picker (`showSaveFilePicker`)
+  with a download fallback so a file can be copied to another computer location.

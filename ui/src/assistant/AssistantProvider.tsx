@@ -1356,8 +1356,7 @@ export function AssistantProvider({
       if (!normalized) return false;
       setQuotedRanges((previous) => mergeQuotedRange(previous, normalized));
       setError(null);
-      if (share) broadcastWorkspaceMessage({ type: 'quote-range', range: normalized });
-      onRevealQuote?.();
+      if (share) { broadcastWorkspaceMessage({ type: 'quote-range', range: normalized }); onRevealQuote?.(); }
       return true;
     },
     [onRevealQuote]

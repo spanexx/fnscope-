@@ -58,7 +58,8 @@ export function fileLabel(filePath: string, group: string): string {
 export function buildModuleTree(
   functions: FnRecord[],
   depth = 1,
-  fileList: ScopeFileEntry[] = []
+  fileList: ScopeFileEntry[] = [],
+  directories: string[] = []
 ): ModuleGroup[] {
   const groups = new Map<string, Map<string, FnRecord[]>>();
   const ensureFile = (path: string): Map<string, FnRecord[]> => {
@@ -77,6 +78,14 @@ export function buildModuleTree(
     const path = normalizePath(entry.path);
     if (!path) continue;
     ensureFile(path);
+  }
+  const knownFiles = (fileList || []).map((entry) => normalizePath(entry.path)).filter(Boolean);
+  for (const raw of directories || []) {
+    const dir = normalizePath(raw);
+    if (!dir || groups.has(dir)) continue;
+    // Empty folders get their own group; folders with files are already grouped.
+    if (knownFiles.some((path) => path === dir || path.startsWith(`${dir}/`))) continue;
+    groups.set(dir, new Map());
   }
 
   return [...groups.entries()]

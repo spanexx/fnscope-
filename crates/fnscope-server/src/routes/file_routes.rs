@@ -13,7 +13,8 @@ use super::file_paths::{
     peek_root, scope_scan_root, validate_relative_path, write_atomic, FileError, SAVE_LOCK,
 };
 use super::file_scan::{
-    has_binary_extension, list_scope_files_sync, mtime_ms, ScopeFileEntry, MAX_EDITABLE_BYTES,
+    has_binary_extension, list_scope_directories_sync, list_scope_files_sync, mtime_ms,
+    ScopeFileEntry, MAX_EDITABLE_BYTES,
 };
 use crate::agent::tools::filesystem::contained;
 use crate::workspace;
@@ -90,13 +91,18 @@ pub(crate) async fn list_scope_files(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let listed = tokio::task::spawn_blocking(move || list_scope_files_sync(&root)).await;
+    let listed = tokio::task::spawn_blocking(move || {
+        let (files, truncated) = list_scope_files_sync(&root);
+        (files, list_scope_directories_sync(&root), truncated)
+    })
+    .await;
     match listed {
-        Ok((files, truncated)) => {
+        Ok((files, directories, truncated)) => {
             let files: Vec<ScopeFileEntry> = files;
             Json(json!({
                 "ok": true,
                 "files": files,
+                "directories": directories,
                 "truncated": truncated,
             }))
             .into_response()

@@ -6,6 +6,7 @@ interface FileWorkspacePanelProps {
   scope: ScopeDescriptor;
   graph: FnGraph | null;
   files: ScopeFileEntry[];
+  directories?: string[];
   filesTruncated: boolean;
   selectedId: string | null;
   openFile: string | null;
@@ -13,6 +14,7 @@ interface FileWorkspacePanelProps {
   onOpenFunction: (id: string) => void;
   onOpenFile: (path: string) => void;
   onCreateFile?: (path: string, content: string) => Promise<boolean>;
+  onCreateFolder?: (path: string) => Promise<boolean>;
   onRenameFile?: (path: string, newPath: string) => Promise<boolean>;
   onDeleteFile?: (path: string) => Promise<boolean>;
   children: React.ReactNode;
@@ -23,6 +25,7 @@ export default function FileWorkspacePanel({
   scope,
   graph,
   files,
+  directories = [],
   filesTruncated,
   selectedId,
   openFile,
@@ -30,6 +33,7 @@ export default function FileWorkspacePanel({
   onOpenFunction,
   onOpenFile,
   onCreateFile,
+  onCreateFolder,
   onRenameFile,
   onDeleteFile,
   children,
@@ -45,6 +49,7 @@ export default function FileWorkspacePanel({
         <Explorer
           graph={graph}
           files={files}
+          directories={directories}
           filesTruncated={filesTruncated}
           selectedId={selectedId}
           openFile={openFile}
@@ -52,6 +57,7 @@ export default function FileWorkspacePanel({
           onOpenFunction={onOpenFunction}
           onOpenFile={onOpenFile}
           onCreateFile={onCreateFile}
+          onCreateFolder={onCreateFolder}
           onRenameFile={onRenameFile}
           onDeleteFile={onDeleteFile}
           search={search}
