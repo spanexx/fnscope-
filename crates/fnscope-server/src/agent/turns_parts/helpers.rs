@@ -8,13 +8,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 
 use super::core::*;
+use super::lease::TurnLease;
 use super::runtime::*;
 
 impl TurnController {
-    /// Builds a controller, marking stale turns from a previous process interrupted.
+    /// Builds a controller and parks stale turns as suspended for explicit recovery.
     pub fn new(store: Option<Arc<Store>>) -> Self {
         if let Some(store) = store.as_ref() {
-            let _ = store.interrupt_dangling_turns();
+            let _ = store.suspend_dangling_turns();
         }
         Self {
             state: Mutex::new(ControllerState::default()),
@@ -44,10 +45,32 @@ impl TurnController {
                 owner_kind.as_str(),
                 status,
             ) {
+                let _ = store.append_durability_journal(
+                    project_scope_id,
+                    None,
+                    &row.id,
+                    if status == "running" {
+                        "started"
+                    } else {
+                        "queued"
+                    },
+                    status,
+                    &serde_json::json!({
+                        "origin": origin,
+                        "ownerKind": owner_kind.as_str(),
+                        "ownerKey": owner_key.trim(),
+                    }),
+                );
                 return TurnInfo::from(row);
             }
         }
         let now = now_rfc3339();
+        let (queue_policy, interrupt_policy) = match owner_kind {
+            OwnerKind::Human => ("preempt_watchers", "human_priority"),
+            OwnerKind::Watcher => ("queue", "preemptible"),
+            OwnerKind::Subagent => ("queue", "parent_cancel"),
+            OwnerKind::System => ("queue", "cancelled_on_restart"),
+        };
         TurnInfo {
             id: fallback_turn_id(),
             project_scope_id: project_scope_id.to_owned(),
@@ -55,6 +78,8 @@ impl TurnController {
             origin: origin.map(str::to_owned),
             owner_kind: owner_kind.as_str().to_owned(),
             status: status.to_owned(),
+            queue_policy: queue_policy.to_owned(),
+            interrupt_policy: interrupt_policy.to_owned(),
             queued_at: now.clone(),
             started_at: (status == "running").then_some(now),
         }
@@ -63,6 +88,22 @@ impl TurnController {
     pub(super) fn set_store_status(&self, id: &str, status: &str, error: Option<&str>) {
         if let Some(store) = self.store.as_ref() {
             let _ = store.update_turn_status(id, status, error);
+            let row = store.get_turn(id).ok().flatten();
+            let project = row
+                .as_ref()
+                .map(|turn| turn.project_scope_id.as_str())
+                .unwrap_or("");
+            let session = row
+                .as_ref()
+                .and_then(|turn| turn.assistant_session_id.as_deref());
+            let _ = store.append_durability_journal(
+                project,
+                session,
+                id,
+                "status",
+                status,
+                &serde_json::json!({ "error": error }),
+            );
         }
     }
 
@@ -146,6 +187,8 @@ impl TurnController {
                         origin: origin.map(str::to_owned),
                         owner_kind: OwnerKind::Human.as_str().to_owned(),
                         status: "cancelled".to_owned(),
+                        queue_policy: "preempt_watchers".to_owned(),
+                        interrupt_policy: "human_priority".to_owned(),
                         queued_at: now_rfc3339(),
                         started_at: None,
                     },
@@ -380,63 +423,6 @@ impl TurnController {
             self.set_store_status(&next_info.id, "running", None);
             let lease = self.make_lease(self, next_info, next_cancel);
             let _ = waiter.send(Ok(lease));
-        }
-    }
-}
-
-/// Held for a turn's lifetime; releasing activates the next queued turn.
-pub struct TurnLease {
-    pub(super) controller: Arc<TurnController>,
-    pub(super) info: TurnInfo,
-    pub(super) cancel: CancelToken,
-    pub(super) bound_scope: Mutex<Option<(String, String)>>,
-    pub(super) outcome: Mutex<Option<(String, Option<String>)>>,
-}
-
-impl TurnLease {
-    /// Unique durable turn id (`trn_<hex>`).
-    pub fn id(&self) -> &str {
-        &self.info.id
-    }
-
-    /// Conversation metadata for this turn.
-    pub fn info(&self) -> &TurnInfo {
-        &self.info
-    }
-
-    /// Origin stamp carried from the request (`watcher:<id>` or `None`).
-    pub fn origin(&self) -> Option<&str> {
-        self.info.origin.as_deref()
-    }
-
-    /// Cooperative stop flag shared with the engine run registry.
-    pub fn cancel_token(&self) -> CancelToken {
-        self.cancel.clone()
-    }
-
-    /// Binds the turn to its archived conversation messages and scope, and tags
-    /// live stream frames for that scope with this turn id.
-    pub fn bind(&self, assistant_session_id: &str, user_seq: i64, assistant_seq: i64) {
-        let scope_id = format!("s{assistant_seq}");
-        if let Some(store) = self.controller.store.as_ref() {
-            let _ = store.bind_turn(
-                &self.info.id,
-                assistant_session_id,
-                user_seq,
-                assistant_seq,
-                &scope_id,
-            );
-        }
-        crate::agent::stream::bind_scope_turn(assistant_session_id, &scope_id, &self.info.id);
-        if let Ok(mut bound) = self.bound_scope.lock() {
-            *bound = Some((assistant_session_id.to_owned(), scope_id));
-        }
-    }
-
-    /// Records the terminal status used when the lease releases.
-    pub fn finish(&self, status: &str, error: Option<&str>) {
-        if let Ok(mut outcome) = self.outcome.lock() {
-            *outcome = Some((status.to_owned(), error.map(str::to_owned)));
         }
     }
 }

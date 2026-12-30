@@ -19,6 +19,8 @@ use tokio::sync::oneshot;
 mod core;
 #[path = "turns_parts/helpers.rs"]
 mod helpers;
+#[path = "turns_parts/lease.rs"]
+mod lease;
 #[path = "turns_parts/runtime.rs"]
 mod runtime;
 pub use core::conversation_key;
@@ -36,4 +38,4 @@ pub use core::TurnCancelReason;
 pub use core::TurnController;
 pub use core::TurnInfo;
 use core::FALLBACK_TURN_COUNTER;
-pub use helpers::TurnLease;
+pub use lease::TurnLease;

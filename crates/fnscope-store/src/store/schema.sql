@@ -316,8 +316,8 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 );
 CREATE INDEX IF NOT EXISTS agent_sessions_project
     ON agent_sessions(project_scope_id);
-CREATE UNIQUE INDEX IF NOT EXISTS agent_sessions_owner
-    ON agent_sessions(project_scope_id, owner_key) WHERE owner_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS agent_sessions_engine_owner
+    ON agent_sessions(project_scope_id, owner_key, engine_id) WHERE owner_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS symbol_breadcrumbs (
     root TEXT NOT NULL,
     scope_id TEXT NOT NULL,
@@ -599,6 +599,71 @@ CREATE INDEX IF NOT EXISTS turns_conversation
     ON turns(project_scope_id, owner_key, queued_at, id);
 CREATE INDEX IF NOT EXISTS turns_scope
     ON turns(assistant_session_id, scope_id);
+CREATE INDEX IF NOT EXISTS turns_status
+    ON turns(project_scope_id, status, updated_at);
+CREATE TABLE IF NOT EXISTS durability_journal (
+    id TEXT PRIMARY KEY,
+    project_scope_id TEXT NOT NULL,
+    assistant_session_id TEXT,
+    turn_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    checkpoint_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS durability_journal_turn
+    ON durability_journal(turn_id, created_at);
+CREATE TABLE IF NOT EXISTS session_waits (
+    id TEXT PRIMARY KEY,
+    project_scope_id TEXT NOT NULL,
+    assistant_session_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    wait_kind TEXT NOT NULL,
+    predicate_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting',
+    wake_payload_json TEXT,
+    due_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS session_waits_status
+    ON session_waits(status, due_at);
+CREATE TABLE IF NOT EXISTS ask_user_questions (
+    id TEXT PRIMARY KEY,
+    project_scope_id TEXT NOT NULL,
+    assistant_session_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    question_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    answer_text TEXT,
+    answer_choice TEXT,
+    created_at TEXT NOT NULL,
+    answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ask_user_questions_session
+    ON ask_user_questions(assistant_session_id, created_at);
+CREATE TABLE IF NOT EXISTS subagent_messages (
+    id TEXT PRIMARY KEY,
+    project_scope_id TEXT NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    child_session_id TEXT NOT NULL,
+    turn_id TEXT,
+    sender TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    created_at TEXT NOT NULL,
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS subagent_messages_child
+    ON subagent_messages(child_session_id, created_at);
+CREATE TABLE IF NOT EXISTS repl_snapshots (
+    session_id TEXT PRIMARY KEY,
+    project_scope_id TEXT NOT NULL,
+    engine_id TEXT NOT NULL DEFAULT 'builtin',
+    snapshot_json TEXT NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS session_inbox (
     id TEXT PRIMARY KEY,
     assistant_session_id TEXT NOT NULL

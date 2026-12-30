@@ -132,7 +132,7 @@ pub struct TurnRecord {
     pub origin: Option<String>,
     /// `human`, `watcher` or `system`.
     pub owner_kind: String,
-    /// `queued`, `running`, `completed`, `interrupted`, `failed` or `cancelled`.
+    /// `queued`, `running`, `waiting`, `suspended`, `completed`, `interrupted`, `failed` or `cancelled`.
     pub status: String,
     /// Creation instant.
     pub queued_at: String,

@@ -160,7 +160,7 @@ impl Store {
                      external_session_id = ?8,
                      event_scope_id = ?9,
                      updated_at = ?10
-                 WHERE project_scope_id = ?1 AND owner_key = ?2",
+                 WHERE project_scope_id = ?1 AND owner_key = ?2 AND engine_id = ?11",
                 params![
                     &session.project_scope_id,
                     owner_key,
@@ -171,7 +171,8 @@ impl Store {
                     &session.status,
                     &session.external_session_id,
                     &session.event_scope_id,
-                    &now
+                    &now,
+                    &session.engine_id
                 ],
             )?;
             if changed > 0 {
@@ -182,8 +183,8 @@ impl Store {
                                 event_scope_id, label, interaction_mode, model, thinking,
                                 status, created_at, updated_at
                          FROM agent_sessions
-                         WHERE project_scope_id = ?1 AND owner_key = ?2",
-                        params![&session.project_scope_id, owner_key],
+                         WHERE project_scope_id = ?1 AND owner_key = ?2 AND engine_id = ?3",
+                        params![&session.project_scope_id, owner_key, &session.engine_id],
                         map_agent_session,
                     )
                     .optional()?

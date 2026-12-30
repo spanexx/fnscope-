@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 
 use super::core::*;
 use super::helpers::*;
+use super::lease::TurnLease;
 
 impl Drop for TurnLease {
     fn drop(&mut self) {
@@ -31,6 +32,33 @@ impl Drop for TurnLease {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+
+    #[tokio::test]
+    async fn turn_info_exposes_owner_policy_and_subagent_owner_kind() {
+        let controller = Arc::new(TurnController::new(None));
+        let human = controller
+            .acquire_queued("/project", "main", None, OwnerKind::Human)
+            .await
+            .expect("human");
+        assert_eq!(human.info().queue_policy, "preempt_watchers");
+        assert_eq!(human.info().interrupt_policy, "human_priority");
+        let worker = controller
+            .acquire_queued(
+                "/project",
+                "subagent:child-1",
+                Some("subagent:child-1"),
+                OwnerKind::Subagent,
+            )
+            .await
+            .expect("subagent");
+        assert_eq!(worker.info().owner_kind, "subagent");
+        assert_eq!(worker.info().queue_policy, "queue");
+        assert_eq!(worker.info().interrupt_policy, "parent_cancel");
+        worker.finish("completed", None);
+        drop(worker);
+        human.finish("completed", None);
+        drop(human);
+    }
 
     #[tokio::test]
     async fn one_active_turn_per_conversation_and_fifo_queue() {

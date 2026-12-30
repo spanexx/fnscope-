@@ -40,7 +40,14 @@ impl Store {
         }
         if !matches!(
             status,
-            "queued" | "running" | "completed" | "interrupted" | "failed" | "cancelled"
+            "queued"
+                | "running"
+                | "waiting"
+                | "suspended"
+                | "completed"
+                | "interrupted"
+                | "failed"
+                | "cancelled"
         ) {
             bail!("unknown turn status: {status}");
         }
@@ -102,13 +109,23 @@ impl Store {
     pub fn update_turn_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<()> {
         if !matches!(
             status,
-            "queued" | "running" | "completed" | "interrupted" | "failed" | "cancelled"
+            "queued"
+                | "running"
+                | "waiting"
+                | "suspended"
+                | "completed"
+                | "interrupted"
+                | "failed"
+                | "cancelled"
         ) {
             bail!("unknown turn status: {status}");
         }
         let connection = self.lock();
         let now = Utc::now().to_rfc3339();
-        let terminal = matches!(status, "completed" | "interrupted" | "failed" | "cancelled");
+        let terminal = matches!(
+            status,
+            "suspended" | "completed" | "interrupted" | "failed" | "cancelled"
+        );
         let changed = connection.execute(
             "UPDATE turns SET
                  status = ?2,

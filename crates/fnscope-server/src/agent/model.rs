@@ -10,6 +10,7 @@ use fnscope_agent::tool_names::{resolve_tool_name, wire_tool_name};
 use fnscope_agent::{
     AgentModel, CancelToken, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage,
 };
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,8 @@ pub struct FenceModel {
     system: String,
     history: Vec<AssistantMessage>,
     context: String,
+    /// Workspace root used by the dynamic prompt footer for environment state.
+    workspace_root: Option<PathBuf>,
     image: Option<String>,
     last_reasoning: Option<String>,
     mode: String,
@@ -62,6 +65,7 @@ impl FenceModel {
             system,
             history,
             context,
+            workspace_root: None,
             image,
             last_reasoning: None,
             mode: "build".to_owned(),
@@ -81,6 +85,12 @@ impl FenceModel {
     /// Shares the turn's cancel token so an in-flight stream can stop promptly.
     pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Supplies the workspace root for cache-friendly environment and instruction context.
+    pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
+        self.workspace_root = Some(root);
         self
     }
 
@@ -349,89 +359,28 @@ impl FenceModel {
         images
     }
 
-    /// Renders the context, rules, capability directory and fixed instructions.
+    /// Renders the static header and volatile footer in cache-friendly order.
     ///
-    /// Kept separate so the native message path puts the same text in one
-    /// system message while the legacy prompt stays byte-identical. Code Mode
-    /// is the one exception to the directory: the model sees only `code.run`,
-    /// so a 59-entry menu would be pure overhead.
+    /// The static rules stay at the top; workspace context, environment state,
+    /// instruction files and the callable tool directory are appended after it
+    /// so provider prompt caches keep a long hot prefix.
     fn static_instructions(&self, capabilities: &[ToolSpec], advertised: &[ToolSpec]) -> String {
-        let rules = if crate::agent::mode::is_plan_mode(&self.mode) {
-            "Mode: plan. Read, list, search, get, listSchemas, discover, todo_write and invoke are \
-             allowed. File writes, code generation, blueprint mutations and terminal run/send are \
-             denied. Explain the plan instead of mutating."
-        } else {
-            "Mode: build. File writes, code generation and blueprint mutations are allowed. \
-             Destructive terminal commands and blueprint deletes require approval."
-        };
-        // Code Mode keeps the context and rules but advertises one tool: the
-        // SDK and the code.run description, not a schema directory, are how the
-        // model discovers the rest.
-        if is_code_mode(advertised) {
-            return format!(
-                "{}\n\n{rules}\n\nCode Mode: this turn exposes only `code.run`. Its description \
-                 carries the compact signature index and points to the built-in `fnscope-code` \
-                 skill for the cookbook - read it before writing. Write ONE comprehensive \
-                 JavaScript script per task or phase: chain \
-                 calls with `await`, keep ids in local variables, and `return` one concise JSON \
-                 summary (key ids, counts, verified test result); never return raw schema dumps \
-                 or full lists. Inside the script `fnscope` is bound: \
-                 `fnscope.<namespace>.<tool>(args)` resolves to `data`, \
-                 `fnscope.call(name, args)`, `await fnscope.describe(name)` only when a \
-                 signature is unclear or validation fails, `await fnscope.list()` -> \
-                 `[{{name, mutating, summary}}]`, `await fnscope.index`, `fnscope.log(value)`. \
-                 Wrap risky or optional calls in `try {{ ... }} catch (err) {{ ... }}` and read \
-                 `err.kind`/`err.hint`/`err.message`. The sandbox is QuickJS: no filesystem, \
-                 network, process or import APIs; every effect goes through fnscope and obeys \
-                 the same plan/access permission rules. If a call fails mid-script, read the \
-                 call log, fix the failing call and continue the remaining steps in the next \
-                 script instead of redoing completed work.",
-                clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS)
-            );
-        }
-        let directory = capabilities
-            .iter()
-            .map(|tool| format!("- {}: {}", tool.name, tool.description))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!(
-            "{}\n\n{rules}\n\nCapability directory (call `tools.discover` with the names you need; \
-             only the loaded tools are callable in this turn):\n{}\n\n\
-             For multi-step requests, first call `todo_write` with a short task list, and update it \
-             (in_progress then completed) as you work. When the user asks to focus on, isolate or \
-             switch to a function, class, file, module or the whole project, call `workspace.setFocus` \
-             with the name they said and the matching kind (`function`, `class`, `file`, `module`, \
-             `project`); call `workspace.clearFocus` when they ask to leave that focus. When the \
-             context lists cross-scope breadcrumbs with external or untrusted-boundary callers, \
-             call `workspace.traceSymbol` and read the highest-risk caller before judging \
-             loopholes, exploitability or dead code. Use `app.navigate`, `app.focus`, \
-             `app.openPanel`, `app.highlight`, `app.selectNode` and `app.setInvokeMode` to move the \
-             user's screen when a visual explanation is clearer; read the returned ScreenSnapshot \
-             before describing what is now visible. When showing where a function is exposed, pass \
-             the external caller's file and line from the breadcrumb to `app.highlight` so the \
-             highlighted location is the call site. After any file mutation, a pre-seal impact \
-             check runs automatically; if a `Diagnostics` event or tool observation lists external \
-             caller or test errors, fix those callers before finishing, because the scope cannot \
-             seal clean while they fail. For a stateful class in TypeScript or JavaScript, call \
-             `workspace.invokeFn` with `className`, `receiverArgs` and a `calls` array of \
-             `{{method,args}}` rows; use `live:true` when the user asks for real execution. Before starting \
-             a new phase of a multi-step task, write one short progress sentence for the user (no \
-             plan dump), then continue with tools. Before using \
-             a tool that is not in the \
-             callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use only the \
-             native tool-calling interface; never emit a fenced action block. The final answer \
-             must be only the answer; do not repeat the plan, numbered steps or internal notes in \
-             it. State results only from tool observations.",
-            clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS),
-            directory
-        )
+        let code_mode = is_code_mode(advertised);
+        let header = crate::agent::prompt_assembler::static_header("", &self.mode, code_mode);
+        let footer = crate::agent::prompt_assembler::dynamic_footer(
+            &clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS),
+            self.workspace_root.as_deref(),
+            capabilities,
+            advertised,
+            code_mode,
+        );
+        format!("{header}\n\n{footer}")
     }
 
     /// Renders the bounded prompt for one step; both complete paths share it.
     ///
-    /// The `Callable now` line stays last so a `tools.discover` call only changes
-    /// the tail, never the cached conversation prefix. Code Mode has one stable
-    /// tool, so it drops that line entirely.
+    /// Dynamic tool names now sit in the footer before the conversation, after
+    /// the static header, instead of mutating the tail of the cached prompt.
     fn prompt(
         &self,
         transcript: &[TranscriptMessage],
@@ -440,19 +389,8 @@ impl FenceModel {
     ) -> String {
         let conversation = render_transcript(transcript);
         let instructions = self.static_instructions(capabilities, advertised);
-        if is_code_mode(advertised) {
-            return format!(
-                "{instructions}\n\n{}",
-                clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS)
-            );
-        }
-        let active = advertised
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
         format!(
-            "{instructions}\n\n{}\n\nCallable now: {active}",
+            "{instructions}\n\n{}",
             clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS)
         )
     }
@@ -958,11 +896,14 @@ mod tests {
         let conversation = prompt.find("conversation-marker").expect("conversation");
         let callable = prompt.find("Callable now:").expect("callable line");
         assert!(
-            context < conversation,
-            "context stays ahead of the conversation"
+            context < callable,
+            "static context stays ahead of the dynamic callable footer"
         );
-        assert!(conversation < callable, "callable line is the tail");
-        assert!(prompt[callable..].contains("read_file"));
+        assert!(
+            callable < conversation,
+            "dynamic footer stays before conversation"
+        );
+        assert!(prompt[callable..conversation].contains("read_file"));
     }
 
     #[test]

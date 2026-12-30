@@ -29,6 +29,7 @@ pub mod permission;
 #[cfg(test)]
 mod plan_traceability_tests;
 pub mod process;
+pub mod prompt_assembler;
 pub mod run;
 pub mod runs;
 pub mod store;

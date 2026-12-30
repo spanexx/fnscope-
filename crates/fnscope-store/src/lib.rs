@@ -30,7 +30,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 34;
+pub const STORE_SCHEMA_VERSION: i64 = 35;
 
 /// Owner key of the human's primary assistant session in a project.
 pub const MAIN_SESSION_OWNER: &str = "main";
@@ -42,9 +42,11 @@ mod api_workbench_types;
 mod store;
 pub use api_workbench_types::*;
 pub use store::api_workbench::*;
+pub use store::durability::*;
 pub use store::models_graph::*;
 pub use store::models_schema::*;
 pub use store::models_sessions::*;
+pub use store::orchestrator_threads::*;
 pub use store::paths::*;
 pub use store::source_control::{
     GraphChangeEvent, GraphChangeSummary, GraphFunctionChange, SourceControlArtifactChange,

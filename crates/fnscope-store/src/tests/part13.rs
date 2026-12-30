@@ -115,7 +115,7 @@ fn schema_26_has_the_agent_sessions_table_and_indexes() {
         )
         .expect("count table");
     assert_eq!(table, 1, "agent_sessions must exist");
-    for index in ["agent_sessions_project", "agent_sessions_owner"] {
+    for index in ["agent_sessions_project", "agent_sessions_engine_owner"] {
         let count: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",

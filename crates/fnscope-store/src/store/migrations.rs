@@ -31,6 +31,14 @@ impl Store {
         connection.execute_batch(include_str!("schema.sql"))?;
         // Schema 20: concepts became project-local skills. Move old rows and columns in place
         // so every existing goal/concept database survives the upgrade.
+        // Schema 35: session history is keyed by (project, owner, engine) so an
+        // engine swap keeps the old session row and transcript intact.
+        connection.execute_batch(
+            "DROP INDEX IF EXISTS agent_sessions_owner;
+             CREATE UNIQUE INDEX IF NOT EXISTS agent_sessions_engine_owner
+                 ON agent_sessions(project_scope_id, owner_key, engine_id)
+                 WHERE owner_key IS NOT NULL;",
+        )?;
         let has_old_skills_table: i64 = connection.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'concepts'",
             [],

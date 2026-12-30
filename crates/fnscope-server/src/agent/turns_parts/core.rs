@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 
 use super::helpers::*;
+use super::lease::TurnLease;
 use super::runtime::*;
 
 /// Who requested a turn; drives busy-queue policy and stop notice wording.
@@ -17,6 +18,8 @@ pub enum OwnerKind {
     Human,
     /// Automatic or human-triggered watcher work.
     Watcher,
+    /// A durable worker session owned by a parent turn.
+    Subagent,
     /// Reserved for background/system turns.
     System,
 }
@@ -27,8 +30,19 @@ impl OwnerKind {
         match self {
             Self::Human => "human",
             Self::Watcher => "watcher",
+            Self::Subagent => "subagent",
             Self::System => "system",
         }
+    }
+}
+
+/// Queue/interrupt policy visible to clients for one turn owner.
+fn turn_policy(owner_kind: &str) -> (&'static str, &'static str) {
+    match owner_kind {
+        "human" => ("preempt_watchers", "human_priority"),
+        "watcher" => ("queue", "preemptible"),
+        "subagent" => ("queue", "parent_cancel"),
+        _ => ("queue", "cancelled_on_restart"),
     }
 }
 
@@ -43,6 +57,8 @@ pub struct TurnInfo {
     pub origin: Option<String>,
     pub owner_kind: String,
     pub status: String,
+    pub queue_policy: String,
+    pub interrupt_policy: String,
     pub queued_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
@@ -50,6 +66,7 @@ pub struct TurnInfo {
 
 impl From<TurnRecord> for TurnInfo {
     fn from(row: TurnRecord) -> Self {
+        let (queue_policy, interrupt_policy) = turn_policy(&row.owner_kind);
         Self {
             id: row.id,
             project_scope_id: row.project_scope_id,
@@ -57,6 +74,8 @@ impl From<TurnRecord> for TurnInfo {
             origin: row.origin,
             owner_kind: row.owner_kind,
             status: row.status,
+            queue_policy: queue_policy.to_owned(),
+            interrupt_policy: interrupt_policy.to_owned(),
             queued_at: row.queued_at,
             started_at: row.started_at,
         }

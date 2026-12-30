@@ -102,6 +102,18 @@ impl Store {
             [&key],
         )?;
         transaction.execute("DELETE FROM turns WHERE project_scope_id = ?1", [&key])?;
+        for table in [
+            "durability_journal",
+            "session_waits",
+            "ask_user_questions",
+            "subagent_messages",
+            "repl_snapshots",
+        ] {
+            transaction.execute(
+                &format!("DELETE FROM {table} WHERE project_scope_id = ?1"),
+                [&key],
+            )?;
+        }
         transaction.execute(
             "DELETE FROM session_inbox
              WHERE assistant_session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",

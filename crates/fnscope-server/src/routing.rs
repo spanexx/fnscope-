@@ -277,10 +277,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/assistant/status",
             get(session::scoped_assistant_status),
         )
-        .route(
-            "/api/scopes/{id}/turns/{turn_id}/cancel",
-            post(session::cancel_scoped_turn),
-        )
+        .merge(kernel_router())
         .route(
             "/api/scopes/{id}/assistant/session",
             get(scoped_assistant_session),

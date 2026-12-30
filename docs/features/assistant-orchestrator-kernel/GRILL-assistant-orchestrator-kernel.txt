@@ -1,0 +1,124 @@
+Status: Locked
+Date: 2026-12-30
+Decisions by: agent (delegated by user, 2026-12-30)
+Pack: assistant-orchestrator-kernel
+Scope: durable turn/session kernel, recovery journal, prompt layout, waits/questions, durable sub-agents, Code Mode REPL, scroll/tool observability UI
+
+This record uses [agent decision] entries because the user delegated implementation decisions
+to the agent instead of answering a live grill. No user question text is invented here.
+
+SOURCE
+User prompt: upgrade fnscope's stateless HTTP assistant loop into a durable, detachable,
+autonomous orchestrator kernel with predictable high-visibility UI. Phases: modular architecture
+(turn_coordinator, session_store, durability_journal, wait_wake_engine, ask_user_tool,
+prompt_assembler, code_mode_repl), goal awareness/sub-agents/watchers, UI scroll physics and
+styled tool visibility, verification. Before spawning any sub-agent, check how OpenCode handled
+the implementation in its open-source repo; do better, or do exactly the same if we cannot.
+
+AUTHORITY
+The user delegated every reversible design decision to the agent ("use the goal skill, make all
+the decisions yourself"). Do not merge PRs. Stack changes, install locally, leave the stack for
+review. Record decisions and why.
+
+DECISIONS (A / WHY / SOURCE — each is an [agent decision])
+
+D1. Split the work into stacked slices rather than one mega-PR.
+A: [agent decision] foundation (store/turn recovery/prompt), waits+questions,
+sub-agents+REPL, UI scroll/tool cards.
+WHY: each slice has a green gate and can be reviewed/tested independently; matches the user's
+"test one after the other" request and stacked-delivery skill.
+SOURCE: user request + stacked-delivery skill.
+
+D2. Park stale turns as `suspended`; never auto-execute on restart.
+A: [agent decision] `Store::suspend_dangling_turns` writes `turns.status='suspended'` and an append-only
+`durability_journal` checkpoint in one SQLite transaction. Startup calls it instead of marking
+interrupted. Explicit routes list, resume (with a checkpoint prompt and limited access) or
+discard parked turns.
+WHY: OpenCode's v2 SessionExecution keeps a write-ahead claim and resumes interrupted work, but
+unconditional auto-resume of stale destructive commands is unsafe. Parking with explicit
+consent keeps durability without surprise shell execution.
+SOURCE: user prompt; OpenCode packages/core/src/session/execution.ts and inbox.ts research.
+
+D3. Session history key is `(project_scope_id, owner_key, engine_id)`.
+A: replace the owner-only unique index with `agent_sessions_engine_owner`; `register_agent_session`
+upserts by the triple. Existing `engine_sessions` bindings still preserve per-engine transcript
+bindings.
+WHY: swapping engines must keep old session history reachable instead of overwriting a single
+row.
+SOURCE: user prompt.
+
+D4. Every turn exposes queue/interrupt policy and has a per-turn journal.
+A: `TurnInfo` adds `queuePolicy` and `interruptPolicy`; `TurnLease::checkpoint` and status
+updates append `durability_journal` rows. Cancellation remains turn-id scoped (existing route).
+WHY: clients can show why a turn is queued/preemptible; recovery can explain where work stopped.
+SOURCE: user prompt + existing turn-controller contract.
+
+D5. Prompt layout is static header first, dynamic footer second.
+A: new `agent/prompt_assembler.rs` keeps identity/mode/workflow rules static, then appends
+workspace context, environment state (cwd, OS, date, workspace root, bounded git status),
+AGENTS.md/GOAL.md excerpts and the capability directory + `Callable now` tool names before the
+conversation. Tool directory is capped/omitted in Code Mode.
+WHY: provider prompt caches key on the longest unchanged prefix; moving changing tool names and
+environment after static rules keeps the cached prefix hot.
+SOURCE: user prompt; OpenCode system-prompt research.
+
+D6. Waits are persistent predicates that release the turn lease; wake creates the next turn.
+A: `session_waits` rows (timer/file/command/webhook/event) are created by a wait tool. The tool
+returns immediately with a wait id; the turn ends and releases its lease. A wake engine owns
+timers/command exit/file event triggers and starts a follow-up turn in the exact
+`assistant_session_id` when the predicate fires. No busy sleep loop.
+WHY: matches the user's zero-sleep event-driven wait requirement; avoids holding a lease or a
+blocking HTTP request while waiting.
+SOURCE: user prompt.
+
+D7. Questions are durable rows; answering resumes the same session.
+A: `ask_user_questions` stores structured options + free text and a `QuestionAsked` event. The
+answer route records the answer once and starts a follow-up turn in the same session with the
+question and answer. The UI renders options + free-text input and disables after answer.
+WHY: cleanly pauses the turn without holding a server lease; context is preserved in the session
+transcript; matches OpenCode's structured question tool.
+SOURCE: user prompt; OpenCode packages/core/src/tool/plugin/question.ts.
+
+D8. Sub-agents become durable peer sessions, not one-shot child scopes.
+A: existing `agent_sessions` rows become the session store; new `subagent_messages` queue durable
+parent->child messages. Tools `agent.spawn`, `agent.send`, `agent.inspect`, `agent.compact`,
+`agent.close` operate through the store; default model inherits the parent (DeepSeek V4 Flash),
+with explicit per-session model/thinking fields. Existing `task` one-shot harness stays as
+compatibility.
+WHY: user requires stateful, steerable, restart-durable sub-agents with inherited defaults.
+SOURCE: user prompt; OpenCode subagent session research.
+
+D9. Watchers stay read-only peer sessions.
+A: keep `session_kind='watcher'`, `owner_key='watcher:<id>'`, interaction mode `read_only`; never
+create them as child sessions. Orchestrator can create watcher profiles through existing routes.
+Watcher verdict/chatter UI is separated from main prose.
+WHY: existing watcher-orchestration contract + user requirement.
+
+D10. Code Mode gains a session-scoped stateful REPL with persisted snapshots.
+A: `repl_snapshots` stores JSON snapshots per session; QuickJS runtime reuses a warm interpreter
+per session (bounded) and falls back to snapshot restore; still split into a new module. If a
+snapshot cannot be restored, start empty and tell the model via `repl-reset` notice.
+WHY: user asks to cut token cost; OpenCode's CodeModeRepl persists root snapshots/blobs and
+warns on reset. Our rquickjs runner has no blob store, so a JSON snapshot with bounded values is
+the smallest compatible step.
+SOURCE: user prompt; OpenCode packages/core/src/codemode/repl.ts.
+
+D11. UI scroll follows strict position math and never fights the user.
+A: `isNearBottom` (scrollHeight - scrollTop - clientHeight <= 56px) is the only lock source;
+ResizeObserver snaps only when locked; scrolling up flips lock false and shows "Jump to latest"
+with unread/streaming state; scrolling back within threshold re-engages. Replace event-type
+heuristics.
+WHY: fixed OpenTUI/OpenCode bug where scrolling up then down left the lock stuck.
+SOURCE: user prompt.
+
+D12. Tool and sub-agent observability uses dedicated collapsible cards.
+A: file read/list/grep/terminal/REPL/question/wait observations get dedicated cards showing
+counts/preview lines; watcher chatter moves to a compact supervisor strip; nested sub-agent cards
+link to `parent_action_id` with status and transcript drawer.
+WHY: user asks not to hide what the agent grabbed, listed or searched.
+
+NON-GOALS
+- Do not merge PRs or move `main`; install top stack branch locally for review.
+- Do not change existing locked contract names/types; all additions are additive.
+- Do not auto-run stale destructive commands on restart.
+- Do not remove the existing watcher/profile behavior or existing `task` compatibility tool.
