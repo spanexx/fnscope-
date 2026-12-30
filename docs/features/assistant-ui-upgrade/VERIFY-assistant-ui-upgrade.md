@@ -103,3 +103,23 @@ deleted peer draft (real dangling draft edge).
 - Verification: `npm --prefix ui test` → 253 passed, 0 failed; `npm --prefix ui run check` →
   `UI_CHECK_OK (294 source files)`; `bash ui/build.sh` → assets rebuilt. Browser/Desktop surface
   verification recorded after surface rebuild.
+
+## 2026-12-30 — assistant side rail bounds and enabled-only watchers
+
+- `AssistantSideRail` now bounds Tasks (`max-h-[196px]`), Watchers (`max-h-[204px]`) and
+  Blueprint State (`max-h-[212px]`); each card is a fixed-header flex column with a `RailScroll`
+  internal scroller (hidden scrollbar, `scrollEdges` + scroll/resize/content updates, animated
+  `ChevronUp`/`ChevronDown` hint shown only for the available direction and disabled under
+  reduced motion). Blueprint keeps the `Inspect Blueprint` button shrink-0 outside the scroll
+  area so it stays visible; the rail itself scrolls with a hidden scrollbar on short viewports.
+- Watchers render only rows with `enabled === true` via `watcherRailSummary`, keep the
+  `{enabled}/{total}` header count, show `No enabled watchers` when all are off, and show a
+  clickable Eye hint (`{N} off · open Watchers to enable`) that calls `onOpenWatchers`.
+- Gates run in the worktree (`fix/assistant-sidebar-bounds`):
+  `npm --prefix ui test` → 254 passed, 0 failed (new
+  `side rail helpers show enabled watchers only and hint scroll direction` test plus extended
+  assistant UI upgrade source invariants); `npm --prefix ui run check` →
+  `UI_CHECK_OK (295 source files)` after `bash ui/build.sh` rebuilt the tracked `ui/dist`
+  assets; `bash scripts/check-culture.sh` → `CULTURE_OK`;
+  `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 770 files, 59 debt entries`.
+- Browser screenshot evidence for the final stack build will be recorded by the orchestrator.
