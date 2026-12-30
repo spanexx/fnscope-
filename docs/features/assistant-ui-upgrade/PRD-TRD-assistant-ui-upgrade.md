@@ -122,9 +122,18 @@ Add the server-owned Blueprint inspection model, the centered Blueprint Issues m
    `Move to background` button while busy (closes the dock without stopping the run) and
    `CTRL` `B` keycaps. The strip never repeats `invoke: {mode}` or the Live Operator toggle;
    those controls live only in the bottom workspace status bar (`ProvenanceStrip`).
-5. Wide/detached (`container >= 900px`): left rail (`232px`) with Tasks, Watchers and Blueprint
-   State cards; inline stickers hidden. Narrow: sticker bar at the top of the panel (no overlap
-   with transcript); docked edge stickers stay on the divider beside the panel.
+5. Wide/detached (`container >= 900px`): left rail (`236px`) with Tasks, Watchers and Blueprint
+   State cards; inline stickers hidden. Each card has a bounded max height (Tasks `196px`,
+   Watchers `204px`, Blueprint `212px`), a fixed header, and an internal scroller with hidden
+   scrollbars plus a short animated up/down arrow hint (disabled under `prefers-reduced-motion`)
+   shown only when more content exists in that direction; the Blueprint `Inspect Blueprint`
+   button stays pinned outside the scroller so it is always visible. The Watchers card lists
+   only enabled watchers, keeps the `{enabled}/{total}` header count, shows `No enabled
+   watchers` plus the enable hint when none are enabled, and when any are off shows a clickable
+   Eye hint (`{N} off · open Watchers to enable`) and the header Eye button to open the
+   Watchers workspace and enable them. The rail stays full height and scrolls itself with a
+   hidden scrollbar on very short viewports. Narrow: sticker bar at the top of the panel (no
+   overlap with transcript); docked edge stickers stay on the divider beside the panel.
 
 ## Interfaces (UI)
 

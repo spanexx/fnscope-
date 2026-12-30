@@ -107,3 +107,16 @@ branch `feature/assistant-ui-upgrade`, base `main` `566f4b7`.
 - Annotation schema migration must be idempotent; test reopening an old store.
 - The modal must never close mid-batch or mutate resolved/dismissed rows (D-76).
 - Two dangling issues on one draft must merge fixes server-side, never overwrite in sequence.
+
+## 2026-12-30 — assistant side rail bounds and enabled-only watchers
+
+- Added pure `ui/src/assistant/sideRail.ts` (`watcherRailSummary`, `scrollEdges`) and unit
+  coverage in `ui/scripts/test-lib.mjs`; extended the assistant UI upgrade source invariants.
+- `AssistantSideRail.tsx` now gives Tasks/Watchers/Blueprint State bounded max heights with an
+  internal `RailScroll` scroller (hidden scrollbar, directional animated arrow hint gated by
+  `motion-reduce`), pins the Blueprint inspect action outside the scroller, filters the
+  Watchers list to enabled rows while keeping `{enabled}/{total}`, and shows the clickable
+  `{N} off · open Watchers to enable` hint. `ui/dist` rebuilt.
+- Verification: `npm --prefix ui test` (254 pass), `npm --prefix ui run check`
+  (`UI_CHECK_OK (295 source files)`), `bash ui/build.sh`, `bash scripts/check-culture.sh`
+  (`CULTURE_OK`), `bash scripts/check-modularity.sh` (`MODULARITY_OK`).

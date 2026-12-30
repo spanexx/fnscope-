@@ -9377,6 +9377,40 @@ test('blueprint inspect API posts scope routes and normalizes fix/annotation pay
   }
 });
 
+test('side rail helpers show enabled watchers only and hint scroll direction', async () => {
+  const { watcherRailSummary, scrollEdges } = await bundle(
+    'src/assistant/sideRail.ts',
+    'side-rail'
+  );
+  const rows = [
+    { id: 'a', enabled: true },
+    { id: 'b', enabled: false },
+    { id: 'c', enabled: true, name: 'enabled runner' },
+    { id: 'd', enabled: false },
+  ];
+  const summary = watcherRailSummary(rows);
+  assert.deepEqual(summary.visible.map((row) => row.id), ['a', 'c']);
+  assert.equal(summary.enabledCount, 2);
+  assert.equal(summary.disabledCount, 2);
+  assert.equal(summary.total, 4);
+  const none = watcherRailSummary([{ id: 'x', enabled: false }]);
+  assert.deepEqual(none.visible, []);
+  assert.equal(none.enabledCount, 0);
+  assert.equal(none.disabledCount, 1);
+  assert.equal(none.total, 1);
+  const empty = watcherRailSummary([]);
+  assert.equal(empty.total, 0);
+  assert.equal(empty.enabledCount, 0);
+  assert.equal(empty.disabledCount, 0);
+
+  assert.deepEqual(scrollEdges(0, 100, 100), { up: false, down: false });
+  assert.deepEqual(scrollEdges(0, 100, 300), { up: false, down: true });
+  assert.deepEqual(scrollEdges(100, 100, 300), { up: true, down: true });
+  assert.deepEqual(scrollEdges(200, 100, 300), { up: true, down: false });
+  assert.deepEqual(scrollEdges(0.5, 100, 101), { up: false, down: false });
+  assert.deepEqual(scrollEdges(200.5, 100, 300), { up: true, down: false });
+});
+
 test('assistant UI upgrade source keeps the header popover, modal guards and responsive column', () => {
   const read = (relative) => readFileSync(join(root, relative), 'utf8');
   const panel = read('src/assistant/AssistantPanel.tsx');
@@ -9442,6 +9476,24 @@ test('assistant UI upgrade source keeps the header popover, modal guards and res
   assert.match(rail, /data-rail-tasks/);
   assert.match(rail, /data-rail-watchers/);
   assert.match(rail, /data-rail-blueprint/);
+  assert.match(rail, /data-rail-scroll/);
+  assert.match(rail, /data-rail-scroll-hint="up"/);
+  assert.match(rail, /data-rail-scroll-hint="down"/);
+  assert.match(rail, /scrollbar-width:none/);
+  assert.match(rail, /animate-bounce[^"']*motion-reduce:animate-none/);
+  assert.match(rail, /max-h-\[196px\]/);
+  assert.match(rail, /max-h-\[204px\]/);
+  assert.match(rail, /max-h-\[212px\]/);
+  assert.match(rail, /watcherRailSummary\(watchers\)/);
+  assert.match(rail, /watcherSummary\.visible\.map/);
+  assert.match(rail, /No enabled watchers/);
+  assert.match(rail, /open Watchers to enable/);
+  assert.match(rail, /data-rail-watchers-enable-hint/);
+  assert.match(rail, /scrollEdges\(/);
+  assert.match(
+    rail,
+    /data-rail-blueprint[\s\S]*<\/RailScroll>\s*<button[\s\S]*?onClick=\{onInspect\}/
+  );
   assert.match(stream, /data-file-edit-card/);
   assert.match(stream, /data-diff-view/);
   assert.match(stream, /data-test-card/);
