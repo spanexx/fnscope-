@@ -3,6 +3,49 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## v0.30.0 — stacked workspace polish and IDE corrections
+
+### Added
+
+- Desktop title bar, File/Edit/View/Help menu bar, shortcut help dialog (`Ctrl+/`), shortcut
+  tooltips, desktop context-menu and page-reload guards.
+- IDE file management (create, rename/move, delete) in the Explorer and detached editors with
+  contained `POST /files`, `PATCH /file` and `DELETE /file` routes and rescan updates.
+- Inline Zed-style Explorer naming for New File (`Ctrl+N`), New Folder (`Alt+N`) and Rename,
+  empty-folder creation via `POST /api/scopes/{id}/folders` and `directories` in the file list,
+  a right-click explorer context menu, TypeScript/Python/JavaScript/Rust extension hints, and
+  `Ctrl/Cmd+Shift+S` Save As.
+- Repository keyword search modal (`Ctrl+Shift+F`) backed by `GET /api/scopes/{id}/search`;
+  clicking a file header or line result opens the editor at the match.
+- Optional comments on quoted file ranges carried into assistant context and shown on chips.
+- Live Operator persisted horizontal width resize (280–760 px, double-click reset, arrow keys).
+- Scoped terminal working directory (`scopeId` + `GET /api/terminal/scope-cwd`) so shells start
+  in the active project root; explicit `cwd` still overrides.
+- Done plan patches require existing `schemaIds`/`draftIds` when schemas or drafts exist, with
+  the `patches-no-blueprint-links` WARN backstop and updated planning guidance.
+
+### Changed
+
+- Status bar owns icon-only Live Operator and Source Control controls and the far-right
+  `API workspace` icon+text entry; duplicate invoke/Live Operator strip removed from composer.
+- Wide/detached assistant side rail bounds Tasks/Watchers/Blueprint State with hidden-scrollbar
+  scrolling, animated arrows, always-visible Blueprint and enabled-only watcher rows with an
+  enable hint.
+- Composer model picker resolves models from the active provider catalog and clears stale
+  provider model IDs.
+- API workbench sidebar bounds Routes/Scenarios/Variables and opens in a detached native window;
+  Load simulation restyled with grouped cards and a full-width amber `Run load simulation`.
+- Terminal header simplified to one row, Cards relabeled Commands, suggestion popup removed.
+- Detached assistant/terminal windows preserve turn/scrollback state and close cleanly; the
+  Live Operator HUD stays out of detached panel windows and API overlays.
+
+### Fixed
+
+- Deleting or renaming an open file no longer fires a stale content reload during server rescan.
+- Detached terminal closes cleanly and handles `Ctrl+C`; assistant messages/context survive
+  detach and resume.
+- Destructive confirmations use danger styling; quote comments are fully visible while editing.
+
 ## Unreleased — assistant turn integrity and lossless export
 
 ### Fixed
