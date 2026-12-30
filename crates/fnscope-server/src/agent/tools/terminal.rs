@@ -316,6 +316,7 @@ impl Tool for TerminalRunTool {
             title: Some(title),
             command: Some(command_text.to_owned()),
             cwd: Some(cwd.to_string_lossy().into_owned()),
+            scope_id: None,
             rows: Some(40),
             cols: Some(120),
         }) {

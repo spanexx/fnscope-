@@ -32,7 +32,7 @@ const STATUS_LABEL: Record<TerminalStatus, string> = {
   exited: 'exited',
 };
 
-/** Slim tab strip that shares the terminal header with the resize controls. */
+/** Compact native-style tab strip; Cards stays available as a command runner. */
 export default function TerminalTabs({
   tab,
   sessions,
@@ -79,7 +79,7 @@ export default function TerminalTabs({
   };
 
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1 border-t border-line/70 bg-bg/35 px-2 py-1">
+    <div className="flex min-w-0 flex-1 items-center gap-1">
       <div
         role="tablist"
         aria-label="Terminal tabs"
@@ -96,13 +96,14 @@ export default function TerminalTabs({
           data-active={cardsActive ? 'true' : 'false'}
           onClick={onSelectCards}
           onKeyDown={onTabKeyDown}
-          className={`shrink-0 border px-2 py-0.5 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+          title="One-shot command runner with formatted output"
+          className={`shrink-0 border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
             cardsActive
               ? 'border-line-strong bg-panel text-ink'
               : 'border-transparent text-muted hover:bg-raised hover:text-ink'
           }`}
         >
-          Cards
+          Commands
         </button>
 
         {sessions.map((session) => {
@@ -133,7 +134,7 @@ export default function TerminalTabs({
                 onClick={() => onSelectSession(session.id, true)}
                 onKeyDown={onTabKeyDown}
                 title={`${session.title} · ${statusLabel}`}
-                className="flex min-w-0 items-center gap-1.5 py-0.5 pl-2 pr-1 text-[10.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="flex min-w-0 items-center gap-1.5 py-0.5 pl-1.5 pr-1 text-[10.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               >
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[session.status]}`}

@@ -19,19 +19,47 @@ export type FirstOpenPlan =
   | { kind: 'select'; sessionId: string }
   | { kind: 'create' };
 
+type TerminalOpenCandidate = Pick<TerminalSessionView, 'id'> &
+  Partial<Pick<TerminalSessionView, 'owner' | 'scopeId'>>;
+
+/** First user shell owned by one active scope, or null when none exists. */
+export function matchingUserShell(
+  sessions: TerminalOpenCandidate[],
+  scopeId: string | null
+): TerminalOpenCandidate | null {
+  return (
+    sessions.find(
+      (session) => session.owner === 'user' && (session.scopeId ?? null) === scopeId
+    ) ?? null
+  );
+}
+
 /**
  * Keeps a saved live session, otherwise selects the first server session, and
- * only creates a shell when the server has none. Pure so the fallback is tested.
+ * only creates a shell when the server has none. With a scope, a user shell from
+ * another project is never reused; the active scope gets its own root shell.
  */
 export function planFirstTerminalOpen(
-  sessions: Pick<TerminalSessionView, 'id'>[],
-  savedId: string | null
+  sessions: TerminalOpenCandidate[],
+  savedId: string | null,
+  scopeId?: string | null
 ): FirstOpenPlan {
   const saved = savedId?.trim() ?? '';
-  if (saved && sessions.some((session) => session.id === saved)) {
-    return { kind: 'keep', sessionId: saved };
+  const savedSession = saved ? sessions.find((session) => session.id === saved) : undefined;
+  if (scopeId === undefined) {
+    if (savedSession) return { kind: 'keep', sessionId: saved! };
+    if (sessions.length > 0) return { kind: 'select', sessionId: sessions[0].id };
+    return { kind: 'create' };
   }
-  if (sessions.length > 0) {
+  if (
+    savedSession &&
+    (savedSession.owner !== 'user' || (savedSession.scopeId ?? null) === scopeId)
+  ) {
+    return { kind: 'keep', sessionId: saved! };
+  }
+  const scoped = matchingUserShell(sessions, scopeId);
+  if (scoped) return { kind: 'select', sessionId: scoped.id };
+  if (scopeId === null && sessions.length > 0) {
     return { kind: 'select', sessionId: sessions[0].id };
   }
   return { kind: 'create' };

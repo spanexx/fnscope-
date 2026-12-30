@@ -115,6 +115,7 @@ impl Session {
             title,
             owner,
             command,
+            scope_id: request.scope_id.clone(),
             started: Instant::now(),
             status: Mutex::new(if is_command {
                 SessionStatus::Running
@@ -244,6 +245,7 @@ impl Session {
             status: self.status(),
             exit_code: self.exit_code(),
             command: self.command.clone(),
+            scope_id: self.scope_id.clone(),
         }
     }
 

@@ -198,7 +198,7 @@ const {
   sendTerminalBytes,
   terminalTimeoutStatus,
 } = await bundle('src/terminal/agent.ts', 'terminal-agent');
-const { nextTabIndex, panelDomId, planFirstTerminalOpen, tabDomId, shouldFocusActivation, mergeTerminalSessions } = await bundle(
+const { matchingUserShell, nextTabIndex, panelDomId, planFirstTerminalOpen, tabDomId, shouldFocusActivation, mergeTerminalSessions } = await bundle(
   'src/terminal/tabs.ts',
   'terminal-tabs'
 );
@@ -206,7 +206,9 @@ const { findLiveShellSession } = await bundle('src/assistant/liveShell.ts', 'ass
 const {
   cancelAssistantTurn,
   cancelAssistantTurnOnUnload,
+  createTerminalSession,
   decodeTerminalBytes,
+  fetchTerminalScopeCwd,
   normalizeTerminalOutput,
   normalizeTerminalSession,
   parseTerminalGap,
@@ -4270,6 +4272,15 @@ test('terminal session and output normalizers keep valid rows and reject junk', 
   assert.equal(normalizeTerminalSession({ id: 'x', owner: 'robot', status: 'idle' }), null);
   assert.equal(normalizeTerminalSession({ id: 'x', owner: 'user', status: 'sleeping' }), null);
   assert.equal(normalizeTerminalSession({ owner: 'user', status: 'idle' }), null);
+  assert.equal(
+    normalizeTerminalSession({
+      id: 'term-scoped',
+      owner: 'user',
+      status: 'idle',
+      scopeId: ' project-a ',
+    }).scopeId,
+    'project-a'
+  );
 
   const output = normalizeTerminalOutput(
     {
@@ -4413,6 +4424,68 @@ test('terminal first open keeps a live saved tab, falls back, or creates', () =>
   });
   assert.deepEqual(planFirstTerminalOpen([], 'term-gone'), { kind: 'create' });
   assert.deepEqual(planFirstTerminalOpen([], null), { kind: 'create' });
+});
+
+test('terminal scope planning never reuses another project user shell', () => {
+  const sessions = [
+    { id: 'term-a', owner: 'user', scopeId: 'project-a' },
+    { id: 'term-b', owner: 'user', scopeId: 'project-b' },
+    { id: 'term-agent', owner: 'agent', scopeId: 'project-a' },
+  ];
+  assert.equal(matchingUserShell(sessions, 'project-b')?.id, 'term-b');
+  assert.equal(matchingUserShell(sessions, 'project-c'), null);
+  // Saved scoped shell in the active scope stays selected.
+  assert.deepEqual(planFirstTerminalOpen(sessions, 'term-b', 'project-b'), {
+    kind: 'keep',
+    sessionId: 'term-b',
+  });
+  // A saved user shell from another project must not win.
+  assert.deepEqual(planFirstTerminalOpen(sessions, 'term-a', 'project-b'), {
+    kind: 'select',
+    sessionId: 'term-b',
+  });
+  // No shell for the active scope creates one instead of inheriting project-a.
+  assert.deepEqual(planFirstTerminalOpen(sessions, 'term-a', 'project-c'), {
+    kind: 'create',
+  });
+  assert.deepEqual(planFirstTerminalOpen([], null, 'project-c'), { kind: 'create' });
+  // Explicit agent sessions still open when shown, even outside the scope.
+  assert.deepEqual(planFirstTerminalOpen(sessions, 'term-agent', 'project-c'), {
+    kind: 'keep',
+    sessionId: 'term-agent',
+  });
+});
+
+test('terminal scope cwd lookup and scoped session creation use the scope id', async () => {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (String(url).startsWith('/api/terminal/scope-cwd')) {
+      return new Response(JSON.stringify({ scopeId: 'project-a', cwd: '/repo/project-a' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(
+      JSON.stringify({ id: 'term-1', title: 'shell', owner: 'user', status: 'idle', scopeId: 'project-a' }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+  try {
+    assert.equal(await fetchTerminalScopeCwd('project a'), '/repo/project-a');
+    const created = await createTerminalSession({
+      owner: 'user',
+      scopeId: 'project-a',
+      rows: 24,
+      cols: 80,
+    });
+    assert.equal(created.scopeId, 'project-a');
+    assert.equal(calls[0].url, '/api/terminal/scope-cwd?scopeId=project%20a');
+    assert.equal(JSON.parse(calls[1].init.body).scopeId, 'project-a');
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 test('live shell matcher binds a shell row to the newest live agent session', () => {
@@ -7007,6 +7080,11 @@ test('detached panels close natively and terminal keeps the PTY interactive', ()
   assert.match(terminal, /window\.addEventListener\('pagehide', onPageHide\)/);
   assert.match(terminal, /event\.key\.toLowerCase\(\) === 'c' && activeRun\.current/);
   assert.match(terminal, /focusOnActivate=\{autoFocus\}/);
+  assert.match(terminal, /scopeId: scopeIdRef\.current \?\? undefined/);
+  assert.match(terminal, /fetchTerminalScopeCwd\(scopeId\)/);
+  assert.ok(!terminal.includes('terminal-suggestions'), 'Cards renders no overlay popup');
+  assert.ok(!terminal.includes('role="combobox"'), 'Cards input is a plain terminal-style line');
+  assert.match(app, /scopeId=\{boot\.status === 'ready' \? scope\?\.id \?\? null : undefined\}/);
   assert.match(pty, /window\.addEventListener\('focus', onFocus\)/);
   assert.match(sessions, /if \(getUiState\(\)\.terminalTab !== 'pty'\) setUiState\(\{ terminalTab: 'pty' \}\)/);
   assert.match(sessions, /setUiState\(\{ terminalTab: 'pty', terminalSessionId: plan\.sessionId \}\)/);

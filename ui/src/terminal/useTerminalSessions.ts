@@ -2,7 +2,7 @@ import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import { listTerminalSessions } from '../api';
 import { getUiState, setUiState, type TerminalTab } from '../state/uiState';
 import type { TerminalSessionView } from '../types/index';
-import { mergeTerminalSessions, planFirstTerminalOpen } from './tabs';
+import { matchingUserShell, mergeTerminalSessions, planFirstTerminalOpen } from './tabs';
 
 /** How often an open terminal dock refreshes its shared session list. */
 export const TERMINAL_SESSION_POLL_MS = 1500;
@@ -11,6 +11,8 @@ export interface TerminalSessionSyncOptions {
   open: boolean;
   tab: TerminalTab;
   sessionId: string | null;
+  /** Active project scope; undefined while workspace boot has not chosen one. */
+  scopeId: string | null | undefined;
   sessions: TerminalSessionView[];
   setSessions: Dispatch<SetStateAction<TerminalSessionView[]>>;
   setNotice: (notice: string | null) => void;
@@ -28,6 +30,7 @@ export function useTerminalSessions({
   open,
   tab,
   sessionId,
+  scopeId,
   sessions,
   setSessions,
   setNotice,
@@ -35,6 +38,10 @@ export function useTerminalSessions({
   createShell,
 }: TerminalSessionSyncOptions): void {
   const opened = useRef(false);
+  const appliedScope = useRef<string | null | undefined>(undefined);
+  const scopeIdRef = useRef(scopeId);
+  scopeIdRef.current = scopeId;
+  const scopeReady = scopeId !== undefined;
   const missingLookup = useRef<{
     id: string;
     status: 'pending' | 'checked' | 'failed';
@@ -43,8 +50,10 @@ export function useTerminalSessions({
   useEffect(() => {
     if (!open) {
       opened.current = false;
+      appliedScope.current = undefined;
       return;
     }
+    if (!scopeReady) return;
     if (opened.current) return;
     opened.current = true;
     let cancelled = false;
@@ -54,7 +63,13 @@ export function useTerminalSessions({
       .then(async (incoming) => {
         if (cancelled) return;
         setSessions(incoming);
-        const plan = planFirstTerminalOpen(incoming, getUiState().terminalSessionId);
+        const activeScope = scopeIdRef.current;
+        appliedScope.current = activeScope;
+        const plan = planFirstTerminalOpen(
+          incoming,
+          getUiState().terminalSessionId,
+          activeScope
+        );
         if (plan.kind === 'keep') {
           // A selected live session always owns the interactive PTY tab, even
           // when a stale saved state still points at the Cards runner.
@@ -86,8 +101,25 @@ export function useTerminalSessions({
       });
     return () => {
       cancelled = true;
+      // A cancelled first list must be retried when the scope becomes ready.
+      if (appliedScope.current === undefined) opened.current = false;
     };
-  }, [open, createShell, setLoading, setNotice, setSessions]);
+  }, [open, scopeReady, createShell, setLoading, setNotice, setSessions]);
+
+  // Switching projects keeps old tabs alive but selects (or starts) a user
+  // shell rooted in the newly active scope instead of reusing another repo's.
+  useEffect(() => {
+    if (!open || !scopeReady) return;
+    if (appliedScope.current === undefined) return;
+    if (appliedScope.current === scopeId) return;
+    appliedScope.current = scopeId;
+    const scoped = matchingUserShell(sessions, scopeId);
+    if (scoped) {
+      setUiState({ terminalTab: 'pty', terminalSessionId: scoped.id });
+      return;
+    }
+    void createShell();
+  }, [open, scopeReady, scopeId, sessions, createShell]);
 
   // A requested session can be newer than this list (an assistant run creates
   // one while the panel is open). Re-list once and merge instead of replacing

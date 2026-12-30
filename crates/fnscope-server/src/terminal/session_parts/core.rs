@@ -83,6 +83,9 @@ pub struct CreateRequest {
     /// Working directory for the session.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Active scope whose canonical root is the default working directory.
+    #[serde(default)]
+    pub scope_id: Option<String>,
     /// Terminal rows, clamped to a sane range.
     #[serde(default)]
     pub rows: Option<u16>,
@@ -107,6 +110,9 @@ pub struct SessionView {
     pub exit_code: Option<i32>,
     /// Command text for a command session; absent for an interactive shell.
     pub command: Option<String>,
+    /// Scope that requested this session, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 }
 
 /// One live PTY session.
@@ -119,6 +125,8 @@ pub struct Session {
     pub owner: Owner,
     /// Command text for digest building; absent for an interactive shell.
     pub command: Option<String>,
+    /// Scope whose workspace root seeded this session, when known.
+    pub scope_id: Option<String>,
     pub(super) started: Instant,
     pub(super) status: Mutex<SessionStatus>,
     pub(super) exit_code: Mutex<Option<i32>>,

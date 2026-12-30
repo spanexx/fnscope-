@@ -14,6 +14,8 @@ export interface TerminalSessionView {
   status: TerminalStatus;
   exitCode: number | null;
   command: string | null;
+  /** Active scope whose root seeded this session, when the server reports it. */
+  scopeId?: string | null;
 }
 
 /** The stripped tail plus the post-exit digest from the output route. */
