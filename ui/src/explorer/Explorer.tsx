@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FolderTree, Inbox, LogIn, Plus } from 'lucide-react';
 import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
@@ -12,6 +12,7 @@ import { parentDirectory } from '../files/fileManagement';
 import ExplorerContextMenu, { type ExplorerMenuTarget } from './ExplorerContextMenu';
 import ExplorerDeleteDialog from './ExplorerDeleteDialog';
 import ExplorerSearchResults from './ExplorerSearchResults';
+import { readExplorerTreeState, writeExplorerScroll } from './explorerTreeState';
 import FileInlineInput, { type InlineMode } from './FileInlineInput';
 import FunctionList from './FunctionList';
 import ModuleTree from './ModuleTree';
@@ -103,6 +104,8 @@ export default function Explorer({
   );
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [repoSearchOpen, setRepoSearchOpen] = useState(false);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const treeScopeId = scope?.id ?? '';
   const query = search.trim();
   const canManageFiles = Boolean(scope && !scope.compatibility && onCreateFile);
   const existingPaths = files.map((entry) => entry.path);
@@ -134,6 +137,12 @@ export default function Explorer({
   useEffect(() => {
     setShowAll(false);
   }, [search]);
+
+  useEffect(() => {
+    const element = resultsRef.current;
+    if (!element || query || mode !== 'modules') return;
+    element.scrollTop = readExplorerTreeState(treeScopeId).scrollTop;
+  }, [mode, query, treeScopeId]);
 
   const summary = graph ? graphSummary(graph) : null;
   const entries = entryPointCount(graph);
@@ -238,10 +247,12 @@ export default function Explorer({
       </div>
 
       <div
+        ref={resultsRef}
         role="region"
         aria-label="Explorer results"
         className="min-h-0 flex-1 overflow-y-auto"
         aria-busy={status === 'loading'}
+        onScroll={(event) => writeExplorerScroll(treeScopeId, event.currentTarget.scrollTop)}
       >
         {status === 'loading' ? (
           <LoadingState
@@ -290,6 +301,7 @@ export default function Explorer({
         ) : mode === 'modules' ? (
           <ModuleTree
             graph={graph}
+            scopeId={treeScopeId}
             files={files}
             directories={directories}
             filesTruncated={filesTruncated}

@@ -45,6 +45,11 @@
 - `bash ui/build.sh`, `bash scripts/check-culture.sh`, `bash scripts/check-modularity.sh` → pass
 - `cargo fmt --all -- --check`; `cargo test -p fnscope-server part25 -- --test-threads=1` → 2 pass
 - Fresh-tab browser console errors: 0 for inline create/folder/hint/context menu/quote/search.
+- Recursive file tree follow-up: browser showed top-level `src` folder with nested `events`,
+  `legacy`, `nlp`, `study`, `utils` indented beneath (`src/nlp/classifier.ts`, `roles.ts`,
+  `tokenizer.ts`), root files `package.json`/`README.md` at the bottom, no `(root)` group;
+  expanding `src/nlp`, switching to Entry points and back kept `src`/`src/nlp` expanded and
+  `clamp` was not force-revealed/scrolled. Screenshot `08-recursive-file-tree.png`.
 
 ## Critics
 

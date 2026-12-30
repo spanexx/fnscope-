@@ -232,3 +232,7 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
 - Inline row shows only the `file-name`/`folder-name` placeholder (no header text/icon). Blur
   commits a non-empty changed name and cancels an empty/unchanged rename; invalid input keeps
   the field open and refocused. Source assertions cover `commitOnBlur` and label removal.
+- Recursive tree tests: `buildExplorerFileTree` nests `frontend` once with `e2e`, `src`,
+  `package.json` under it (root `empty`, `frontend`, `README.md`); folder/file expansion and
+  scroll state round-trip per scope; `npm --prefix ui test` → 267 pass, 0 fail;
+  `UI_CHECK_OK (321 source files)`; `MODULARITY_OK (804 files, 59 debt entries)`.

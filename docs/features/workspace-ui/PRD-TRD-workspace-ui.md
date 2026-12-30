@@ -327,6 +327,14 @@ before that feature they are simply absent.
   rename); invalid input keeps the field open with an inline error. No initial content prompt.
   Bare names are saved exactly as typed (treated as plain text; the editor offers an extension
   suggestion when content clearly looks like TypeScript/Python/JavaScript/Rust).
+- Module tree is a recursive parent-child file tree (Zed/IDE-style): each top-level folder is
+  one expandable node whose subfolders nest underneath (folders before files, alphabetical),
+  root files sit at the bottom without a synthetic `(root)` row, and empty folders come from
+  `directories`. Folder expansion state and the Explorer scroll offset persist per scope across
+  unmounts/mode switches (`explorerTreeState`); selected functions are only auto-revealed when
+  `selectedId` changes to a new function, and function rows scroll into view only on a real
+  false→true selection transition, so leaving and returning never jumps back to a previously
+  focused function after the user collapsed/scrolled away.
 - The Explorer has one search field (`#explorer-search`, placeholder `Search functions & files…`)
   that returns matching functions plus repository content matches under Files; there is no
   separate Search in repository button in the sidebar. The detached file-editor explorer shows
