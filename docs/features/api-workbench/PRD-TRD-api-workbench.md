@@ -102,6 +102,11 @@ Endpoints, Load, Scenarios, History.
   min 900×600) and focuses the existing window if already open; the browser lane keeps the
   full-screen overlay fallback. The detached window renders only `ApiWorkbench` and closes
   through native window close.
+- The API workspace trigger lives at the far right of the bottom status bar
+  (`[data-api-workbench-trigger]`, `Waypoints` icon + `API workspace` text — the only status-bar
+  control with a visible label besides invoke mode, to promote the workspace); the top-bar API
+  icon is removed. `ApiWorkspaceControl` owns the trigger + browser overlay portal so the main
+  App stays lean.
 - The Endpoints rail bounds Routes (`max-h-[260px]`), Scenarios (`max-h-[150px]`) and Variables
   (`max-h-[220px]`); the Scenarios rail bounds the scenario list (`max-h-[260px]`) and Variables
   (`max-h-[220px]`). Each bounded section uses `RailScroll` with hidden scrollbars and short

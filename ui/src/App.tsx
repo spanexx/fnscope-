@@ -98,7 +98,7 @@ import {
   listenPanelClosed,
   listPanelWindows,
 } from './platform/desktop';
-import { ApiWorkspaceWindow, openApiWorkspaceWindow } from './apiworkbench/workspaceWindow';
+import { ApiWorkspaceWindow } from './apiworkbench/workspaceWindow';
 import {
   API_WORKSPACE,
   PANEL_SCOPE,
@@ -2962,7 +2962,6 @@ function WorkspaceApp() {
             }
             setUiState({ terminalOpen: !ui.terminalOpen });
           }}
-          onOpenApiWorkbench={() => (scope ? openApiWorkspaceWindow(scope) : false)}
           desktop={isDesktopShell()}
           openingFolder={openingFolder}
           onOpenFolder={openFolder}

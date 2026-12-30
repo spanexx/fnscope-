@@ -84,3 +84,9 @@
 - Action: `LoadTab.tsx` now defaults rail to 360px with 300px minimum, groups header/Target request/Load profile sections in cards, adds target status summary + dashed honest-labelling callout, replaces icon-only run button with full-width labelled amber `Run load simulation` button with spinner, and adds a centred empty report state. Source test added. Docs/drift D-116 updated. Branch was developed in parallel on item 4 and rebased onto item 6 by orchestrator (dist/test conflicts resolved by keeping both tests and rebuilding).
 - Verification: `npm --prefix ui test` -> 259 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK` (782 files, 59 debt entries).
 - Verdict: pass. Next: commit docs, push, open PR base `fix/api-workbench-sidebar-detach`, register stack; then item 8.
+
+### 8 — 2026-12-30 — desktop title bar + status-bar API workspace (branch `fix/header-api-status-bar`)
+
+- Action: removed API workbench button/overlay state from TopBar; `workspaceWindow.tsx` now owns `useApiWorkspace` + `ApiWorkspaceControl` rendering the far-right status-bar trigger (`Waypoints` icon + `API workspace` text) and overlay portal fallback; ProvenanceStrip renders it last. TopBar regroups brand/scope, breadcrumb, and right actions (`ViewSwitcher`, flat New project/Workspace toolbar buttons, bordered folder/terminal/assistant/theme icon cluster, native window controls) with title-bar gradient/hairline/inset highlight. App 3470 lines; manifest tightened 3471 -> 3470. Docs/drift D-117 updated.
+- Verification: `npm --prefix ui test` -> 259 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK` (782 files, 59 debt entries). (Final re-gate on docs/build below.)
+- Verdict: pass. Next: commit/push/PR base `fix/load-simulation-style`; then item 9.

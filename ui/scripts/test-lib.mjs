@@ -1062,6 +1062,7 @@ test('detached API workspace parses its URL and bounded API rails hint scroll', 
   const ui = read('src/apiworkbench/ui.tsx');
   const app = read('src/App.tsx');
   const topbar = read('src/components/TopBar.tsx');
+  const provenance = read('src/components/ProvenanceStrip.tsx');
   const desktop = read('src/platform/desktop.ts');
   const workspaceWindow = read('src/apiworkbench/workspaceWindow.tsx');
   assert.match(endpoints, /RailScroll/);
@@ -1078,16 +1079,33 @@ test('detached API workspace parses its URL and bounded API rails hint scroll', 
   assert.match(ui, /animate-bounce/);
   assert.match(desktop, /PanelWindowSize/);
   assert.match(desktop, /width: size\.width \?\? 520/);
-  assert.match(app, /openApiWorkspaceWindow/);
   assert.match(app, /<ApiWorkspaceWindow workspace=\{API_WORKSPACE\}/);
+  assert.equal(app.includes('useApiWorkspace'), false);
+  assert.equal(app.includes('apiWorkspace.overlay'), false);
   assert.match(workspaceWindow, /API_WORKSPACE_LABEL/);
   assert.match(workspaceWindow, /url\.searchParams\.set\('workspace', 'api'\)/);
   assert.match(workspaceWindow, /width: 1280, height: 860, minWidth: 900, minHeight: 600/);
+  assert.match(workspaceWindow, /export function useApiWorkspace/);
+  assert.match(workspaceWindow, /export function ApiWorkspaceControl/);
+  assert.match(workspaceWindow, /data-api-workbench-trigger/);
+  assert.match(workspaceWindow, /Waypoints/);
+  assert.match(workspaceWindow, /API workspace/);
+  assert.match(workspaceWindow, /createPortal\(overlay, document\.body\)/);
   assert.match(workspaceWindow, /export function ApiWorkspaceWindow/);
   assert.match(workspaceWindow, /closePanelWindow\(\)/);
-  assert.match(topbar, /onOpenApiWorkbench/);
-  assert.match(topbar, /<ApiWorkbench/);
-  assert.match(topbar, /if \(!opened\) setApiOpen\(true\)/);
+  assert.equal(topbar.includes('onOpenApiWorkbench'), false);
+  assert.equal(topbar.includes('<ApiWorkbench'), false);
+  assert.equal(topbar.includes("from '../apiworkbench'"), false);
+  assert.equal(topbar.includes('API workbench'), false);
+  assert.match(topbar, /data-titlebar-actions/);
+  assert.match(topbar, /data-titlebar-tools/);
+  assert.match(topbar, /toolbarButton/);
+  assert.match(provenance, /ApiWorkspaceControl/);
+  assert.equal(provenance.includes('data-api-workbench-trigger'), false);
+  assert.ok(
+    provenance.indexOf('<ApiWorkspaceControl') > provenance.indexOf('<SourceControlTrigger'),
+    'API workspace control stays at the far right of the status bar'
+  );
 });
 
 test('load simulation sidebar groups request and profile controls with a labelled run button', () => {
@@ -10530,4 +10548,11 @@ test('status bar renders icon-only Live Operator and Source Control controls', a
   assert.match(html, /title="Open Source Control · 14 changed"/);
   assert.doesNotMatch(html, />Source Control</);
   assert.doesNotMatch(html, />14</);
+  assert.match(html, /data-api-workbench-trigger/);
+  assert.match(html, /aria-label="API workspace"/);
+  assert.match(html, />API workspace</);
+  assert.ok(
+    html.indexOf('data-api-workbench-trigger') > html.indexOf('data-source-control-trigger'),
+    'API workspace trigger renders at the far right'
+  );
 });
