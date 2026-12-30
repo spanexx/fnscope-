@@ -1090,6 +1090,18 @@ test('detached API workspace parses its URL and bounded API rails hint scroll', 
   assert.match(topbar, /if \(!opened\) setApiOpen\(true\)/);
 });
 
+test('load simulation sidebar groups request and profile controls with a labelled run button', () => {
+  const load = readFileSync(join(root, 'src/apiworkbench/LoadTab.tsx'), 'utf8');
+  assert.match(load, /data-load-sidebar/);
+  assert.match(load, /data-load-request-section/);
+  assert.match(load, /data-load-profile-section/);
+  assert.match(load, /leftDefault: 360, leftMin: 300/);
+  assert.match(load, /accentButtonClass/);
+  assert.match(load, /Run load simulation/);
+  assert.match(load, /data-load-empty/);
+  assert.equal(load.includes('IconAction'), false);
+});
+
 test('workbench live context is a bounded index with selection and on-demand detail', () => {
   const selection = {
     ...EMPTY_WORKBENCH_SELECTION,
