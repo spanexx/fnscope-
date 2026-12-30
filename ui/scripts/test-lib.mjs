@@ -837,13 +837,19 @@ test('explorer file tree nests folders recursively and keeps expansion/scroll st
   assert.equal(resolveInlineFolder(tree, 'frontend/src/missing'), 'frontend/src');
   assert.equal(resolveInlineFolder(tree, 'unknown'), '');
 
-  assert.deepEqual(readExplorerTreeState('scope-a'), { folders: [], files: [], scrollTop: 0 });
+  assert.deepEqual(readExplorerTreeState('scope-a'), {
+    folders: [],
+    files: [],
+    scrollTop: 0,
+    initialized: false,
+  });
   writeExplorerExpansion('scope-a', ['frontend'], ['frontend/src/app.ts']);
   writeExplorerScroll('scope-a', 145.4);
   assert.deepEqual(readExplorerTreeState('scope-a'), {
     folders: ['frontend'],
     files: ['frontend/src/app.ts'],
     scrollTop: 145,
+    initialized: true,
   });
   writeExplorerExpansion('scope-a', ['frontend', 'frontend/src'], []);
   assert.equal(readExplorerTreeState('scope-a').scrollTop, 145);
@@ -9430,6 +9436,16 @@ test('file management helpers and explorer actions create rename delete across w
   const functions = read('src/explorer/FunctionList.tsx');
   assert.match(functions, /const wasSelected = useRef\(selected\)/);
   assert.match(functions, /selected && !wasSelected\.current/);
+  assert.match(functions, /\{indent \? \(\s*signature\(fn\)/);
+  assert.match(functions, /import \{ signature \} from '\.\.\/views\/helpers'/);
+  assert.match(inline, /focus:outline-none/);
+  assert.equal(inline.includes('focus:ring-accent'), false);
+  assert.equal(inline.includes('border-accent/50'), false);
+  const treeState = read('src/explorer/explorerTreeState.ts');
+  assert.match(treeState, /initialized: boolean/);
+  assert.match(tree, /if \(initial\.initialized\) return new Set\(initial\.files\)/);
+  assert.match(tree, /if \(initial\.initialized\) return new Set\(initial\.folders\)/);
+  assert.match(tree, /map\(\(fn\) => normalizePath\(fn\.filePath\)\)\.filter\(Boolean\)/);
   assert.match(panel, /showModeSwitch=\{false\}/);
   assert.match(explorer, /showModeSwitch \?/);
   assert.match(explorer, /<ExplorerSearchResults/);
