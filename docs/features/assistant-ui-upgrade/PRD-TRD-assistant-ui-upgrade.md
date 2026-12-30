@@ -22,7 +22,8 @@ Add the server-owned Blueprint inspection model, the centered Blueprint Issues m
    (`target` is `fn.name()` when a function is focused, else `Project`/scope label).
 2. Right controls: one pill button `● {engine} · {mode} · {count} ▾` where `count` is the
    loaded session count (hidden when zero), then `⋯` (opens the same popover), detach `↗`
-   (pop-out when available, else float) and close `×`.
+   (pop-out when available, else float) and close `×`. Inside a detached panel window the
+   detach/pop-out action is hidden and `×` closes the native window.
 3. Popover anchored below the pill, right-aligned, closed by Esc/outside click:
    - `ENGINE`: engine display name, live/offline chip (`engineInfo.engine.available`) and
      `v{version}` from the descriptor.

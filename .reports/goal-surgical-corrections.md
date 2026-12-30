@@ -2,30 +2,31 @@
 
 ## Goal Contract
 
-- **Outcome:** Three user-directed surgical UI corrections land as a stacked PR chain: (1) assistant strip dedupe and icon-only status-bar controls, (2) bounded scrolling assistant side-rail sections with enabled-only watchers, (3) model picker reflects the active provider's models and reasoning levels.
-- **Acceptance evidence:** Each item passes its own UI tests, `npm --prefix ui run check`, `bash ui/build.sh`, `bash scripts/check-culture.sh`, `bash scripts/check-modularity.sh`; the stack is registered with `gh stack`; final browser evidence includes screenshots under `.reports/surgical-corrections/` showing the new controls/sidebar/model picker; `bash scripts/check-surfaces.sh` passes after surface delivery.
-- **Scope:** `ui/src/assistant/`, `ui/src/ai/`, `ui/src/components/ProvenanceStrip.tsx`, `ui/src/source-control/SourceControlTrigger.tsx`, UI tests, affected feature docs, drift log, modularity ratchet. No backend routes, schema, or locked contract changes.
-- **Authority:** delegated by user 2026-12-30. Decide reversible layout/style details and record them here and in feature docs; do not merge, publish, or move stable without the human gate.
-- **Budget:** 2 attempts per failure class; bounded waits; stop only on a red gate that needs redesign, a contract change, or the human merge gate.
-- **Stop conditions:** green stack with open PRs ready for review; any hard gate or genuine blocker recorded in this ledger.
+- **Outcome:** All user-thrown corrections 1–14 land as one stacked PR chain and are then merged/installed/released: status-bar/assistant strip cleanup, bounded assistant side rail, active-provider model picker, done-patch Blueprint traceability, detached panel/terminal reliability, bounded API workbench sidebar + detached workspace, Load simulation restyle, desktop header/API status-bar entry, desktop shell + shortcuts + help, IDE file management, quote comments, repo search modal, terminal behavior/default cwd, and horizontal Live Operator resize.
+- **Acceptance evidence:** Each item passes its own UI/Rust gates; the stack is registered with `gh stack`; final browser evidence includes screenshots under `.reports/surgical-corrections/` for each visible change; `bash scripts/check-surfaces.sh` passes after surface delivery; main is pulled and v0.30.0 release notes/tag/changelog pass scripts.
+- **Scope:** `ui/src/` (assistant, ai, apiworkbench, terminal, editor, components, state), Rust store/server planning/watcher/terminal paths where required, UI/Rust tests, affected feature docs, contract §63 when behavior changes, drift log, modularity ratchet, release notes/changelog, surface installs. No unrelated rewrite.
+- **Authority:** delegated by user 2026-12-30 for design/layout/ordering decisions; **Human gates waived by user 2026-12-30**: merge all PRs, install all surfaces, pull main locally, and release v0.30.0 after local gates pass. Record every decision/drift; do not merge red.
+- **Budget:** 2 attempts per failure class; bounded waits; stop only on a red gate that needs redesign or a genuine blocker.
+- **Stop conditions:** green verified stack merged/installed/released as v0.30.0, with ledger, handoff and screenshots recorded.
 
 ## Stack plan (bottom to top)
 
 1. `fix/status-bar-icon-controls` — PR #128 (base `main`, commit `f236317`)
 2. `fix/assistant-sidebar-bounds` — PR #129 (base `fix/status-bar-icon-controls`, commit `6f5c8db`)
 3. `fix/model-picker-active-provider` — PR #131 (base `fix/assistant-sidebar-bounds`, commit `374f7d9`)
-4. `fix/plan-blueprint-traceability` — base `fix/model-picker-active-provider` (Rust plan.upsert linkage enforcement; this branch)
-5. `fix/detached-panel-resume` — base item 4 (same-model subagent running: detached assistant/terminal state, close, Ctrl+C)
+4. `fix/plan-blueprint-traceability` — PR #132 (base `fix/model-picker-active-provider`, commits `afad520`, `fa4c8e7`)
+5. `fix/detached-panel-resume` — base item 4, commit `186a9a1` (detached assistant/terminal state, close, Ctrl+C; docs/ledger commit pending)
 6. `fix/api-workbench-sidebar-detach` — base item 5 (bounded API workbench sidebar + detached workspace)
-7. `fix/load-simulation-style` — base item 6 (restyle Load simulation)
+7. `fix/load-simulation-style` — base item 6 (restyle Load simulation; source commit `85ec052` already on parallel branch based on item 4, rebase pending)
 8. `fix/header-api-status-bar` — base item 7 (desktop-style header; API workspace icon+text far right of status bar)
 9. `fix/desktop-shell-shortcuts` — base item 8 (desktop app shell, menu bar, shortcuts help, shortcut tooltips, block browser refresh/context menu)
 10. `fix/file-management` — base item 9 (create/rename/delete/save files docked + detached)
 11. `fix/quote-comments` — base item 10 (optional comment on file quote chips)
 12. `fix/repo-search-modal` — base item 11 (IDE-style repo keyword search modal)
 13. `fix/terminal-behavior-cwd` — base item 12 (terminal behaves like native terminal; open in active repo root; simplify)
+14. `fix/live-operator-horizontal-resize` — base item 13 (Live Operator composer horizontally resizable + vertical)
 
-## Queued user requests (items 4–13)
+## Queued user requests (items 4–14)
 
 - Item 4: enforce schemaIds/draftIds traceability on done plan patches when schemas/drafts exist, update builtin-flow/planning guidance, keep WARN backstop, add store/server tests, run cargo fmt + relevant tests.
 - Item 5: smooth detached panel state (assistant context/messages missing or slow after detach; terminal close/Ctrl+C reliability) while keeping detach behavior.
@@ -37,6 +38,7 @@
 - Item 11: add optional comment to file quote before quoting to assistant; carry comment as context.
 - Item 12: repo keyword search modal.
 - Item 13: terminal behaves like native terminal; starts in active project repo root instead of user home; simplify terminal UX.
+- Item 14: Live Operator composer adjusts horizontally as well as vertically so the reply/thread can be wider.
 
 ## Iterations
 
@@ -64,3 +66,9 @@
 - Action: `save_plan` rejects done patches with empty `schemaIds`/`draftIds` when any schema/draft exists (empty-store exempt; planned/in_progress allowed; no new opt-out field); unknown IDs hint list tools; added `builtin-flow` `patches-no-blueprint-links` backstop; updated `plan.upsert` catalog, goal spec, guidance, skills, strategies, watcher instructions; contract §63, planning-watcher-flow PRD/IMPL/VERIFY and drift D-113 updated. Implementation delegated to same-model General subagent, rebased onto item 3 by orchestrator.
 - Verification: `cargo fmt --all -- --check` pass; `cargo test -p fnscope-store -- --test-threads=1` -> 119 pass; `cargo test -p fnscope-model -- --test-threads=1` -> 38 pass; `cargo test -p fnscope-server -- --test-threads=1` -> 587 pass; `bash scripts/check-modularity.sh` -> `MODULARITY_OK` (774 files, 59 debt entries). Culture gate to run on docs commit.
 - Verdict: pass. Next: commit docs, push, open stacked PR base `fix/model-picker-active-provider`, register stack; then item 5.
+
+### 5 — 2026-12-30 — detached panel close/resume (branch `fix/detached-panel-resume`)
+
+- Action: added native `closePanelWindow()` and routed detached assistant/terminal/inspector close/dock/move-to-background through it; hid detach/pop-out controls in panel windows; main window sole `uiState` writer; added `assistant/turnMerge.ts` + `assistant/windowSync.ts` snapshot handoff and seq dedupe (hydration + SSE + snapshot preserve earlier/live turns); detached terminal forces PTY, auto-focuses xterm on mount/focus, keeps Cards runs alive on detach, cancels on explicit close/pagehide, and handles Cards Ctrl+C. Docs/drift D-114 updated. Implementation delegated to same-model General subagent, rebased onto item 4 by orchestrator.
+- Verification (subagent, pre-docs): `npm --prefix ui test` -> 257 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (300 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK`. Orchestrator re-gate on docs commit pending.
+- Verdict: pass. Next: docs/culture commit, push, open stacked PR base `fix/plan-blueprint-traceability`, register stack; then item 6.

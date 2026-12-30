@@ -13,6 +13,9 @@ registry, without losing the Cards runner or browser-lane honesty.
 - Each tab has an xterm instance, fit addon, resize POST, input POST, and SSE output/status.
 - On mount, the stripped output tail seeds the screen before SSE attaches.
 - `Ctrl+C` arrives as `\x03` through `onData` like any other key.
+- Detached terminal windows force the PTY tab when a live session is selected and auto-focus xterm
+  on mount and window activation so `Ctrl+C` reaches the PTY; detaching keeps a Cards run alive,
+  while explicit close/pagehide cancels it and `Ctrl+C` in Cards cancels the active run.
 - A first manual key in an agent-owned tab emits a takeover event.
 - Cards remains exactly the existing start/poll/cancel runner and "Desktop only" browser notice.
 - xterm CSS is appended to the embedded stylesheet; no worker.

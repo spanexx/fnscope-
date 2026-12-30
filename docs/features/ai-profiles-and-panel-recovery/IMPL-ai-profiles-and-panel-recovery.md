@@ -47,6 +47,18 @@ Status: Implemented (2026-12-24); origin pack reconstructed post-edit at operato
 
 ### Delivery notes
 
+- **2026-12-30 — detached panel close/resume (drift D-114).** `closePanelWindow()` closes panel
+  windows natively; `App.tsx` routes detached assistant/terminal/inspector close, dock and
+  move-to-background through it, hides detach/pop-out controls in panel windows, and
+  `uiState.persist()` skips panel windows so the main window is the single state writer.
+  `assistant/turnMerge.ts` + `assistant/windowSync.ts` merge hydration/SSE/snapshot turns by
+  turn/event seq with validated snapshot handoff; `terminal/PtyTerminal.tsx`,
+  `Terminal.tsx`, `useTerminalSessions.ts` auto-focus xterm in detached windows, force PTY when a
+  session is selected, keep Cards runs alive on detach, cancel on explicit close/pagehide, and
+  handle Cards Ctrl+C. Verification: `npm --prefix ui test` → 257 pass, 0 fail;
+  `npm --prefix ui run check` → `UI_CHECK_OK (300 source files)`; `bash ui/build.sh`;
+  `CULTURE_OK`; `MODULARITY_OK`.
+
 - **2026-12-30 — active provider consistency (drift D-112).** New `ui/src/ai/profileModels.ts`
   (`profileModelOptions`, `composerPickerModels`) resolves the active profile against the live
   provider catalog and prefers live ids over stale saved ids, keeping offline saved fallback and

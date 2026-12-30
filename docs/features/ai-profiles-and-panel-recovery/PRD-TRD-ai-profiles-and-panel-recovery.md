@@ -55,13 +55,28 @@ New routes:
 
 ## Detachable panel recovery contract
 
-- `ui/src/lib/panelRecovery.ts` defines `panelWindowLabel`, `panelIdFromWindowLabel`, and `reconcilePanelModes(panels, openLabels)`.
-- `ui/src/lib/desktop.ts` exposes `listPanelWindows()`, `focusPanelWindow(label)`, and `listenPanelClosed(onClosed)`.
+- `ui/src/state/panelRecovery.ts` defines `panelWindowLabel`, `panelIdFromWindowLabel`, and `reconcilePanelModes(panels, openLabels)`.
+- `ui/src/platform/desktop.ts` exposes `listPanelWindows()`, `focusPanelWindow(label)`, `createPanelWindow(...)`, `listenPanelClosed(onClosed)`, and `closePanelWindow()`.
 - `apps/desktop/src-tauri/src/main.rs` registers `list_panel_windows` and `focus_panel_window` (allowlisted in `permissions/app.toml`) and emits `fnscope-panel-closed` on `WindowEvent::Destroyed` for `fnscope-panel-{assistant,terminal,inspector}`.
 - `ui/src/App.tsx`:
   - Runs `reconcileOrphanedPanels()` only after `hydrated` is true and on main window `focus`.
   - Listens for native `fnscope-panel-closed` in addition to `BroadcastChannel` `panel-closed`.
   - Focuses an existing native window (or docks it back if missing) in `popOutPanel`, `toggleAssistant`, `openAssistantAt`, `mention`, and `onToggleTerminal`.
+
+### Detached window behavior (2026-12-30)
+
+- **Native close + single writer.** Panel windows close/dock/move-to-background via
+  `closePanelWindow()` (`plugin:window|close`); detach and pop-out controls are hidden inside panel
+  windows, and panel windows never persist shared `uiState` — the main window remains the sole
+  persistence authority so a pop-out cannot overwrite `panels`/`terminalTab`/`terminalSessionId`.
+- **Assistant resume.** The main window broadcasts a validated `fnscope-assistant-sync` snapshot
+  (`sessionId`, turns, pending inputs, busy) with hello retry; detached panels merge snapshots,
+  hydration and SSE events by turn/event seq instead of replacing earlier or live rows, and mirror
+  main-window busy so queued sends behave consistently.
+- **Detached terminal.** Detached terminal windows select the PTY tab, auto-focus xterm on mount
+  and on window focus so `Ctrl+C` arrives as `\x03`; selecting a live session forces the PTY tab
+  even if saved state pointed at Cards. Detaching/unmounting keeps a Cards run alive; explicit
+  close and `pagehide` cancel it, and `Ctrl+C` in Cards cancels the active run.
 
 ## Security & compatibility
 
