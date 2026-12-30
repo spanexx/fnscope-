@@ -3,6 +3,31 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## v0.30.1 — IDE explorer tree and single panel chrome
+
+### Changed
+
+- Module tree is a recursive parent-child file tree like Zed/IDEs: `frontend` is one expandable
+  root with nested `e2e`, `public`, `src` subfolders and files indented beneath; folders sort
+  before files, empty directories are included, and `(root)`/flat `frontend/...` rows are gone.
+- Folder expansion and Explorer scroll state persist per scope across unmount/mode switches;
+  returning no longer auto-expands/scrolls back to the focused function unless selection changes.
+- Inline creation/rename renders inside the target folder with only the `file-name` /
+  `folder-name` placeholder (no header copy/icon); blur commits a non-empty changed name and
+  empties/unchanged renames vanish; invalid input stays open with an inline error.
+- Removed the duplicate explorer `New file` / `New folder` header buttons (right-click context
+  menu, File menu, `Ctrl+N`, `Alt+N` remain).
+- Single Explorer search combines function matches with file-content matches under Files; the
+  separate `Search in repository` sidebar button was removed; detached file-editor explorer
+  hides the Entry points / Module tree switcher.
+- Floating DetachablePanel windows have one desktop-style header with Pop out, Minimize to
+  dock, Maximize/Restore (saved bounds, 16px margin), drag/resize and Close; duplicate inner
+  close/detach/float controls are hidden while toolbars remain.
+- Native detached panel windows use Tauri `create_panel_window` (decorated, resizable,
+  minimizable, maximizable, closable) with useful titles; App TopBar/sidebar/canvas/provenance
+  chrome is omitted in panel windows and detached API workspace hides duplicate brand/close
+  chrome while keeping API target/auth/theme/tabs.
+
 ## v0.30.0 — stacked workspace polish and IDE corrections
 
 ### Added
