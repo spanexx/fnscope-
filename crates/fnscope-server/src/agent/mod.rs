@@ -25,6 +25,7 @@ pub(crate) mod mode;
 pub mod model;
 pub mod opencode;
 mod opencode_tasks;
+pub mod orchestrator_tools;
 pub mod permission;
 #[cfg(test)]
 mod plan_traceability_tests;
@@ -38,3 +39,4 @@ pub mod tools;
 pub mod trace;
 pub mod turns;
 pub mod ui_bridge;
+pub mod waits;

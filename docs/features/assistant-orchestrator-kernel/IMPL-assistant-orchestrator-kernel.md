@@ -39,3 +39,8 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
 - 2026-12-30 (slice 1): schema 35 tables + `durability_journal` recovery; `suspend_dangling_turns`
   replaces auto-interrupt startup; engine-keyed `agent_sessions`; turn policy fields; prompt
   assembler wired into `FenceModel`; recovery/question routes scaffolded.
+- 2026-12-31 (slice 2): new `agent/waits.rs` persistent wait engine (timer/event/file/command,
+  startup re-arms non-command waits and fails command waits closed), `agent/orchestrator_tools.rs`
+  registering `wait.for`/`wait.list`/`wait.cancel`/`question.ask` as core tools, routes
+  `/assistant/waits`, `/assistant/waits/{id}/cancel` and `/api/waits/event`. Extracted the tool
+  registry builder into `agent/run/registry.rs` so `run/mod.rs` dropped below the debt cap.

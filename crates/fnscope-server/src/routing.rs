@@ -36,6 +36,7 @@ pub fn router(config: ServerConfig) -> Router {
 /// Builds the shared route table for a workspace-backed state.
 pub(crate) fn build_router(state: Arc<AppState>) -> Router {
     session::resume_pending_inboxes(&state);
+    agent::waits::spawn_engine(Arc::clone(&state));
     Router::new()
         .route("/", get(index))
         .route("/theme.js", get(theme_js))

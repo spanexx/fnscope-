@@ -52,7 +52,6 @@ crates/fnscope-server/src/agent/mcp_bridge.rs	943	size
 crates/fnscope-server/src/agent/model.rs	1266	size
 crates/fnscope-server/src/agent/opencode.rs	6117	size
 crates/fnscope-server/src/agent/permission.rs	1086	size
-crates/fnscope-server/src/agent/run/mod.rs	599	size
 crates/fnscope-server/src/agent/tools/goal.rs	1181	size
 crates/fnscope-server/src/ai_settings.rs	1656	size
 crates/fnscope-server/src/assistant.rs	3046	size

@@ -35,6 +35,111 @@ pub(crate) fn kernel_router() -> Router<Arc<AppState>> {
             "/api/scopes/{id}/assistant/questions/{question_id}/answer",
             post(answer_question),
         )
+        .route("/api/scopes/{id}/assistant/waits", get(list_waits))
+        .route(
+            "/api/scopes/{id}/assistant/waits/{wait_id}/cancel",
+            post(cancel_wait),
+        )
+        .route("/api/waits/event", post(publish_wait_event))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WaitEventBody {
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+/// POST /api/waits/event - internal/webhook event feeding `wait.for { kind: "event" }`.
+pub(crate) async fn publish_wait_event(Json(body): Json<WaitEventBody>) -> Response {
+    let event = body.event.trim();
+    if event.is_empty() {
+        return crate::assistant_error(StatusCode::BAD_REQUEST, "event is required".to_owned());
+    }
+    crate::agent::waits::publish_event(event, body.payload);
+    Json(json!({ "ok": true, "event": event })).into_response()
+}
+
+/// GET /api/scopes/{id}/assistant/waits - active waits for the main session.
+pub(crate) async fn list_waits(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let scope = match resolve_scope(&state, &id) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let store = match store_for(&state, &scope) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
+    let key = crate::session::session_scope_key(&scope);
+    let Ok(session) = store.get_or_create_assistant_session(&key) else {
+        return crate::assistant_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not resolve the assistant session".to_owned(),
+        );
+    };
+    match store.list_session_waits("waiting") {
+        Ok(rows) => {
+            let waits: Vec<_> = rows
+                .into_iter()
+                .filter(|row| row.assistant_session_id == session.id)
+                .map(|row| {
+                    json!({
+                        "waitId": row.id,
+                        "turnId": row.turn_id,
+                        "kind": row.wait_kind,
+                        "predicate": serde_json::from_str::<serde_json::Value>(&row.predicate_json).unwrap_or(serde_json::Value::Null),
+                        "status": row.status,
+                        "dueAt": row.due_at,
+                        "createdAt": row.created_at,
+                    })
+                })
+                .collect();
+            Json(json!({ "waits": waits })).into_response()
+        }
+        Err(error) => crate::assistant_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list waits: {error}"),
+        ),
+    }
+}
+
+/// POST /api/scopes/{id}/assistant/waits/{wait_id}/cancel - cancel an active wait.
+pub(crate) async fn cancel_wait(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, wait_id)): AxumPath<(String, String)>,
+) -> Response {
+    let scope = match resolve_scope(&state, &id) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let store = match store_for(&state, &scope) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
+    let key = crate::session::session_scope_key(&scope);
+    let Some(wait) = store.get_session_wait(&wait_id).ok().flatten() else {
+        return crate::assistant_error(StatusCode::NOT_FOUND, "unknown wait".to_owned());
+    };
+    if wait.project_scope_id != key {
+        return crate::assistant_error(StatusCode::NOT_FOUND, "unknown wait".to_owned());
+    }
+    match store.finish_session_wait(&wait_id, "cancelled", None) {
+        Ok(true) => {
+            Json(json!({ "ok": true, "waitId": wait_id, "status": "cancelled" })).into_response()
+        }
+        Ok(false) => {
+            crate::assistant_error(StatusCode::CONFLICT, "wait is no longer active".to_owned())
+        }
+        Err(error) => crate::assistant_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not cancel wait: {error}"),
+        ),
+    }
 }
 
 fn resolve_scope(state: &AppState, id: &str) -> Result<ScopeConfig, Response> {

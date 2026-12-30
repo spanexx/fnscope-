@@ -14,3 +14,22 @@ Pack: `assistant-orchestrator-kernel`
 
 Commands and outputs are appended as slices complete. Final local CI replica and browser evidence
 must be recorded here; a passing unit test alone is not enough for UI/runtime claims.
+
+### Slice 1 — foundation (PR #148, branch `feat/assistant-kernel`, commit `5acd91b`)
+
+- `cargo test -p fnscope-store -- --test-threads=1` → **122 passed, 0 failed** (includes new
+  `part21` journal/suspend/discard and wait/question/subagent/repl round trips).
+- `cargo test -p fnscope-server agent::model::tests` → **15 passed** (prompt ordering updated).
+- `cargo test -p fnscope-server prompt_assembler` → **2 passed**.
+- `cargo test -p fnscope-server ...turn_info...` → **1 passed** (queue/interrupt policy).
+- `bash scripts/check-culture.sh` → `CULTURE_OK`; `bash scripts/check-modularity.sh` →
+  `MODULARITY_OK` after tightening model debt and splitting `turns_parts/lease.rs`.
+
+### Slice 2 — waits & questions (branch `feat/assistant-waits`)
+
+- `cargo test -p fnscope-server orchestrator_tools` → **2 passed** (wait persist/list/cancel;
+  question persist + one-answer guard).
+- `cargo test -p fnscope-server agent::waits` → **2 passed** (timer resolves; event ignores other
+  names and resolves its own).
+- `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 814 files, 58 debt entries`
+  (registry builder extracted to `agent/run/registry.rs`; `run/mod.rs` debt entry removed).

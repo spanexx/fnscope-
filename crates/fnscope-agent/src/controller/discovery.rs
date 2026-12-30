@@ -5,7 +5,7 @@ use crate::tools::{ToolRegistry, ToolSpec};
 use serde_json::{json, Value};
 
 /// Tools every turn can call without discovery: read-only or control tools.
-const CORE_TOOLS: [&str; 29] = [
+const CORE_TOOLS: [&str; 33] = [
     "tools.discover",
     "todo_write",
     "flow.run",
@@ -35,6 +35,10 @@ const CORE_TOOLS: [&str; 29] = [
     "ui.captureViewport",
     "ui.newProject",
     "task",
+    "wait.for",
+    "wait.list",
+    "wait.cancel",
+    "question.ask",
 ];
 
 /// Resolves the always-available specs in directory order.

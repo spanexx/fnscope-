@@ -305,6 +305,7 @@ pub(super) fn code_mode_registers_code_run_only_with_a_code_context() {
         ui,
         &cancel,
         Some(context.clone()),
+        None,
     );
     let spec = with_code.spec("code.run").expect("code.run spec");
     assert_eq!(spec.parameters["required"], json!(["code"]));
@@ -325,6 +326,7 @@ pub(super) fn code_mode_registers_code_run_only_with_a_code_context() {
         Arc::new(MockBridge::new(Vec::<MockResponse>::new())),
         &cancel,
         Some(context),
+        None,
     );
     assert!(
         !legacy.contains("code.run"),
