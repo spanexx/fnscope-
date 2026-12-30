@@ -8973,7 +8973,7 @@ test('file management helpers and explorer actions create rename delete across w
   assert.equal(checkFilePathInput('../escape.ts').ok, false);
   assert.equal(checkFilePathInput('src/../app.ts').ok, false);
   assert.equal(checkFilePathInput('/absolute.ts').ok, false);
-  assert.equal(checkFilePathInput('C:\\work\\app.ts').ok, false);
+  assert.equal(checkFilePathInput('C:\\work\\app.ts').ok, false); // culture-allow: absolute path: test input for absolute file path rejection
   assert.equal(checkFilePathInput('src/dir/').ok, false);
   assert.equal(checkFilePathInput('src//a.ts').ok, false);
   assert.equal(checkFilePathInput('src/a\0.ts').ok, false);

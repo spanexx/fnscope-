@@ -96,3 +96,9 @@
 - Action: added `AppMenuBar` with File/Edit/View/Help menus, shortcut labels, desktop context-menu suppression, F5/Mod+R blocking, and global explorer/assistant/new-project/open-folder/shortcut-help shortcuts; added `ShortcutHelpDialog` + `SHORTCUT_CATALOG`/`shortcutLabel`/`shortcutTitle` and help menu/Mod+/ entry; updated TopBar hints; added `state/editorMenu.ts` bridge for File Save/Edit Quote and 24px menubar row (`--ws-header-h: 70px`, hidden in panel windows); `FileEditor.tsx` kept at 450 lines via bridge. Docs/drift D-118 updated.
 - Verification: `npm --prefix ui test` -> 260 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (306 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (785 files, 59 debt entries). Culture gate on docs commit pending.
 - Verdict: pass. Next: commit/push/PR base `fix/header-api-status-bar`; then item 10.
+
+### 10 — 2026-12-30 — IDE file management (branch `fix/file-management`)
+
+- Action: added `file_mutation_routes.rs` (`POST /files`, `PATCH /file`, `DELETE /file`) with containment/SAVE_LOCK/rescan + `tests/part25.rs`; `files/fileManagement.ts`, `fileApi.ts`, `useFileWorkspace.ts`, `explorer/FileActionDialog.tsx`, `Explorer.tsx`, `ModuleTree.tsx`, `FileEditorSurface.tsx`, `FileWorkspacePanel.tsx`, `panelSync.ts`/`useWorkspaceSync.ts` add New file/Rename/Delete with detached-window sync; docs/PRD/IMPL/VERIFY and drift D-122 updated. Implementation delegated to same-model General subagent.
+- Verification: `npm --prefix ui test` -> 261 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK`; `MODULARITY_OK`; `cargo fmt --all -- --check`; `cargo test -p fnscope-server file_route -- --test-threads=1` -> 6 pass. Orchestrator rebuild/gates on docs commit below.
+- Verdict: pass. Next: rebuild dist/docs commit, push/PR base `fix/desktop-shell-shortcuts`; then item 11.

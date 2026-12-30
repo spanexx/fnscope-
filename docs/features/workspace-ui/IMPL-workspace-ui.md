@@ -308,6 +308,15 @@ opensrc entry and IMPL update.
 - The provenance footer is the single canonical place for the scope root, counts, generated time
   and invoke mode. The explorer's own bottom footer repeated the root and carried a development
   note (`local manifest only / no sample graph`), so it was removed.
+- **2026-12-30 — IDE file management (D-122).** Added
+  `crates/fnscope-server/src/routes/file_mutation_routes.rs` (`create_scope_file`,
+  `rename_scope_file`, `delete_scope_file`) with containment/SAVE_LOCK/rescan and
+  `tests/part25.rs`; `ui/src/files/{fileManagement.ts,fileApi.ts,useFileWorkspace.ts}`,
+  `explorer/{FileActionDialog.tsx,Explorer.tsx,ModuleTree.tsx}`, file editor surfaces and
+  `state/panelSync.ts`/`useWorkspaceSync.ts` add New file / Rename / Delete in docked and
+  detached editors. Verification: `npm --prefix ui test` → 261 pass, 0 fail;
+  `npm --prefix ui run check` → `UI_CHECK_OK`; `MODULARITY_OK`; `cargo fmt --all -- --check`;
+  `cargo test -p fnscope-server file_route -- --test-threads=1` → 6 passed.
 - **2026-12-30 — desktop menu bar and shortcuts (D-118).** `AppMenuBar` adds File/Edit/View/Help
   menus, desktop context-menu suppression and F5/Mod+R blocking, and global shortcuts for
   explorer/new project/open folder/assistant/help. `ShortcutHelpDialog` + `SHORTCUT_CATALOG` +
