@@ -79,3 +79,5 @@
   `UI_CHECK_OK (311 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK`;
   `cargo fmt --all -- --check`; `cargo test -p fnscope-server terminal_ -- --test-threads=1` →
   8 passed including `terminal_scope_cwd_starts_a_session_in_the_canonical_scope_root`.
+- Verification follow-up: shortcut help still said `Clear the Cards terminal log` after the
+  Cards → Commands relabel; `SHORTCUT_CATALOG` now says `Clear the Commands terminal log`.

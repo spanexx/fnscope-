@@ -23,8 +23,10 @@ import {
   isHudDrag,
   latestReply,
   latestReplySeq,
+  viewportSize,
   type HudPoint,
 } from './hud';
+import { HudWidthHandle, useHudWidthResize } from './useHudWidthResize';
 import {
   COMPLETION_HOLD_MS,
   deriveLiveStatus,
@@ -59,12 +61,6 @@ interface Gesture {
   startY: number;
   origin: HudPoint;
   moved: boolean;
-}
-
-/** Browser viewport in CSS pixels; a fixed fallback keeps SSR import safe. */
-function viewportSize(): { width: number; height: number } {
-  if (typeof window === 'undefined') return { width: 1024, height: 768 };
-  return { width: window.innerWidth, height: window.innerHeight };
 }
 
 /** Minimized draggable Live Operator checkpoint: expands upward without hiding its composer. */
@@ -110,11 +106,8 @@ export default function LiveOperatorHud({
   const saved = position ? clampHudPosition(position, viewport) : defaultHudPosition(viewport);
   const shown = dragPos ?? saved;
   const wide = assistant.question.length > 72 || assistant.question.includes('\n');
-  const panel = hudPanelLayout(
-    shown,
-    wide ? HUD_PANEL_WIDE_WIDTH : HUD_PANEL_DESIRED_WIDTH,
-    viewport
-  );
+  const widthResize = useHudWidthResize(wide ? HUD_PANEL_WIDE_WIDTH : HUD_PANEL_DESIRED_WIDTH);
+  const panel = hudPanelLayout(shown, widthResize.width, viewport);
   const sideClass = panel.alignRight ? 'right-[52px]' : 'left-[52px]';
   const reply = latestReply(assistant.turns);
   const chips = reply?.actions ?? [];
@@ -332,6 +325,11 @@ export default function LiveOperatorHud({
           className={`absolute ${panel.placeBelow ? 'top-[52px]' : 'bottom-0'} ${sideClass} flex flex-col gap-2`}
           style={{ width: panel.width, maxHeight: panel.maxHeight }}
         >
+          <HudWidthHandle
+            alignRight={panel.alignRight}
+            onPointerDown={(event) => widthResize.begin(event, panel.width, panel.alignRight)}
+            onDoubleClick={widthResize.reset}
+          />
           {hasUpperContent ? (
             <div
               data-live-operator-content

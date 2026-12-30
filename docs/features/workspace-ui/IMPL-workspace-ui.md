@@ -357,3 +357,12 @@ opensrc entry and IMPL update.
 - The current breadcrumb is a function picker. It opens a folder/scope tab set with a filter and
   lists other functions, showing name, class and file; selecting one calls the normal function
   selection path (resetting the trail). Older crumbs still navigate the trail.
+
+### 2026-12-30 — file mutation hold guard (verification fix)
+
+- Browser verification of the open-file delete flow showed the server rescan SSE arrived
+  before the DELETE response, so `FileEditor.checkExternal` fetched the already-removed path
+  and logged a 404. New `ui/src/files/fileMutationGuard.ts` tracks in-flight rename/delete
+  paths (`holdFilePaths`/`isFilePathHeld`); `useFileWorkspace` releases them in `finally`, and
+  `FileEditor.checkExternal` skips held paths. `FileEditor` stays at its 450-line cap via the
+  single-line guard. Added a unit/source test and browser retest (no 404, clean console).

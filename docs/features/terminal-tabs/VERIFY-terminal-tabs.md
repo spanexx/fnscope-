@@ -58,3 +58,10 @@ capability only allowed `terminal_run` and `terminal_complete`, while the Cards 
 - Hidden xterm tabs are not fitted until visible; the fit addon is gated on real size.
 - Cards remains desktop-only; PTY works in the browser lane.
 - No version bump or installer rebuild.
+
+## 2026-12-30 — shortcut copy follow-up
+
+- Browser lane verified the terminal opens in the canonical scope root
+  (`tests/fixtures/sample_app`), header is one row, tab reads `Commands`, and no `Cards` text
+  or suggestion popup remains. Shortcut help updated to `Clear the Commands terminal log`;
+  ui test `266` pass, 0 fail.

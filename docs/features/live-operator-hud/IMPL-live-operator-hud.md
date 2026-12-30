@@ -62,6 +62,17 @@ Exit: browser toggle/drag/expand/send/Allow/expand-drawer; zero console errors.
   the toggle. Verification: `npm --prefix ui test` (253 pass), `npm --prefix ui run check`,
   `bash ui/build.sh`.
 
+## Delivery notes
+
+- **2026-12-30 — horizontal Live Operator width (D-121).** `hud.ts` adds
+  `HUD_PANEL_MIN_RESIZE`/`HUD_PANEL_MAX_RESIZE`, `clampHudPanelWidth`, and shared `viewportSize`;
+  new `assistant/useHudWidthResize.tsx` owns persisted width, pointer drag (direction-aware for
+  left/right anchor) and `HudWidthHandle`; `LiveOperatorHud` renders the vertical edge separator
+  and uses the chosen width in `hudPanelLayout`. LiveOperatorHud shrank to 530 lines (manifest
+  tightened 532 → 530). Verification: `npm --prefix ui test` → 261 pass, 0 fail;
+  `npm --prefix ui run check` → `UI_CHECK_OK (307 source files)`; `bash ui/build.sh`;
+  `MODULARITY_OK` (786 files, 59 debt entries).
+
 ## Risks
 
 - The provider extraction is the risky part: a missed closure would reset the conversation or

@@ -45,7 +45,7 @@ export const SHORTCUT_CATALOG: readonly ShortcutDefinition[] = [
   { id: 'run', keys: 'Mod+Enter', label: 'Run the selected function', group: 'Assistant' },
   { id: 'background', keys: 'Mod+B', label: 'Move a running assistant turn to the background', group: 'Assistant' },
   { id: 'terminal-ctrlc', keys: 'Ctrl+C', label: 'Interrupt the running command', group: 'Terminal' },
-  { id: 'terminal-clear', keys: 'Ctrl+L', label: 'Clear the Cards terminal log', group: 'Terminal' },
+  { id: 'terminal-clear', keys: 'Ctrl+L', label: 'Clear the Commands terminal log', group: 'Terminal' },
   { id: 'terminal-complete', keys: 'Tab', label: 'Complete the highlighted suggestion', group: 'Terminal' },
   { id: 'terminal-history', keys: 'Up/Down', label: 'Move through suggestions and history', group: 'Terminal' },
 ];

@@ -199,3 +199,12 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   controller/service/function/handler, Custom type swaps to text and back, empty inputs/steps
   render dashed helpers, errors keep both placeholder lines without clipping, and the footer
   stays fixed while the body scrolls. Zero console errors.
+
+## 2026-12-30 — post-browser file-mutation fix
+
+- Browser lane reproduced a 404 `GET /file/content` after deleting an open file (rescan SSE
+  raced the DELETE response). Added `fileMutationGuard` hold + `FileEditor` guard.
+- Retest in a fresh tab: create `src/zz_probe3.ts`, open it, delete it via Explorer → only
+  initial 200 content GET and DELETE in network log, file gone, editor closed, zero console
+  errors. Gates: `npm --prefix ui test` → 266 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (313 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (796 files, 59 entries).

@@ -7,6 +7,7 @@ import {
   renameScopeFile,
 } from './fileApi';
 import { renamedOpenFile, shouldCloseOpenFile } from './fileManagement';
+import { holdFilePaths } from './fileMutationGuard';
 import type { EditorReveal } from './editorReveal';
 import { broadcastWorkspaceMessage } from '../state/panelSync';
 import { errorMessage } from '../state/errors';
@@ -236,6 +237,7 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
         );
         if (!proceed) return false;
       }
+      const release = holdFilePaths([path, newPath]);
       try {
         const result = await renameScopeFile(target, path, newPath);
         applyOpenFileRename(path, result.path);
@@ -246,6 +248,8 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
       } catch (caught) {
         onNotifyRef.current?.(errorMessage(caught), 'error');
         return false;
+      } finally {
+        release();
       }
     },
     [applyOpenFileRename, notifyFileChange]
@@ -255,6 +259,7 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
     async (path: string) => {
       const target = scopeIdRef.current;
       if (!target) return false;
+      const release = holdFilePaths([path]);
       try {
         await deleteScopeFile(target, path);
         applyOpenFileRemoval(path);
@@ -265,6 +270,8 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
       } catch (caught) {
         onNotifyRef.current?.(errorMessage(caught), 'error');
         return false;
+      } finally {
+        release();
       }
     },
     [applyOpenFileRemoval, notifyFileChange]
