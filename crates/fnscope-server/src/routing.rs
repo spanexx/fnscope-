@@ -37,6 +37,7 @@ pub fn router(config: ServerConfig) -> Router {
 pub(crate) fn build_router(state: Arc<AppState>) -> Router {
     session::resume_pending_inboxes(&state);
     agent::waits::spawn_engine(Arc::clone(&state));
+    agent::subagents::suspend_all(&state);
     Router::new()
         .route("/", get(index))
         .route("/theme.js", get(theme_js))

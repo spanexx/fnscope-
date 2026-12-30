@@ -208,7 +208,10 @@ small bug fix) is yours to do directly; do not spawn a sub-agent for it.\n\
 - Orchestrator path: for a multi-part feature or a multi-entity blueprint, decompose the \
 work into bounded, independent slices and delegate parallel or independent slices to \
 sub-agents; verify each slice's result before combining them, and stay aligned with the \
-active Goal and Plan."
+active Goal and Plan.\n\
+- Durable sub-agents: `agent.spawn` creates a stateful session (inherits your model/thinking), \
+`agent.send` steers it, `agent.inspect` reads its messages, `agent.compact` checkpoints it and \
+`agent.close` ends it. For long waits use `wait.for`; for user decisions use `question.ask`."
     } else {
         "\n\nOrchestrator rules:\n\
 - This engine has no sub-agent spawning. Work sequentially, one slice at a time; never \

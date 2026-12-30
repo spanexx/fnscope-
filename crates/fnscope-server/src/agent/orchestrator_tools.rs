@@ -14,6 +14,7 @@ pub struct OrchestratorTools {
     pub session_id: String,
     pub turn_id: Option<String>,
     pub scope_id: String,
+    pub subagent: Option<Arc<crate::agent::subagents::SubagentRuntime>>,
 }
 
 fn text_arg(call: &ToolCall, key: &str) -> Option<String> {
@@ -24,8 +25,6 @@ fn text_arg(call: &ToolCall, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
 }
-
-/// Registers wait.for, wait.list, wait.cancel and question.ask for one turn.
 pub fn register(registry: &mut fnscope_agent::ToolRegistry, ctx: OrchestratorTools) {
     for name in ["wait.for", "wait.list", "wait.cancel", "question.ask"] {
         registry.register(Box::new(OrchestratorTool {
@@ -349,6 +348,7 @@ mod tests {
             session_id: "as_test_session".to_owned(),
             turn_id: Some(turn.id.clone()),
             scope_id: "s1".to_owned(),
+            subagent: None,
         };
         (root, ctx, turn.id)
     }

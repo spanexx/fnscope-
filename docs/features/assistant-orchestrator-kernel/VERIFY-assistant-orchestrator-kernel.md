@@ -33,3 +33,14 @@ must be recorded here; a passing unit test alone is not enough for UI/runtime cl
   names and resolves its own).
 - `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 814 files, 58 debt entries`
   (registry builder extracted to `agent/run/registry.rs`; `run/mod.rs` debt entry removed).
+
+### Slice 3 — durable sub-agents & Code Mode REPL (branch `feat/assistant-subagents`)
+
+- `cargo test -p fnscope-server agent::subagents` → **2 passed** (spawn/send/inspect/compact/close
+  keeps one session and durable messages; dangling rows park as suspended).
+- `cargo test -p fnscope-server code_mode_repl_keeps` → **1 passed** (helpers + variables survive
+  across two `code.run` calls; `repl_snapshots` persisted with `base:40`).
+- `cargo test -p fnscope-server agent::code_mode` → **29 passed, 0 failed** (all existing sandbox,
+  permission, timeout, cancellation and SDK tests remain green after the persistent worker change).
+- `bash scripts/check-culture.sh` → `CULTURE_OK`; `bash scripts/check-modularity.sh` →
+  `MODULARITY_OK: scanned 819 files, 58 debt entries` (code_mode ceiling tightened 2592 → 2577).

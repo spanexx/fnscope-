@@ -44,3 +44,9 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
   registering `wait.for`/`wait.list`/`wait.cancel`/`question.ask` as core tools, routes
   `/assistant/waits`, `/assistant/waits/{id}/cancel` and `/api/waits/event`. Extracted the tool
   registry builder into `agent/run/registry.rs` so `run/mod.rs` dropped below the debt cap.
+- 2026-12-31 (slice 3): new `agent/subagents/{mod,worker}.rs` durable `agent.spawn/send/inspect/
+  compact/close` tools over `agent_sessions` + `subagent_messages`, a per-process worker queue
+  inheriting the parent backend/model, startup parking of dangling sub-agent rows, and
+  `agent/code_repl.rs` session-scoped QuickJS interpreter with globalThis declaration hoisting,
+  persisted `repl_snapshots` and a warm worker map. `code_mode.rs` moved the persistent-context
+  helper into the new module to stay under its debt ceiling; the REPL test lives in its own file.

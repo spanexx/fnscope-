@@ -1,0 +1,199 @@
+//! Background worker loop for one durable sub-agent session.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use fnscope_agent::CancelToken;
+use fnscope_store::Store;
+
+use super::{active_workers, workers, SubagentRuntime};
+
+static SCOPE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn next_scope_id(parent_seq: i64) -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+        % 1_000_000;
+    let counter = SCOPE_COUNTER.fetch_add(1, Ordering::Relaxed) % 1000;
+    format!("s{}.{}", parent_seq, millis * 1000 + counter)
+}
+
+/// Parks running sub-agent rows for every registered scope at server start.
+pub fn suspend_all(state: &crate::AppState) {
+    let Some(store) = state.registry.store() else {
+        return;
+    };
+    for scope in state.registry.scopes() {
+        let key = crate::session::session_scope_key(&scope);
+        let _ = super::suspend_dangling_sessions(&store, &key);
+    }
+}
+
+pub(super) fn is_active(session_id: &str) -> bool {
+    active_workers()
+        .lock()
+        .ok()
+        .is_some_and(|set| set.contains(session_id))
+}
+
+pub(super) fn cancel_session(session_id: &str) {
+    if let Some(token) = workers()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(session_id).cloned())
+    {
+        token.cancel();
+    }
+}
+
+pub(super) fn spawn_worker(
+    store: Arc<Store>,
+    project_scope_id: String,
+    parent_session_id: String,
+    child_session_id: String,
+    runtime: Arc<SubagentRuntime>,
+) {
+    {
+        let Ok(mut active) = active_workers().lock() else {
+            return;
+        };
+        if !active.insert(child_session_id.clone()) {
+            return;
+        }
+    }
+    std::thread::spawn(move || {
+        run_worker(
+            store,
+            project_scope_id,
+            parent_session_id,
+            child_session_id.clone(),
+            runtime,
+        );
+        if let Ok(mut active) = active_workers().lock() {
+            active.remove(&child_session_id);
+        }
+        if let Ok(mut map) = workers().lock() {
+            map.remove(&child_session_id);
+        }
+    });
+}
+
+fn run_worker(
+    store: Arc<Store>,
+    project_scope_id: String,
+    parent_session_id: String,
+    child_session_id: String,
+    runtime: Arc<SubagentRuntime>,
+) {
+    let token = CancelToken::new();
+    if let Ok(mut map) = workers().lock() {
+        map.insert(child_session_id.clone(), token.clone());
+    }
+    loop {
+        if token.is_cancelled() || runtime.cancel.is_cancelled() {
+            break;
+        }
+        let Some(session) = store
+            .get_agent_session(&project_scope_id, &child_session_id)
+            .ok()
+            .flatten()
+        else {
+            break;
+        };
+        if session.status == "cancelled" {
+            break;
+        }
+        let messages = store
+            .list_subagent_messages(&child_session_id)
+            .unwrap_or_default();
+        let Some(next) = messages
+            .into_iter()
+            .find(|message| message.status == "queued")
+        else {
+            let _ = store.update_agent_session(
+                &project_scope_id,
+                &child_session_id,
+                Some("idle"),
+                None,
+                None,
+                None,
+            );
+            break;
+        };
+        let _ = store.deliver_subagent_message(&next.id);
+        let scope_id = next_scope_id(runtime.parent_seq);
+        let parent_scope = format!("s{}", runtime.parent_seq);
+        let _ = store.update_agent_session(
+            &project_scope_id,
+            &child_session_id,
+            Some("running"),
+            None,
+            None,
+            Some(&scope_id),
+        );
+        let read_only = session.interaction_mode == "read_only";
+        let mode = if read_only { "plan" } else { "build" };
+        let _ = store.open_agent_scope(
+            &scope_id,
+            &parent_session_id,
+            runtime.parent_seq,
+            Some(&parent_scope),
+            mode,
+            &session.label,
+        );
+        let context = format!(
+            "{}\n\nYou are durable sub-agent `{}`. Continue the parent task using only this \
+             sub-agent session's transcript. Report concrete results back to the parent.",
+            runtime.context, session.label
+        );
+        let outcome = crate::agent::run::execute_scope_with_ui(
+            &scope_id,
+            runtime.parent_seq,
+            mode,
+            &runtime.access,
+            &[],
+            read_only,
+            &parent_session_id,
+            &next.text,
+            &runtime.root,
+            &runtime.terminal,
+            &store,
+            Arc::clone(&runtime.backend),
+            runtime.system.clone(),
+            Vec::new(),
+            context,
+            None,
+            None,
+            token.clone(),
+            Vec::new(),
+            Arc::clone(&runtime.ui),
+            "mcp",
+            None,
+        );
+        let (answer, status, seal_reason) = match outcome {
+            Ok((outcome, _, _)) => (outcome.answer, "idle", "final"),
+            Err(error) => (format!("sub-agent turn failed: {error}"), "failed", "error"),
+        };
+        let _ = store.seal_agent_scope(&parent_session_id, &scope_id, "sealed", seal_reason);
+        if let Ok(reply) = store.enqueue_subagent_message(
+            &project_scope_id,
+            &parent_session_id,
+            &child_session_id,
+            next.turn_id.as_deref(),
+            "subagent",
+            &answer,
+        ) {
+            let _ = store.deliver_subagent_message(&reply.id);
+        }
+        let _ = store.update_agent_session(
+            &project_scope_id,
+            &child_session_id,
+            Some(status),
+            None,
+            None,
+            Some(&scope_id),
+        );
+    }
+}

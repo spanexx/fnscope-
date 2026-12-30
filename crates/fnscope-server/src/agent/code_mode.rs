@@ -47,21 +47,21 @@ const MAX_SCRIPT_RESULT_BYTES: usize = 4 * 1024 * 1024;
 /// Per-call cap on one logged line, so one `log` cannot flood the tail.
 const MAX_LOG_CHARS: usize = 2_000;
 /// Hard heap ceiling covering JS objects and array buffers.
-const CODE_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const CODE_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 /// Recursion ceiling; the engine's own default is a quarter of a megabyte.
-const CODE_STACK_LIMIT_BYTES: usize = 1024 * 1024;
+pub(crate) const CODE_STACK_LIMIT_BYTES: usize = 1024 * 1024;
 /// Native stack reserved for the worker: the engine's 1MB JS stack plus the
 /// Rust host frames a nested dispatch can add must fit comfortably.
 const CODE_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// Interrupt reason values shared with the engine's interrupt handler.
-const INTERRUPT_NONE: u8 = 0;
+pub(crate) const INTERRUPT_NONE: u8 = 0;
 /// The script clock expired.
-const INTERRUPT_TIMEOUT: u8 = 1;
+pub(crate) const INTERRUPT_TIMEOUT: u8 = 1;
 /// The parent turn was cancelled.
-const INTERRUPT_CANCEL: u8 = 2;
+pub(crate) const INTERRUPT_CANCEL: u8 = 2;
 
 /// The embedded SDK prelude written beside every script.
-const SDK_SOURCE: &str = include_str!("code_sdk.mjs");
+pub(crate) const SDK_SOURCE: &str = include_str!("code_sdk.mjs");
 
 /// Host state the parent turn lends to `code.run`.
 ///
@@ -185,36 +185,18 @@ impl CodeTool {
             stop: None,
             stdout: Tail::new(STDOUT_TAIL_CHARS),
         }));
-        let worker_host = Arc::clone(&host);
-        let worker_clock = Arc::clone(&clock);
-        let worker_interrupt = Arc::clone(&interrupt);
-        let worker_cancel = self.cancel.clone();
-        let worker_code = code.to_owned();
-        let spawned = std::thread::Builder::new()
-            .name("fnscope-code".to_owned())
-            .stack_size(CODE_THREAD_STACK_BYTES)
-            .spawn(move || {
-                run_quickjs(
-                    worker_host,
-                    &worker_code,
-                    worker_clock,
-                    worker_interrupt,
-                    worker_cancel,
-                    limit,
-                )
-            });
-        let script = match spawned {
-            Ok(handle) => match handle.join() {
-                Ok(outcome) => outcome,
-                Err(panic) => QuickJsRun::failure(format!(
-                    "the code runtime panicked: {}",
-                    panic_message(panic)
-                )),
-            },
-            Err(error) => {
-                QuickJsRun::startup_failure(format!("cannot start the code worker thread: {error}"))
-            }
-        };
+        let script = crate::agent::code_repl::run_session(
+            &self.context.session_id,
+            Arc::clone(&self.store),
+            &self.context.project_scope_id,
+            "builtin",
+            Arc::clone(&host),
+            code,
+            Arc::clone(&clock),
+            Arc::clone(&interrupt),
+            self.cancel.clone(),
+            limit,
+        );
         let elapsed_ms = started.elapsed().as_millis() as u64;
         // The worker has joined, so this lock can never wait on the script.
         let mut host = lock_host(&host);
@@ -482,7 +464,7 @@ fn parse_code_args(args: &Value) -> Result<CodeArgs, String> {
 
 /// Wraps user code in one async arrow so `await` and `return` behave like a
 /// script, then stores the JSON result on `globalThis` for the host to read.
-fn wrapper_script(code: &str) -> String {
+pub(crate) fn wrapper_script(code: &str) -> String {
     format!(
         r#"globalThis.__fnscopeResultText = undefined;
 const fnscope = globalThis.__fnscopeCreateSdk();
@@ -534,7 +516,7 @@ function __fnscopeStringify(value) {{
 
 /// Host-side executor for one script: owns the permission gate, call log and
 /// dirty-workspace flag while the embedded runtime runs.
-struct CodeRunHost {
+pub(crate) struct CodeRunHost {
     /// Nested registry with every normal tool.
     registry: Arc<ToolRegistry>,
     /// Script clock; paused only while a human answers a prompt.
@@ -565,7 +547,7 @@ struct CodeRunHost {
     needs_rescan: bool,
     /// A hard stop (call limit) that the final outcome must report even if the
     /// script catches the rejection.
-    stop: Option<String>,
+    pub(crate) stop: Option<String>,
     /// Bounded capture of `fnscope.log`/`console` output.
     stdout: Tail,
 }
@@ -1280,7 +1262,7 @@ struct ScriptOutcome {
 }
 
 /// Script clock that stops while a human permission prompt is open.
-struct RunClock {
+pub(crate) struct RunClock {
     /// When the script attempt started.
     started: Instant,
     /// Maximum unpaused runtime.
@@ -1311,7 +1293,7 @@ impl RunClock {
     }
 
     /// True when the runtime limit is spent.
-    fn expired(&self) -> bool {
+    pub(crate) fn expired(&self) -> bool {
         self.elapsed() >= self.limit
     }
 
@@ -1331,14 +1313,14 @@ impl RunClock {
 }
 
 /// Locks the script clock, keeping a panicked permission thread from wedging us.
-fn lock_clock(clock: &Arc<Mutex<RunClock>>) -> MutexGuard<'_, RunClock> {
+pub(crate) fn lock_clock(clock: &Arc<Mutex<RunClock>>) -> MutexGuard<'_, RunClock> {
     clock
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Locks the host state; a panic in one callback must not poison the whole run.
-fn lock_host(host: &Arc<Mutex<CodeRunHost>>) -> MutexGuard<'_, CodeRunHost> {
+pub(crate) fn lock_host(host: &Arc<Mutex<CodeRunHost>>) -> MutexGuard<'_, CodeRunHost> {
     host.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -1357,7 +1339,7 @@ fn unique_run_id() -> String {
 }
 
 /// Outcome of one embedded-runtime attempt.
-struct QuickJsRun {
+pub(crate) struct QuickJsRun {
     /// Parsed result payload.
     result: Option<Value>,
     /// Human-readable stop reason.
@@ -1377,7 +1359,7 @@ impl QuickJsRun {
     }
 
     /// The runtime ran but produced no result.
-    fn failure(message: String) -> Self {
+    pub(crate) fn failure(message: String) -> Self {
         Self {
             result: None,
             stop_reason: Some(message),
@@ -1490,7 +1472,7 @@ fn run_script_in_context(
 }
 
 /// Installs the only two host capabilities: the tool bridge and the log sink.
-fn install_bridge(ctx: &Ctx<'_>, host: Arc<Mutex<CodeRunHost>>) -> rquickjs::Result<()> {
+pub(crate) fn install_bridge(ctx: &Ctx<'_>, host: Arc<Mutex<CodeRunHost>>) -> rquickjs::Result<()> {
     let globals = ctx.globals();
     let call_host = Arc::clone(&host);
     let call = Function::new(ctx.clone(), move |name: String, args: String| -> String {
@@ -1529,7 +1511,7 @@ fn bridge_failure(kind: &str, message: String) -> String {
 
 /// Runs queued promise jobs one at a time, so the pump can stop on the result,
 /// on the interrupt reason or on a hard host stop instead of draining forever.
-fn pump_jobs(
+pub(crate) fn pump_jobs(
     ctx: &Ctx<'_>,
     runtime: *mut rquickjs_sys::JSRuntime,
     host: &Arc<Mutex<CodeRunHost>>,
@@ -1575,7 +1557,7 @@ fn result_ready(ctx: &Ctx<'_>) -> bool {
 }
 
 /// Reads the wrapper's stored JSON text and parses it into the host payload.
-fn read_result(ctx: &Ctx<'_>) -> QuickJsRun {
+pub(crate) fn read_result(ctx: &Ctx<'_>) -> QuickJsRun {
     let value: JsValue = match ctx.globals().get("__fnscopeResultText") {
         Ok(value) => value,
         Err(error) => {
@@ -1595,7 +1577,7 @@ fn read_result(ctx: &Ctx<'_>) -> QuickJsRun {
 }
 
 /// Maps an eval error to a clean stop reason, preferring the interrupt reason.
-fn eval_failure(
+pub(crate) fn eval_failure(
     ctx: &Ctx<'_>,
     error: &rquickjs::Error,
     interrupt: &Arc<AtomicU8>,
@@ -1613,7 +1595,7 @@ fn eval_failure(
 }
 
 /// The stop reason recorded by the interrupt handler, if any.
-fn interrupted(reason: &Arc<AtomicU8>, limit: Duration) -> Option<String> {
+pub(crate) fn interrupted(reason: &Arc<AtomicU8>, limit: Duration) -> Option<String> {
     match reason.load(Ordering::SeqCst) {
         INTERRUPT_TIMEOUT => Some(timeout_message(limit)),
         INTERRUPT_CANCEL => Some("cancelled".to_owned()),
@@ -1666,6 +1648,9 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 mod tests {
     use super::*;
     use crate::agent::ui_bridge::{MockBridge, MockResponse, UiBridgeTransport};
+
+    #[path = "code_mode_repl_tests.rs"]
+    mod repl_tests;
 
     /// Lock for tests that depend on the global SSE attachment state.
     fn sse_lock() -> MutexGuard<'static, ()> {

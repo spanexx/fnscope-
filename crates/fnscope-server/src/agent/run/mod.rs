@@ -258,7 +258,7 @@ pub fn run_turn_with_ui(
 #[allow(clippy::too_many_arguments)]
 /// Runs one controller turn with an injected UI transport (tests or embedders).
 #[allow(clippy::too_many_arguments)]
-fn execute_scope_with_ui(
+pub(crate) fn execute_scope_with_ui(
     scope_id: &str,
     assistant_seq: i64,
     mode: &str,
@@ -295,10 +295,27 @@ fn execute_scope_with_ui(
         .map(|turn| turn.id);
     let orchestrator = crate::agent::orchestrator_tools::OrchestratorTools {
         store: Arc::clone(store),
-        project_scope_id,
+        project_scope_id: project_scope_id.clone(),
         session_id: session_id.to_owned(),
         turn_id,
         scope_id: scope_id.to_owned(),
+        subagent: (!read_only && !scope_id.contains('.')).then(|| {
+            Arc::new(crate::agent::subagents::SubagentRuntime {
+                root: root.to_path_buf(),
+                terminal: Arc::clone(terminal),
+                backend: Arc::clone(&backend),
+                system: system.clone(),
+                context: context.clone(),
+                cancel: cancel.clone(),
+                ui: Arc::clone(&ui),
+                rescan: None,
+                mode: mode.to_owned(),
+                access: access.to_owned(),
+                parent_seq: assistant_seq,
+                parent_session_id: session_id.to_owned(),
+                project_scope_id,
+            })
+        }),
     };
     let registry = build_registry_with_code(
         scope_id,

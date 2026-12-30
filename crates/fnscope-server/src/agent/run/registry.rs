@@ -229,7 +229,8 @@ pub(crate) fn build_registry_with_code(
         registry.register_executor(&spec.name, Box::new(DiscoverHandler::new(specs)));
     }
     if let Some(ctx) = orchestrator.filter(|_| !annotation_turn) {
-        crate::agent::orchestrator_tools::register(&mut registry, ctx);
+        crate::agent::orchestrator_tools::register(&mut registry, ctx.clone());
+        crate::agent::subagents::register(&mut registry, ctx);
     }
     registry
 }
