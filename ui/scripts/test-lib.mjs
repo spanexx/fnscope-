@@ -466,6 +466,8 @@ const {
 } = await bundle('src/ai/status.ts', 'ai-status');
 const {
   PROVIDER_PRESETS,
+  applyFetchedModels,
+  applyProviderBaseUrl,
   applyProviderPreset,
   emptyProviderDraft,
   findActiveProfile,
@@ -496,7 +498,6 @@ const {
   composerModelGroups,
   composerModelRow,
   composerModelTitle,
-  composerPickerModels,
   composerPopoverLayout,
   composerTriggerText,
   dedupeModelOptions,
@@ -508,7 +509,6 @@ const {
   modelOptionLabel,
   modelProviderLabel,
   modelSourceOf,
-  profileModelOptions,
   readRecentModels,
   reasoningIsDefaultOnly,
   recordRecentModel,
@@ -518,6 +518,10 @@ const {
   variantLabel,
   writeRecentModels,
 } = await bundle('src/ai/models.ts', 'ai-models');
+const { composerPickerModels, profileModelOptions } = await bundle(
+  'src/ai/profileModels.ts',
+  'ai-profile-models'
+);
 const { MODEL_TAB_HEADER, modelTabDirty, modelTabDraftFromSettings, runtimeOptionsFor } =
   await bundle('src/ai/settingsState.ts', 'ai-settings-state');
 const {
@@ -7861,6 +7865,36 @@ test('provider profile drafts support presets, dirty tracking and collapsed mode
   assert.equal(filled.model, openai.defaultModel);
   assert.deepEqual(filled.models, [openai.defaultModel]);
 
+  // Switching a draft to another provider's preset must drop the old provider's models.
+  const openrouter = PROVIDER_PRESETS.find((preset) => preset.name === 'OpenRouter');
+  assert.ok(openrouter);
+  const switched = applyProviderPreset(
+    { ...seed, name: 'Vercel', models: ['stale/vercel-model', 'qwen2.5-coder'] },
+    openrouter
+  );
+  assert.equal(switched.name, 'OpenRouter');
+  assert.equal(switched.baseUrl, openrouter.baseUrl);
+  assert.equal(switched.model, openrouter.defaultModel);
+  assert.deepEqual(switched.models, [openrouter.defaultModel]);
+
+  // Base-URL edits clear old ids only when the endpoint actually changes.
+  const sameUrl = applyProviderBaseUrl(switched, `${openrouter.baseUrl}/`);
+  assert.deepEqual(sameUrl.models, [openrouter.defaultModel]);
+  const newUrl = applyProviderBaseUrl(switched, 'https://api.example.test/v1');
+  assert.equal(newUrl.model, '');
+  assert.deepEqual(newUrl.models, []);
+
+  // Fetched model lists replace the saved list and keep the current id only if returned.
+  const fetchedKeep = applyFetchedModels(switched, ['openai/gpt-4o-mini', 'openai/gpt-4o']);
+  assert.deepEqual(fetchedKeep.models, ['openai/gpt-4o-mini', 'openai/gpt-4o']);
+  assert.equal(fetchedKeep.model, 'openai/gpt-4o-mini');
+  const fetchedReplace = applyFetchedModels(
+    { ...switched, model: 'stale/model', models: ['stale/model'] },
+    ['openai/gpt-4o', 'openai/gpt-4o-mini']
+  );
+  assert.deepEqual(fetchedReplace.models, ['openai/gpt-4o', 'openai/gpt-4o-mini']);
+  assert.equal(fetchedReplace.model, 'openai/gpt-4o');
+
   // Choosing Custom leaves a manually entered endpoint untouched.
   const manual = { ...filled, name: 'My Proxy', baseUrl: 'https://proxy.example/v1' };
   assert.equal(applyProviderPreset(manual, null), manual);
@@ -8090,6 +8124,76 @@ test('composer profile tabs only expose models that belong to the active profile
   });
   assert.deepEqual(picked.map((option) => option.id), ['gpt-4o-mini', 'gpt-4o']);
 
+  // Offline / no live provider catalog: saved profile models remain selectable.
+  const offlinePicked = composerPickerModels({
+    models: catalog.filter((option) => option.source === 'opencode'),
+    engineId: 'opencode',
+    profile,
+    selectedModel: 'gpt-4o-mini',
+  });
+  assert.deepEqual(offlinePicked.map((option) => option.id), ['gpt-4o-mini', 'gpt-4o']);
+
+  // Active OpenRouter profile shows its live catalog models, not stale saved Vercel ids.
+  const openRouter = {
+    id: 'p_or',
+    name: 'OpenRouter',
+    model: 'deepseek/deepseek-v3',
+    models: ['stale/vercel-model', 'deepseek/deepseek-v3'],
+  };
+  const liveOpenRouterCatalog = [
+    catalog[0],
+    {
+      id: 'deepseek/deepseek-v3',
+      label: 'DeepSeek V3',
+      provider: 'openrouter.ai',
+      source: 'provider',
+      free: false,
+      vision: false,
+      thinking: ['low', 'high'],
+    },
+    {
+      id: 'openai/gpt-4o',
+      label: 'gpt-4o',
+      provider: 'openrouter.ai',
+      source: 'provider',
+      free: false,
+      vision: true,
+      thinking: ['low'],
+    },
+    {
+      id: 'stale/vercel-model',
+      label: 'stale/vercel-model',
+      provider: 'OpenRouter',
+      source: 'provider',
+      free: false,
+      vision: false,
+      thinking: [],
+    },
+  ];
+  const activeOpenRouter = composerPickerModels({
+    models: liveOpenRouterCatalog,
+    engineId: 'opencode',
+    profile: openRouter,
+    selectedModel: 'deepseek/deepseek-v3',
+    profileActive: true,
+  });
+  assert.deepEqual(
+    activeOpenRouter.map((option) => option.id),
+    ['deepseek/deepseek-v3', 'openai/gpt-4o']
+  );
+  assert.equal(activeOpenRouter.every((option) => option.provider === 'OpenRouter'), true);
+  assert.deepEqual(activeOpenRouter[0].thinking, ['low', 'high']);
+
+  // Pending (not-yet-active) profile tab previews only its saved models.
+  const pendingOpenRouter = composerPickerModels({
+    models: liveOpenRouterCatalog,
+    engineId: 'opencode',
+    profile: { ...openRouter, models: ['deepseek/deepseek-v3'] },
+    selectedModel: 'deepseek/deepseek-v3',
+    profileActive: false,
+  });
+  assert.deepEqual(pendingOpenRouter.map((option) => option.id), ['deepseek/deepseek-v3']);
+
   // No profile: engine source filtering still removes unrelated models.
   const native = composerPickerModels({
     models: catalog,
@@ -8222,6 +8326,10 @@ test('composer model popover markup is single-column, opaque and shared by both 
   assert.match(control, /aria-haspopup="listbox"/);
   assert.match(control, /envModelOverride/);
   assert.match(control, /onOpenSettings/);
+  assert.match(control, /composerPickerModels/);
+  assert.match(control, /findActiveProfile/);
+  assert.match(browser, /profileActive:\s*isActiveProfile/);
+  assert.match(browser, /available\.find\(\(option\) => option\.id === selectedModel\)/);
   assert.equal(browser.includes('type="checkbox"'), false);
   assert.equal(browser.includes('Default >'), false);
   assert.equal(browser.includes('w-[148px]'), false);

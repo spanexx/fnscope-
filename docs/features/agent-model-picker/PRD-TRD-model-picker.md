@@ -90,6 +90,12 @@ catalog cards, provider, memory/scan, compaction), and the composer had no model
 - Provider filtering: `source === "opencode"` entries are offered only when the effective engine
   is `opencode`; `provider` entries are always offered. External engines render an explanatory
   note instead of the browser.
+- Active saved-profile tabs resolve models from the live provider catalog for the active endpoint
+  (`source === "provider"` entries whose provider is not the saved-profile label), relabel them
+  under the profile name, and keep the selected provider model visible; stale saved ids are
+  ignored while the live catalog reports ids the saved list never had. Pending profile tabs
+  preview saved ids until activation, and saved ids remain the offline fallback when no live
+  provider ids are reported.
 
 ### 4.2 Composer (`AssistantPanel.tsx` + `AssistantProvider.tsx`)
 
@@ -113,6 +119,19 @@ catalog cards, provider, memory/scan, compaction), and the composer had no model
     compaction mode.
 - Footer fixed: Reset (left), Save & Test (right); error/notice above it.
 - Save sends `modelSource` from the selected option (falling back to the loaded setting).
+
+### 4.4 Provider profile model resolution (2026-12-30)
+
+- When a provider profile is active (for example OpenRouter), the composer trigger and picker use
+  the same `composerPickerModels` scoped list from `ui/src/ai/profileModels.ts`: live provider models for the active endpoint win
+  over stale saved ids, are grouped under the profile name, and preserve their live reasoning
+  variants. The trigger resolves its option from that scoped list so title and reasoning match
+  the picker.
+- Choosing a provider preset or changing the base URL replaces the draft's old provider model
+  ids instead of merging them; fetching `/models` replaces the saved list (keeping the current
+  model only when it is returned).
+- Pending profile tabs preview only their saved models until activation completes; offline or
+  custom endpoints without live provider ids still fall back to saved models.
 
 ## 5. Pure helpers (`ui/src/ai/models.ts`)
 

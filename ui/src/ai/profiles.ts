@@ -172,8 +172,29 @@ export function applyProviderPreset(
     name: preset.name,
     baseUrl: preset.baseUrl,
     model: defaultModel || draft.model,
-    models: mergeProfileModels(defaultModel ? [defaultModel] : [], draft.models),
+    // A different provider's endpoint cannot inherit the previous provider's ids.
+    models: defaultModel ? [defaultModel] : [],
   };
+}
+
+/** Updates the draft URL and clears saved model ids when the endpoint host changes. */
+export function applyProviderBaseUrl(draft: ProviderDraft, nextUrl: string): ProviderDraft {
+  const sameEndpoint =
+    baseUrlKey(draft.baseUrl) === baseUrlKey(nextUrl) ||
+    draft.baseUrl.trim().replace(/\/+$/, '').toLowerCase() ===
+      nextUrl.trim().replace(/\/+$/, '').toLowerCase();
+  if (sameEndpoint) return { ...draft, baseUrl: nextUrl };
+  return { ...draft, baseUrl: nextUrl, models: [], model: '' };
+}
+
+/** Replaces saved model ids from a `/models` fetch, keeping the current id only when returned. */
+export function applyFetchedModels(
+  draft: ProviderDraft,
+  fetched: readonly string[]
+): ProviderDraft {
+  const model = draft.model.trim();
+  const nextModel = fetched.includes(model) ? model : fetched[0] || model;
+  return { ...draft, models: mergeProfileModels([], fetched), model: nextModel };
 }
 
 /** Trimmed payload shape used to decide whether the editor has unsaved changes. */

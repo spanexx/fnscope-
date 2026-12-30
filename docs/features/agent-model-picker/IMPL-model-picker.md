@@ -45,3 +45,13 @@ Pack: `docs/features/agent-model-picker/`.
 - [x] Pre/post sim written and reconciled into canonical `simulate.sh`.
 - [x] Docs: drift D-49, ledger entry, contract §45; commit.
 - [x] Three surfaces rebuilt/reinstalled and `bash scripts/check-surfaces.sh` passes.
+
+## Delivery notes
+
+- **2026-12-30 — active provider model resolution.** New `ui/src/ai/profileModels.ts`
+  (`composerPickerModels`/`profileModelOptions`, re-exported through callers) now resolves an active profile from the live provider catalog (ignoring stale saved ids when
+  live ids the profile never saved appear) while keeping saved-model offline fallback and
+  pending-tab previews; `ModelBrowser` and `ComposerModelControl` resolve the selected option
+  from the scoped list so reasoning variants match; `applyProviderPreset` and profile model
+  fetching replace old provider ids instead of merging them. Verification: `npm --prefix ui test`
+  and `npm --prefix ui run check` recorded in `docs/features/ai-profiles-and-panel-recovery/IMPL-ai-profiles-and-panel-recovery.md` and drift D-112.

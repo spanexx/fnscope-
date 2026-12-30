@@ -9,6 +9,8 @@ import {
   type ComposerPopoverLayout,
   type ModelChoice,
 } from './models';
+import { composerPickerModels } from './profileModels';
+import { findActiveProfile } from './profiles';
 
 export interface ComposerModelControlProps {
   /** Popover visibility is owned by AssistantComposer for @ and / exclusion. */
@@ -49,7 +51,18 @@ export default function ComposerModelControl({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<ComposerPopoverLayout | null>(null);
-  const selectedOption = models.find((option) => option.id === selectedModel);
+  const activeProfile = findActiveProfile(profiles, activeProfileId);
+  const pickerModels = composerPickerModels({
+    models,
+    engineId,
+    profile: activeProfile,
+    selectedModel,
+    includeSelected: !activeProfile || modelSource !== 'opencode',
+    profileActive: true,
+  });
+  const selectedOption =
+    pickerModels.find((option) => option.id === selectedModel) ??
+    models.find((option) => option.id === selectedModel);
   const trigger = composerTriggerText(selectedOption, selectedModel, selectedThinking);
 
   useLayoutEffect(() => {

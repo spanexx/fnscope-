@@ -3,7 +3,7 @@
  * Kept DOM-free so search, grouping, source filtering and recent history stay unit-tested.
  */
 import { normalizeThinking, thinkingOptions } from '../assistant/session';
-import type { AgentModelOption, ProviderProfile } from '../types/index';
+import type { AgentModelOption } from '../types/index';
 
 /** Where a model is served: fnscope's configured endpoint or OpenCode itself. */
 export type ModelSource = 'provider' | 'opencode';
@@ -291,72 +291,6 @@ export function composerModelRow(option: AgentModelOption): ComposerModelRow {
   const id = option.id.trim();
   const title = composerModelTitle(option) || id;
   return { id, title, showId: id !== title, free: option.free === true };
-}
-
-/** Models that belong to one saved provider profile tab. */
-export function profileModelOptions(
-  profile: Pick<ProviderProfile, 'name' | 'model' | 'models'>,
-  catalog: readonly AgentModelOption[],
-  includeModelId?: string | null
-): AgentModelOption[] {
-  const ids: string[] = [];
-  const add = (value: string | null | undefined) => {
-    const id = (value ?? '').trim();
-    if (id && !ids.includes(id)) ids.push(id);
-  };
-  for (const id of profile.models ?? []) add(id);
-  add(profile.model);
-  add(includeModelId);
-  const byId = new Map(catalog.map((option) => [option.id, option]));
-  return ids.map((id) => {
-    const found = byId.get(id);
-    if (found) {
-      return { ...found, provider: profile.name || found.provider };
-    }
-    return {
-      id,
-      label: id,
-      provider: profile.name,
-      source: 'provider',
-      free: false,
-      vision: false,
-      thinking: [],
-    };
-  });
-}
-
-/** Resolves the real model list for the active composer profile or engine. */
-export function composerPickerModels(input: {
-  models: readonly AgentModelOption[];
-  engineId?: string | null;
-  profile?: Pick<ProviderProfile, 'name' | 'model' | 'models'> | null;
-  selectedModel?: string;
-  /** False while a non-active profile tab is pending activation. */
-  includeSelected?: boolean;
-}): AgentModelOption[] {
-  const includeSelected = input.includeSelected !== false;
-  if (input.profile) {
-    // A profile tab only offers the models configured on that profile; the
-    // committed model from another engine must never leak into its list.
-    return profileModelOptions(input.profile, input.models);
-  }
-  const available = dedupeModelOptions(sourceModelsFor(input.models, input.engineId));
-  const selectedId = (input.selectedModel ?? '').trim();
-  if (includeSelected && selectedId && !available.some((option) => option.id === selectedId)) {
-    const existing = input.models.find((option) => option.id === selectedId);
-    available.unshift(
-      existing ?? {
-        id: selectedId,
-        label: selectedId,
-        provider: 'Current',
-        source: 'provider',
-        free: false,
-        vision: false,
-        thinking: [],
-      }
-    );
-  }
-  return available;
 }
 
 /** Sentence-case groups for the composer list; profile tabs keep one honest group. */

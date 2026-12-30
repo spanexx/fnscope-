@@ -6,7 +6,6 @@ import {
   REASONING_NOT_ADVERTISED,
   composerModelGroups,
   composerModelRow,
-  composerPickerModels,
   filterModels,
   isExternalEngine,
   modelSourceOf,
@@ -16,6 +15,7 @@ import {
   variantLabel,
   type ModelChoice,
 } from './models';
+import { composerPickerModels } from './profileModels';
 import { findActiveProfile } from './profiles';
 import { Segmented } from './settingsUi';
 
@@ -87,16 +87,18 @@ export default function ModelBrowser({
   }, []);
 
   const available = useMemo(() => {
+    const isActiveProfile = Boolean(tabProfile && tabProfile.id === activeProfile?.id && !switching);
     const includeSelected =
-      !tabProfile || (tabProfile.id === activeProfile?.id && modelSource !== 'opencode');
+      !tabProfile || (isActiveProfile && modelSource !== 'opencode');
     return composerPickerModels({
       models,
       engineId,
       profile: tabProfile,
       selectedModel,
       includeSelected,
+      profileActive: isActiveProfile,
     });
-  }, [models, engineId, tabProfile, activeProfile?.id, modelSource, selectedModel]);
+  }, [models, engineId, tabProfile, activeProfile?.id, switching, modelSource, selectedModel]);
 
   const filtered = useMemo(() => filterModels(available, query), [available, query]);
   const groups = useMemo(
@@ -114,8 +116,10 @@ export default function ModelBrowser({
   const safeIndex = filtered.length ? Math.min(activeIndex, filtered.length - 1) : -1;
   const highlighted = safeIndex >= 0 ? filtered[safeIndex] : undefined;
   const selectedOption = useMemo(
-    () => models.find((option) => option.id === selectedModel),
-    [models, selectedModel]
+    () =>
+      available.find((option) => option.id === selectedModel) ??
+      models.find((option) => option.id === selectedModel),
+    [available, models, selectedModel]
   );
   const variantOptions = selectedOption ? thinkingOptions(selectedOption.thinking) : ['default'];
   const normalizedThinking = normalizeThinking(selectedThinking, variantOptions);
