@@ -236,3 +236,10 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   `package.json` under it (root `empty`, `frontend`, `README.md`); folder/file expansion and
   scroll state round-trip per scope; `npm --prefix ui test` → 267 pass, 0 fail;
   `UI_CHECK_OK (321 source files)`; `MODULARITY_OK (804 files, 59 debt entries)`.
+- Detached/floating chrome: source/unit tests cover `panelWindowTitle`, `create_panel_window`
+  flags/title, single floating header (minimize/dock, maximize/restore, close, pop out),
+  floating-context duplicate control suppression, and native panel windows omitting
+  TopBar/sidebar/canvas/provenance; `npm --prefix ui test` → 269 pass, 0 fail;
+  `UI_CHECK_OK (322 source files)`; `CULTURE_OK`; `MODULARITY_OK` (InvokeDrawer 574,
+  SchemaInspector 828); `cargo check --target x86_64-pc-windows-gnu` in `apps/desktop/src-tauri`
+  passed (Linux check blocked by missing javascriptcoregtk system package).
