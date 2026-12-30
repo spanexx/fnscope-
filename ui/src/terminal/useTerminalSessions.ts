@@ -55,14 +55,22 @@ export function useTerminalSessions({
         if (cancelled) return;
         setSessions(incoming);
         const plan = planFirstTerminalOpen(incoming, getUiState().terminalSessionId);
-        if (plan.kind === 'keep') return;
+        if (plan.kind === 'keep') {
+          // A selected live session always owns the interactive PTY tab, even
+          // when a stale saved state still points at the Cards runner.
+          if (getUiState().terminalTab !== 'pty') setUiState({ terminalTab: 'pty' });
+          return;
+        }
         if (plan.kind === 'select') {
           // A known tab exists, but a requested id that is not in this snapshot
           // may be newer than the list (Show Terminal after an agent run). Keep
           // it; the missing-session effect re-lists once before any fallback.
           const saved = getUiState().terminalSessionId?.trim() ?? '';
-          if (saved) return;
-          setUiState({ terminalSessionId: plan.sessionId });
+          if (saved) {
+            if (getUiState().terminalTab !== 'pty') setUiState({ terminalTab: 'pty' });
+            return;
+          }
+          setUiState({ terminalTab: 'pty', terminalSessionId: plan.sessionId });
           return;
         }
         await createShell();

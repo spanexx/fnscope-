@@ -217,7 +217,7 @@ export default function AssistantHeader({
         <div className="flex shrink-0 items-center gap-0.5">
           <IconButton
             label={detachLabel}
-            size="sm"
+            size="sm" hidden={panelMode === 'window'}
             disabled={!detachAction}
             onClick={detachAction}
             title={

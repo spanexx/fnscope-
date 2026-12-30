@@ -1,0 +1,181 @@
+/**
+ * Pure merge rules for assistant turns and execution events.
+ *
+ * Pop-outs receive turns from hydration, the main window and SSE at the same
+ * time; every path merges by turn seq/id and event seq so no stream clobbers a
+ * newer live turn.
+ */
+import type { AgentEventView, SessionPendingInput } from '../types/index';
+import type { Turn } from './AssistantProvider';
+import { stripActiveContext } from './session';
+
+/** Unions pending inbox rows by id so a slow fetch never drops a local enqueue. */
+export function mergePendingInputs(
+  current: readonly SessionPendingInput[],
+  incoming: readonly SessionPendingInput[]
+): SessionPendingInput[] {
+  if (!incoming.length) return current as SessionPendingInput[];
+  const byId = new Map(current.map((item) => [item.id, item]));
+  for (const item of incoming) byId.set(item.id, item);
+  return [...byId.values()].sort((left, right) => left.seq - right.seq);
+}
+
+/** Appends one live SSE frame, replacing a durable seq in place instead of duplicating it. */
+export function appendLiveEvent(
+  current: readonly AgentEventView[],
+  event: AgentEventView
+): AgentEventView[] {
+  if (event.seq > 0) {
+    const index = current.findIndex((entry) => entry.seq === event.seq);
+    if (index >= 0) {
+      const next = current.slice();
+      next[index] = event;
+      return next;
+    }
+  }
+  return [...current, event];
+}
+
+/** Merges durable events by seq while keeping the fuller live ThoughtDelta stream. */
+export function mergeTurnEvents(
+  existing: readonly AgentEventView[] | undefined,
+  incoming: readonly AgentEventView[] | undefined
+): AgentEventView[] | undefined {
+  if (!incoming?.length) return existing;
+  if (!existing?.length) return [...incoming];
+  const bySeq = new Map<number, AgentEventView>();
+  for (const event of existing) if (event.seq > 0) bySeq.set(event.seq, event);
+  for (const event of incoming) if (event.seq > 0) bySeq.set(event.seq, event);
+  const durable = [...bySeq.values()].sort((left, right) => left.seq - right.seq);
+  const existingLive = existing.filter((event) => event.seq <= 0 && event.kind === 'ThoughtDelta');
+  const incomingLive = incoming.filter((event) => event.seq <= 0 && event.kind === 'ThoughtDelta');
+  const liveSource = incomingLive.length >= existingLive.length ? incomingLive : existingLive;
+  const completed = new Set<number>();
+  for (const event of durable) {
+    if (event.kind !== 'ThoughtCompleted') continue;
+    const step = Number(event.payload.step ?? 0);
+    if (Number.isFinite(step)) completed.add(step);
+  }
+  const live = liveSource.filter(
+    (event) => !completed.has(Number(event.payload.step ?? 0))
+  );
+  return [...durable, ...live];
+}
+
+/** Seeds the live buffer from archived turns without dropping existing live frames. */
+export function seedLiveEvents(
+  live: Map<string, AgentEventView[]>,
+  turns: readonly Turn[]
+): void {
+  for (const turn of turns) {
+    if (turn.role !== 'assistant' || typeof turn.seq !== 'number') continue;
+    const key = `s${turn.seq}`;
+    live.set(key, mergeTurnEvents(live.get(key), turn.events) ?? []);
+  }
+}
+
+/** True when a local optimistic row matches the archived/broadcast turn text. */
+function sameLocalTurn(left: Turn, right: Turn): boolean {
+  if (left.role !== right.role || typeof left.seq === 'number') return false;
+  const text = (turn: Turn) =>
+    (turn.role === 'user' ? stripActiveContext(turn.content) : turn.content).trim();
+  return text(left) === text(right);
+}
+
+/** Applies one incoming turn snapshot onto an existing turn without losing local ids. */
+function mergeTurn(base: Turn, incoming: Turn): Turn {
+  const next: Turn = { ...base };
+  let changed = false;
+  if (incoming.content && incoming.content !== base.content) {
+    next.content = incoming.content;
+    changed = true;
+  }
+  if (incoming.seq !== undefined && incoming.seq !== base.seq) {
+    next.seq = incoming.seq;
+    changed = true;
+  }
+  const archiveFinal = incoming.status && incoming.status !== 'streaming';
+  const keepComplete = base.status && base.status !== 'streaming' && incoming.status === 'streaming';
+  if (incoming.status && !keepComplete && incoming.status !== base.status) {
+    next.status = incoming.status;
+    changed = true;
+  } else if (archiveFinal && incoming.status !== base.status) {
+    next.status = incoming.status;
+    changed = true;
+  }
+  const events = mergeTurnEvents(base.events, incoming.events);
+  if (events && events !== base.events) {
+    next.events = events;
+    changed = true;
+  }
+  if (incoming.childScopes || base.childScopes) {
+    const childScopes = { ...(base.childScopes ?? {}), ...(incoming.childScopes ?? {}) };
+    if (JSON.stringify(childScopes) !== JSON.stringify(base.childScopes ?? {})) {
+      next.childScopes = childScopes;
+      changed = true;
+    }
+  }
+  for (const key of ['context', 'mentions', 'model', 'usage', 'durationMs', 'origin', 'replyTo'] as const) {
+    const value = incoming[key];
+    if (value !== undefined && value !== base[key]) {
+      (next as unknown as Record<string, unknown>)[key] = value;
+      changed = true;
+    }
+  }
+  if (incoming.actions?.length && incoming.actions !== base.actions) {
+    next.actions = incoming.actions;
+    changed = true;
+  }
+  if (incoming.viewport && !base.viewport) {
+    next.viewport = true;
+    changed = true;
+  }
+  return changed ? next : base;
+}
+
+/**
+ * Reconciles hydrated or broadcast turns into the visible list. Archived human
+ * rows reconcile with an optimistic local prompt, live-only turns survive, and
+ * turns are inserted in seq order with fresh local ids.
+ */
+export function mergeTurnsByIdentity(
+  previous: readonly Turn[],
+  incoming: readonly Turn[],
+  allocateId: () => number
+): Turn[] {
+  if (!incoming.length) return previous as Turn[];
+  const result = [...previous];
+  const matched = new Set<Turn>();
+  const ordered = [...incoming].sort((left, right) => {
+    const leftSeq = typeof left.seq === 'number' ? left.seq : Number.MAX_SAFE_INTEGER;
+    const rightSeq = typeof right.seq === 'number' ? right.seq : Number.MAX_SAFE_INTEGER;
+    return leftSeq - rightSeq;
+  });
+  for (const turn of ordered) {
+    const existing = result.find(
+      (entry) =>
+        !matched.has(entry) &&
+        ((typeof turn.seq === 'number' &&
+          entry.role === turn.role &&
+          entry.seq === turn.seq) ||
+          sameLocalTurn(entry, turn))
+    );
+    if (existing) {
+      matched.add(existing);
+      const merged = mergeTurn(existing, turn);
+      if (merged !== existing) result[result.indexOf(existing)] = merged;
+      continue;
+    }
+    const addition: Turn = { ...turn, id: allocateId() };
+    if (typeof addition.seq === 'number') {
+      const at = result.findIndex(
+        (entry) => typeof entry.seq === 'number' && entry.seq > (addition.seq as number)
+      );
+      if (at < 0) result.push(addition);
+      else result.splice(at, 0, addition);
+    } else {
+      result.push(addition);
+    }
+  }
+  return result;
+}

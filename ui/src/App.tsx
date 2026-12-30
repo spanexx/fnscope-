@@ -90,6 +90,7 @@ import {
   type BlueprintSeverity,
 } from './blueprints/blueprintCheck';
 import {
+  closePanelWindow,
   createPanelWindow,
   desktopInvoke,
   focusPanelWindow,
@@ -149,7 +150,7 @@ import {
 } from './state/uiState';
 import { useWorkspacePanelBridge } from './state/useWorkspacePanelBridge';
 import { useQuoteRevealTarget } from './state/useQuoteRevealTarget';
-import { pickInitialScopeId, rememberScopeId } from './state/scope';
+import { pickInitialScopeId, rememberScopeId, scopeIdKey } from './state/scope';
 import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';
 import Terminal from './terminal';
@@ -187,14 +188,6 @@ function isAbortError(error: unknown): boolean {
 
 /** The shared server can gain or lose projects while the window is open. */
 const LIVE_SCOPE_INTERVAL_MS = 3000;
-
-/** Sorted ids: two registry snapshots with the same key need no state change. */
-function scopeIdKey(scopes: { id: string }[]): string {
-  return scopes
-    .map((scope) => scope.id)
-    .sort()
-    .join(',');
-}
 
 /** How long a changed node keeps its pulse before settling into a calm badge. */
 const CHANGE_PULSE_MS = 3000;
@@ -418,7 +411,7 @@ function WorkspaceApp() {
     }
     if (PANEL_WINDOW === 'assistant') setAssistantOpen(true);
     if (PANEL_WINDOW === 'terminal') {
-      setUiState({ terminalOpen: true, terminalMaximized: false });
+      setUiState({ terminalOpen: true, terminalMaximized: false, terminalTab: 'pty' });
     }
     if (PANEL_WINDOW === 'inspector') {
       setDrawerOpen(true);
@@ -884,6 +877,7 @@ function WorkspaceApp() {
     [push, requestReload, closeFile]
   );
   const closeDrawer = useCallback(() => {
+    if (PANEL_WINDOW === 'inspector') { void closePanelWindow(); return; }
     if (!closeFile()) return;
     setDrawerOpen(false);
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
@@ -2803,6 +2797,7 @@ function WorkspaceApp() {
           PANEL_WINDOW === 'assistant'
         }
         onClose={() => {
+          if (PANEL_WINDOW === 'assistant') { void closePanelWindow(); return; }
           setAssistantOpen(false);
           setAssistantMention(null);
           setAssistantHighlightSeq(null);
@@ -2811,15 +2806,18 @@ function WorkspaceApp() {
         mention={assistantMention}
         onOpenSettings={openAiSettings}
         highlightSeq={assistantHighlightSeq}
-        onFloat={() => setPanelMode('assistant', 'floating')}
-        onPopOut={() => void popOutPanel('assistant')}
-        canPopOut={canPopOut}
+        onFloat={PANEL_WINDOW ? undefined : () => setPanelMode('assistant', 'floating')}
+        onPopOut={PANEL_WINDOW ? undefined : () => void popOutPanel('assistant')}
+        canPopOut={!PANEL_WINDOW && canPopOut}
         stickers={inlineAssistantStickers}
         panelMode={PANEL_WINDOW === 'assistant' ? 'window' : panels.assistant.mode}
-        onDock={() => setPanelMode('assistant', 'docked')}
+        onDock={() => {
+          if (PANEL_WINDOW === 'assistant') { void closePanelWindow(); return; }
+          setPanelMode('assistant', 'docked');
+        }}
         onOpenWatchers={openWatchersDialog}
         onMoveToBackground={() => {
-          if (PANEL_WINDOW === 'assistant') return;
+          if (PANEL_WINDOW === 'assistant') { void closePanelWindow(); return; }
           if (panels.assistant.mode === 'floating') setPanelMode('assistant', 'docked');
           setAssistantOpen(false);
         }}
@@ -2898,15 +2896,17 @@ function WorkspaceApp() {
       height={ui.terminalHeight}
       cwd={terminalCwd}
       onClose={() => {
+        if (PANEL_WINDOW === 'terminal') { void closePanelWindow(); return; }
         setUiState({ terminalOpen: false, terminalMaximized: false });
         if (panels.terminal.mode === 'floating') setPanelMode('terminal', 'docked');
       }}
       onHeightChange={(height) => setUiState({ terminalHeight: clampTerminalHeight(height) })}
       onWorkspaceChanged={refreshAfterTerminal}
       onActivity={handleTerminalActivity}
-      onFloat={() => setPanelMode('terminal', 'floating')}
-      onPopOut={() => void popOutPanel('terminal')}
-      canPopOut={canPopOut}
+      onFloat={PANEL_WINDOW ? undefined : () => setPanelMode('terminal', 'floating')}
+      onPopOut={PANEL_WINDOW ? undefined : () => void popOutPanel('terminal')}
+      canPopOut={!PANEL_WINDOW && canPopOut}
+      autoFocus={PANEL_WINDOW === 'terminal'}
     />
   );
 

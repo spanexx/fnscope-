@@ -20,7 +20,6 @@ import {
   fetchHealth,
   fetchScopeEvents,
   fetchSkills,
-  fetchTerminalOutput,
   fetchTypes,
   markAnnotationInProgress,
   fetchAgentCatalog,
@@ -47,6 +46,10 @@ import {
   type HydratedScopeSession,
 } from './sessionHydration';
 export { fetchChildScopes } from './sessionHydration';
+import { appendLiveEvent, mergePendingInputs, mergeTurnEvents, mergeTurnsByIdentity, seedLiveEvents } from './turnMerge';
+import { useAssistantWindowSync, type AssistantWindowSnapshot } from './windowSync';
+import { activeTerminalDigest } from './terminalDigest';
+import { PANEL_WINDOW } from '../state/panelRecovery';
 import { getUiState } from '../state/uiState';
 import { broadcastWorkspaceMessage } from '../state/panelSync';
 import { createVoicePlugin, probeVoiceStatus, type VoicePlugin } from '../voice';
@@ -306,27 +309,6 @@ export interface AssistantProviderProps {
 }
 
 const MAX_INCLUDED = 3;
-/** The digest is a tail, not a file dump; the server trims further by budget. */
-const MAX_TERMINAL_DIGEST_CHARS = 4000;
-
-/**
- * Reads the active PTY tail for the next turn. A missing session or a failing
- * route simply means no digest; it must never block the question.
- */
-async function activeTerminalDigest(): Promise<string | undefined> {
-  const sessionId = getUiState().terminalSessionId;
-  if (!sessionId) return undefined;
-  try {
-    const output = await fetchTerminalOutput(sessionId, 40);
-    const pulled = output.digest && output.digest.trim() ? output.digest : output.text;
-    const text = pulled.trim();
-    if (!text) return undefined;
-    return text.slice(-MAX_TERMINAL_DIGEST_CHARS);
-  } catch {
-    return undefined;
-  }
-}
-
 const AssistantContext = createContext<AssistantRuntime | null>(null);
 
 /**
@@ -385,6 +367,8 @@ export function AssistantProvider({
   const [contextLibraryRevision, setContextLibraryRevision] = useState(0);
   const [dismissedAutoKey, setDismissedAutoKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Main-window busy flag mirrored into the detached assistant window. */
+  const [remoteBusy, setRemoteBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blueprint, setBlueprint] = useState<BlueprintCheckResult | null>(null);
   const [checking, setChecking] = useState(false);
@@ -634,6 +618,7 @@ export function AssistantProvider({
     setQuotedRanges([]);
     setError(null);
     setBusy(false);
+    setRemoteBusy(false);
     setAttachViewportState(false);
     setBlueprint(null);
     setChecking(false);
@@ -667,8 +652,10 @@ export function AssistantProvider({
       .then((hydrated) => {
         if (controller.signal.aborted || askGeneration.current !== generation) return;
         setSessionId(hydrated.sessionId);
-        setTurns(hydrated.turns);
-        setPending(hydrated.pending);
+        // Hydration is additive so live SSE or main-window snapshot turns survive.
+        setTurns((previous) => mergeTurnsByIdentity(previous, hydrated.turns, () => ++turnSeq.current));
+        seedLiveEvents(liveEvents.current, hydrated.turns);
+        setPending((previous) => mergePendingInputs(previous, hydrated.pending));
         // Focus is part of the trace: replay the last FocusChanged so a reload
         // keeps the composer chip on the target the agent isolated.
         let hydratedFocus: AgentFocus | null = null;
@@ -722,8 +709,7 @@ export function AssistantProvider({
         if (frameTurnId && (event.kind === 'ScopeOpened' || !activeTurnId.current)) {
           activeTurnId.current = frameTurnId;
         }
-        const list = liveEvents.current.get(scopeId) ?? [];
-        list.push(event);
+        const list = appendLiveEvent(liveEvents.current.get(scopeId) ?? [], event);
         liveEvents.current.set(scopeId, list);
         if (event.kind === 'WorkspaceInvalidated') {
           window.dispatchEvent(new CustomEvent('fnscope:workspace-changed', { detail: { paths: Array.isArray(event.payload.paths) ? event.payload.paths.filter((value): value is string => typeof value === 'string') : [] } }));
@@ -763,9 +749,8 @@ export function AssistantProvider({
             (turn) => typeof turn.seq === 'number' && `s${turn.seq}` === scopeId
           );
           if (existing) {
-            return previous.map((turn) =>
-              turn.id === existing.id ? { ...turn, events: [...list] } : turn
-            );
+            const events = mergeTurnEvents(existing.events, list) ?? [];
+            return previous.map((turn) => (turn.id === existing.id ? { ...turn, events } : turn));
           }
           // A primary scope has no turn yet only while its request is running.
           // Render it live so a suspended permission is answerable before the
@@ -781,7 +766,7 @@ export function AssistantProvider({
               content: '',
               status: 'streaming',
               seq: Number(scopeId.slice(1)),
-              events: [...list],
+              events: mergeTurnEvents(undefined, list) ?? [],
             },
           ];
         });
@@ -809,6 +794,19 @@ export function AssistantProvider({
     // The feed is keyed by project + scope; refetches never tear down EventSource.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectKey, scope?.id, scope?.compatibility]);
+
+  // The main window is the conversation authority; a detached assistant window
+  // applies its validated snapshots immediately and keeps local live merges.
+  const applyWindowSnapshot = useCallback((snapshot: AssistantWindowSnapshot) => {
+    if (snapshot.sessionId) setSessionId(snapshot.sessionId);
+    setPending(snapshot.pending);
+    setRemoteBusy(snapshot.busy);
+    setTurns((previous) => mergeTurnsByIdentity(previous, snapshot.turns, () => ++turnSeq.current));
+  }, []);
+  useAssistantWindowSync({
+    panelWindow: PANEL_WINDOW === 'assistant', scopeKey: projectKey, sessionId, turns, pending, busy,
+    onApply: applyWindowSnapshot,
+  });
 
   // While a turn is in flight keep syncing durable rows, so an SSE lag or a
   // stalled HTTP response still surfaces every persisted thought and tool call.
@@ -1523,7 +1521,7 @@ export function AssistantProvider({
         ...(reply ? { replySnippet: replySnippet(reply.content, 400) } : {}),
         ...(screenSnapshot && !workbenchNote ? { screenSnapshot } : {}),
       };
-      if (busy || hasStreamingTurn) {
+      if (busy || hasStreamingTurn || remoteBusy) {
         setQuestion('');
         setMentions([]);
         setInclude([]);
@@ -1730,6 +1728,7 @@ export function AssistantProvider({
     [
       busy,
       hasStreamingTurn,
+      remoteBusy,
       configured,
       fn,
       include,
@@ -2029,7 +2028,7 @@ export function AssistantProvider({
       removeMention,
       include,
       toggleNeighbour,
-      busy: busy || hasStreamingTurn,
+      busy: busy || hasStreamingTurn || remoteBusy,
       error,
       vision,
       attachViewport,
@@ -2110,6 +2109,7 @@ export function AssistantProvider({
       toggleNeighbour,
       busy,
       hasStreamingTurn,
+      remoteBusy,
       error,
       vision,
       attachViewport,

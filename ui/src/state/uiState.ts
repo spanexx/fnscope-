@@ -7,6 +7,7 @@
  */
 import type { HudPoint } from '../assistant/hud';
 import { desktopInvoke, isDesktopShell } from '../platform/desktop';
+import { PANEL_WINDOW } from './panelRecovery';
 import type { NodeDirection } from '../views/nodeViewModel';
 import type { ThemeName, ViewId } from '../types/index';
 
@@ -584,8 +585,8 @@ function mirrorTheme(theme: ThemeName): void {
     // The pre-paint mirror is a convenience; the live state is already updated.
   }
 }
-
 function persist(): void {
+  if (PANEL_WINDOW) return; // Panel windows stay local; the main window is authority.
   try {
     window.localStorage.setItem(UI_STATE_KEY, JSON.stringify(current));
     window.localStorage.setItem(LEGACY_SCOPE_KEY, current.scopeId ?? '');
@@ -599,7 +600,6 @@ function persist(): void {
     void desktopInvoke('save_ui_state', { state: JSON.stringify(current) }).catch(() => {});
   }, 200);
 }
-
 /** Current immutable-by-convention snapshot read by React. */
 export function getUiState(): UiState {
   return current;

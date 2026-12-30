@@ -41,6 +41,7 @@ import type { TerminalSessionView, TerminalStatus } from '../types/index';
 import type { TerminalDocument, TerminalTone } from './document';
 import RenderDocument from './RenderDocument';
 import { formatTerminalOutput, stripAnsi } from './registry';
+import { HELP_DOCUMENT } from './helpDocument';
 import PtyTerminal from './PtyTerminal';
 import TerminalTabs from './TerminalTabs';
 import {
@@ -133,6 +134,8 @@ export interface TerminalProps {
   /** Open the terminal in a native window (Tauri only). */
   onPopOut?: () => void;
   canPopOut?: boolean;
+  /** Focus the active PTY xterm on mount/activation (detached window). */
+  autoFocus?: boolean;
   /** Called after a successful fnscope scan/open so the workspace can reload. */
   onWorkspaceChanged: () => void | Promise<void>;
   /** Reports the running command so the status bar can show it. */
@@ -172,37 +175,6 @@ const COMMON_COMMANDS = [
   'fnscope forget .',
 ];
 
-const HELP_DOCUMENT: TerminalDocument = {
-  version: 1,
-  blocks: [
-    {
-      kind: 'keyValue',
-      title: 'Shortcuts',
-      entries: [
-        { key: 'Ctrl+J', value: 'Toggle this terminal' },
-        { key: 'Ctrl+L', value: 'Clear the log (same as clear / cls)' },
-        { key: 'Tab', value: 'Complete the highlighted suggestion' },
-        { key: 'Enter', value: 'Run exactly what you typed' },
-        { key: 'Up / Down', value: 'Move through suggestions, then history' },
-        { key: 'Maximize', value: 'Expand the terminal to the workspace view' },
-      ],
-    },
-    {
-      kind: 'list',
-      title: 'Built-in commands',
-      items: [
-        { text: 'clear / cls — clear the log' },
-        { text: 'help — show this panel' },
-      ],
-    },
-    {
-      kind: 'text',
-      text: 'Everything else runs through the platform shell in the active workspace. Output is parsed into readable blocks; Raw shows the exact text.',
-      tone: 'muted',
-    },
-  ],
-};
-
 /**
  * Floating command dock. The panel itself never changes the canvas layout; the
  * typing line sits at the top and formatted output scrolls underneath. One
@@ -218,6 +190,7 @@ export default function Terminal({
   onFloat,
   onPopOut,
   canPopOut = false,
+  autoFocus = false,
   onWorkspaceChanged,
   onActivity,
 }: TerminalProps) {
@@ -377,21 +350,41 @@ export default function Terminal({
     [ptySessions, terminalSessionId]
   );
 
-  // Never leave a process polling after the panel is torn down.
-  useEffect(
-    () => () => {
-      const active = activeRun.current;
-      if (!active) return;
-      window.clearTimeout(active.timer);
-      if (isDesktopShell()) {
-        void desktopInvoke('terminal_cancel', { runId: active.runId }).catch(() => {
-          // The app is closing; a missing run is harmless.
-        });
-      }
-      activeRun.current = null;
-    },
-    []
-  );
+  /**
+   * Cancels the active Cards run on close/unload; detach unmount keeps it alive.
+   */
+  const cancelActiveRun = useCallback(() => {
+    const active = activeRun.current;
+    if (!active) return;
+    window.clearTimeout(active.timer);
+    if (isDesktopShell()) {
+      void desktopInvoke('terminal_cancel', { runId: active.runId }).catch(() => {
+        // The app is closing; a missing run is harmless.
+      });
+    }
+    activeRun.current = null;
+  }, []);
+
+  useEffect(() => {
+    // Detaching unmounts this window's panel but must keep the command alive.
+    const onPageHide = () => cancelActiveRun();
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [cancelActiveRun]);
+
+  /** Explicit X closes the panel and stops its Cards run. */
+  const closeTerminal = useCallback(() => {
+    cancelActiveRun();
+    onClose();
+  }, [cancelActiveRun, onClose]);
+
+  // Detached windows keep xterm focused after mount or a tab/session switch so
+  // Ctrl+C reaches the PTY instead of the Cards runner swallowing it.
+  useEffect(() => {
+    if (!open || !autoFocus || terminalTab !== 'pty' || !terminalSessionId) return;
+    focusSeq.current += 1;
+    setFocusRequest({ sessionId: terminalSessionId, seq: focusSeq.current });
+  }, [open, autoFocus, terminalTab, terminalSessionId]);
 
   useEffect(() => {
     if (open && !busy && terminalTab === 'cards') inputRef.current?.focus();
@@ -812,6 +805,12 @@ export default function Terminal({
       setValue(next < 0 ? '' : history[next]);
       return;
     }
+    if (event.ctrlKey && event.key.toLowerCase() === 'c' && activeRun.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      stopRun();
+      return;
+    }
     if (event.ctrlKey && event.key.toLowerCase() === 'l') {
       event.preventDefault();
       setEntries([]);
@@ -973,7 +972,7 @@ export default function Terminal({
           ) : null}
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeTerminal}
             title="Close terminal (Ctrl+J)"
             aria-label="Close terminal"
             className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
@@ -1234,6 +1233,7 @@ export default function Terminal({
                 <PtyTerminal
                   session={session}
                   active={open && terminalTab === 'pty' && selected}
+                  focusOnActivate={autoFocus}
                   focusRequest={
                     focusRequest?.sessionId === session.id ? focusRequest.seq : null
                   }
