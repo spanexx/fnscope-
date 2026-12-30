@@ -62,6 +62,10 @@ build lock or a 3-second startup under host load. Running the same tests individ
   is not repeated.
 - `assistant_context::refs::tests`: complete annotation listing (the old 25-list clipper is
   removed; all active annotations listed) and complete explicit file targets.
+- 2026-12-30 quote comments: `npm --prefix ui test` → 260 pass, 0 fail; `npm --prefix ui run
+  check` → `UI_CHECK_OK (306 source files)`; `bash ui/build.sh`; `bash scripts/check-modularity.sh`
+  → `MODULARITY_OK` (786 files, 59 debt entries). Rust `quote_comment_tests` covers
+  `User comment: ...` in the assembled prompt; `cargo fmt --all -- --check` pass.
 - `tests::part23`: stateless route assembles a covered quoted range once (identical source line
   appears once; `deduped` reported), a 45,000-char source spills with `CONTEXT SPILL` header,
   readable file path, complete spill content and bounded inline prompt, and overflowing quote

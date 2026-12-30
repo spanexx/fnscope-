@@ -102,3 +102,9 @@
 - Action: added `file_mutation_routes.rs` (`POST /files`, `PATCH /file`, `DELETE /file`) with containment/SAVE_LOCK/rescan + `tests/part25.rs`; `files/fileManagement.ts`, `fileApi.ts`, `useFileWorkspace.ts`, `explorer/FileActionDialog.tsx`, `Explorer.tsx`, `ModuleTree.tsx`, `FileEditorSurface.tsx`, `FileWorkspacePanel.tsx`, `panelSync.ts`/`useWorkspaceSync.ts` add New file/Rename/Delete with detached-window sync; docs/PRD/IMPL/VERIFY and drift D-122 updated. Implementation delegated to same-model General subagent.
 - Verification: `npm --prefix ui test` -> 261 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK`; `MODULARITY_OK`; `cargo fmt --all -- --check`; `cargo test -p fnscope-server file_route -- --test-threads=1` -> 6 pass. Orchestrator rebuild/gates on docs commit below.
 - Verdict: pass. Next: rebuild dist/docs commit, push/PR base `fix/desktop-shell-shortcuts`; then item 11.
+
+### 11 — 2026-12-30 — quote comments (branch `fix/quote-comments`)
+
+- Action: added optional `comment` to `QuotedFileRange` (UI + server), normalized/capped 500, emitted `User comment:` in prompt section, `FileEditorQuoteAction` comment input (`data-quote-comment`), FileEditor submits `{ ...quoteRange, comment }`, composer chip shows comment, server `quote_comment_tests` covers assembly. Contract §60, context-assembly PRD/IMPL/VERIFY, drift D-119 updated. Rebased onto item 10.
+- Verification: `npm --prefix ui test` -> 260 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (306 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (786 files, 59 debt entries); Rust `cargo fmt` + `quote_comment_tests` recorded in VERIFY.
+- Verdict: pass. Next: re-gate/rebuild after rebase, push/PR, then item 12.

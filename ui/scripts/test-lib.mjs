@@ -9215,6 +9215,20 @@ test('highlighted editor ranges quote into shared assistant and live operator co
   assert.deepEqual(toQuotedRanges([quote]), [
     { id: 'doc.ts:2-3', path: 'doc.ts', startLine: 2, endLine: 3, text: 'b\nc\n' },
   ]);
+  const commented = { ...quote, comment: '  explain this branch  ' };
+  assert.equal(normalizeQuotedRange(commented)?.comment, 'explain this branch');
+  assert.match(quotedRangesPrompt([commented]), /User comment: explain this branch/);
+  assert.deepEqual(toQuotedRanges([commented]), [
+    {
+      id: 'doc.ts:2-3',
+      path: 'doc.ts',
+      startLine: 2,
+      endLine: 3,
+      text: 'b\nc\n',
+      comment: 'explain this branch',
+    },
+  ]);
+  assert.equal('comment' in toQuotedRanges([quote])[0], false);
   assert.deepEqual(toQuotedRanges([]), []);
   assert.equal(removeQuotedRange(updated, quote.id).length, 0);
   let many = [];
@@ -9238,10 +9252,14 @@ test('highlighted editor ranges quote into shared assistant and live operator co
   const composer = read('src/assistant/AssistantComposer.tsx');
   const hud = read('src/assistant/LiveOperatorHud.tsx');
   const app = read('src/App.tsx');
-  assert.match(editor, /assistant\.addQuotedRange\(quoteRange\)/);
+  assert.match(editor, /assistant\.addQuotedRange\(\{ \.\.\.quoteRange, comment \}\)/);
   assert.match(editor, /quoteRangeFromSelection\(/);
   assert.match(action, /data-quote-to-assistant/);
+  assert.match(action, /data-quote-comment/);
+  assert.match(action, /Add comment/);
   assert.match(action, /Quote to Assistant/);
+  assert.match(chips, /range\.comment/);
+  assert.match(chips, /data-quoted-range-comment/);
   assert.match(support, /key: 'Mod-Shift-l'/);
   assert.match(provider, /quotedRanges,/);
   assert.match(provider, /toQuotedRanges\(activeQuotes\)/);

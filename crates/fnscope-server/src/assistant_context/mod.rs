@@ -15,6 +15,8 @@ mod budget;
 mod fixtures;
 mod function;
 mod goal_pointer;
+#[cfg(test)]
+mod quote_comment_tests;
 mod quotes;
 mod ref_sections;
 mod refs;

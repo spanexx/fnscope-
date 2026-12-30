@@ -39,6 +39,9 @@ pub struct QuotedFileRange {
     pub end_line: usize,
     /// Quoted text as it appeared in the editor buffer.
     pub text: String,
+    /// Optional user comment attached to the quote before sending.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 /// Inputs available before the user turn is archived.

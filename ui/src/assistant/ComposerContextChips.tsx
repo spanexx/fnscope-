@@ -47,13 +47,22 @@ export default function ComposerContextChips({
         <span
           key={range.id}
           data-quoted-range-chip={range.id}
-          title={range.text}
+          title={range.comment ? `${range.comment}\n\n${range.text}` : range.text}
           className="inline-flex max-w-full items-center gap-1 rounded-md border border-warn/35 bg-warn/10 px-1.5 py-0.5 text-[10px] text-ink"
         >
           <span className="shrink-0 font-medium uppercase tracking-[0.04em] text-warn">
             Quote
           </span>
           <span className="max-w-[190px] truncate font-mono">{quotedRangeLabel(range)}</span>
+          {range.comment ? (
+            <span
+              data-quoted-range-comment
+              className="max-w-[140px] truncate text-[10px] italic text-muted"
+              title={range.comment}
+            >
+              {range.comment}
+            </span>
+          ) : null}
           <button
             type="button"
             aria-label={`Remove quoted range ${quotedRangeLabel(range)}`}

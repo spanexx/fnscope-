@@ -434,7 +434,7 @@ export default function FileEditor({
             {quoteRange && !markdownPreview ? (
               <FileEditorQuoteAction
                 quote={quoteRange}
-                onQuote={() => assistant.addQuotedRange(quoteRange)}
+                onQuote={(comment) => assistant.addQuotedRange({ ...quoteRange, comment })}
               />
             ) : null}
             {markdownPreview ? (

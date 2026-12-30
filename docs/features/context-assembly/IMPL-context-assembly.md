@@ -83,3 +83,14 @@ Inputs: `GRILL-context-assembly.txt`, `PRD-TRD-context-assembly.md`
   commit red.
 - [x] Report: PR link https://github.com/spanexx/fnscope-/pull/111, verified gates, no
   pending surfaces, capped spill-root retention choice.
+
+## Delivery note - quote comments (2026-12-30)
+
+- `QuotedFileRange` gains optional `comment` (`normalizeQuotedRange` trims/caps at 500,
+  `toQuotedRanges`/`quotedRangesPrompt` include it, `FileEditorQuoteAction` has a
+  `data-quote-comment` input, `FileEditor` submits `{ ...quoteRange, comment }`, chips show
+  `data-quoted-range-comment`). Server `QuotedFileRange.comment` (`#[serde(default,
+  skip_serializing_if)]`) emits `User comment: ...` in `quotes.rs`; new
+  `assistant_context::quote_comment_tests` proves it reaches assembled context.
+- Contract §60, drift D-119, PRD-TRD and VERIFY updated; UI tests extended for comment
+  normalization, request payload and prompt text.
