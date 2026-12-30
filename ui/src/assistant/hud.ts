@@ -26,8 +26,23 @@ export const HUD_PANEL_MIN_WIDTH = 160;
 export const HUD_PANEL_DESIRED_WIDTH = 420;
 /** Preferred panel width for a multi-line prompt so it stays readable. */
 export const HUD_PANEL_WIDE_WIDTH = 560;
+/** User-resized Live Operator width bounds (0 means automatic width). */
+export const HUD_PANEL_MIN_RESIZE = 280;
+export const HUD_PANEL_MAX_RESIZE = 760;
 /** Below this much room above, the panel prefers to hang below the icon. */
 export const HUD_PANEL_MIN_ABOVE = 220;
+
+/** Browser viewport in CSS pixels; a fixed fallback keeps SSR import safe. */
+export function viewportSize(): { width: number; height: number } {
+  if (typeof window === 'undefined') return { width: 1024, height: 768 };
+  return { width: window.innerWidth, height: window.innerHeight };
+}
+
+/** Normalizes a persisted Live Operator panel width; 0 keeps automatic width. */
+export function clampHudPanelWidth(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(HUD_PANEL_MAX_RESIZE, Math.max(HUD_PANEL_MIN_RESIZE, Math.round(value)));
+}
 
 /** Placement of the expanded surface maintaining its attachment to the checkpoint. */
 export interface HudPanelLayout {

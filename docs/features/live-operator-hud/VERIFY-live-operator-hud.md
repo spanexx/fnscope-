@@ -82,3 +82,14 @@ close drawer → icon present, no form; zero console errors. Unit test: `hudVisi
 - Verification: `npm --prefix ui test` → 253 passed, 0 failed (includes SSR assertion that the
   status bar has no visible `Live Operator` text); `npm --prefix ui run check` →
   `UI_CHECK_OK (294 source files)`; `bash ui/build.sh` → assets rebuilt.
+
+## 2026-12-30 — horizontal width resize
+
+- Pure `clampHudPanelWidth` bounds (`0` auto, 280–760) are unit-tested; ui-state tests unchanged.
+- Source guards verify `HudWidthHandle` (`data-live-operator-width-handle`, vertical separator,
+  aria-label), `useHudWidthResize` localStorage persistence/drag listeners, and
+  `LiveOperatorHud` wiring `widthResize.begin(event, panel.width, panel.alignRight)`.
+- Gates: `npm --prefix ui test` → 261 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (307 source files)`; `bash ui/build.sh` → rebuilt `ui/dist`;
+  `bash scripts/check-modularity.sh` → `MODULARITY_OK` (786 files, 59 debt entries; LiveOperatorHud
+  530 lines, manifest tightened 532 → 530).

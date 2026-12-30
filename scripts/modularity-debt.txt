@@ -34,7 +34,7 @@ ui/src/assistant/AssistantProvider.tsx	2171	size
 ui/src/assistant/AssistantStream.tsx	1299	size
 ui/src/assistant/BlueprintIssuesModal.tsx	642	size
 ui/src/assistant/exportSession.ts	516	size
-ui/src/assistant/LiveOperatorHud.tsx	532	size
+ui/src/assistant/LiveOperatorHud.tsx	530	size
 ui/src/assistant/streamFormat.ts	852	size
 ui/src/goals/GoalDialog.tsx	1088	size
 ui/src/invoke/InvokeDrawer.tsx	583	size

@@ -120,3 +120,9 @@
 - Action: additive `CreateRequest.scopeId` / `SessionView.scopeId` and loopback-only `GET /api/terminal/scope-cwd?scopeId=`; omitted `cwd` now starts in the canonical active scope root (explicit `cwd` still overrides); scope switching selects/creates a scoped shell; terminal header simplified to one compact row, Cards relabeled Commands, suggestion popup removed; modularity manifest tightened. `terminal-tabs` PRD-TRD/IMPL/VERIFY and drift D-123 updated; Rust `part25.rs` test merged with item 10's `part25.rs` tests. Implementation delegated to same-model General subagent.
 - Verification: `npm --prefix ui test` -> 264 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (311 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK` (794 files, 59 debt entries); `cargo fmt --all -- --check`; `cargo test -p fnscope-server terminal_ -- --test-threads=1` -> 8 pass.
 - Verdict: pass. Next: push/PR base `fix/repo-search-modal`; then item 14.
+
+### 14 — 2026-12-30 — Live Operator horizontal resize (branch `fix/live-operator-horizontal-resize`)
+
+- Action: added `HUD_PANEL_MIN_RESIZE`/`MAX_RESIZE`, `clampHudPanelWidth`, shared `viewportSize` in `hud.ts`; new `assistant/useHudWidthResize.tsx` (`useHudWidthResize` + `HudWidthHandle`) with pointer drag, 280–760 clamp, localStorage persistence, double-click reset to auto width; `LiveOperatorHud` renders the vertical edge separator and passes chosen width to `hudPanelLayout`; LiveOperatorHud shrank to 530 lines (manifest tightened 532 → 530). Docs/drift D-121 updated. Branch will rebase onto item 13.
+- Verification: `npm --prefix ui test` -> 261 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (307 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (786 files, 59 debt entries).
+- Verdict: pass. Next: rebase onto item 13, push/PR; then full stack verification/release.

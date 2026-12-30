@@ -36,6 +36,15 @@ The HUD is UI-only: no route, table, action verb or provider change.
 8. **Degradation.** No voice provider → no mic. `configured === false` → the same setup message as
    the drawer; no invented answer. No project → toggle disabled; HUD hidden.
 
+### Horizontal panel resize (2026-12-30)
+
+- The expanded Live Operator panel gains a vertical edge separator (`data-live-operator-width-handle`)
+  on the anchor-facing edge: drag horizontally to widen/narrow the panel (clamped 280–760 px and
+  to the viewport side room by `hudPanelLayout`), and double-click to return to automatic width
+  (420 px, 560 px for long/multi-line prompts). Width persists in
+  `localStorage['fnscope.liveOperatorPanelWidth']` so the reply/thread area keeps the chosen width
+  across sessions; existing composer height resize is unchanged.
+
 ## Interfaces
 
 ```ts

@@ -241,10 +241,13 @@ const {
   HUD_MARGIN,
   HUD_PANEL_DESIRED_WIDTH,
   HUD_PANEL_GAP,
+  HUD_PANEL_MAX_RESIZE,
   HUD_PANEL_MIN_ABOVE,
+  HUD_PANEL_MIN_RESIZE,
   HUD_PANEL_MIN_WIDTH,
   HUD_PANEL_WIDE_WIDTH,
   HUD_SIZE,
+  clampHudPanelWidth,
   clampHudPosition,
   defaultHudPosition,
   hudPanelLayout,
@@ -954,6 +957,13 @@ test('live operator HUD clamps positions, sizes and the drag threshold', () => {
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 0, y: -3 }), false);
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 4, y: 0 }), true);
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 3, y: 3 }), true);
+  assert.equal(HUD_PANEL_MIN_RESIZE, 280);
+  assert.equal(HUD_PANEL_MAX_RESIZE, 760);
+  assert.equal(clampHudPanelWidth(0), 0);
+  assert.equal(clampHudPanelWidth(-10), 0);
+  assert.equal(clampHudPanelWidth(120), 280);
+  assert.equal(clampHudPanelWidth(520), 520);
+  assert.equal(clampHudPanelWidth(900), 760);
 });
 
 test('live operator panel stays attached to its checkpoint and inside the viewport', () => {
@@ -4215,6 +4225,25 @@ test('ui state normalizes live operator HUD settings', () => {
   assert.equal(invalid.liveOperatorPos, null);
   assert.equal(invalid.liveOperatorSpeakReplies, true);
   assert.equal(invalid.liveOperatorComposerHeight, 0);
+});
+
+test('live operator HUD exposes a persisted horizontal width handle', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const hud = read('src/assistant/LiveOperatorHud.tsx');
+  const resize = read('src/assistant/useHudWidthResize.tsx');
+  assert.match(hud, /useHudWidthResize/);
+  assert.match(hud, /<HudWidthHandle/);
+  assert.match(hud, /widthResize\.begin\(event, panel\.width, panel\.alignRight\)/);
+  assert.match(hud, /widthResize\.reset/);
+  assert.match(resize, /data-live-operator-width-handle/);
+  assert.match(resize, /aria-orientation="vertical"/);
+  assert.match(resize, /aria-label="Resize Live Operator width"/);
+  assert.match(resize, /clampHudPanelWidth/);
+  assert.match(resize, /fnscope\.liveOperatorPanelWidth/);
+  assert.match(resize, /beginWidthResize|const begin =/);
+  assert.match(resize, /pointermove/);
+  assert.match(resize, /persistWidth\(next\)/);
+  assert.match(resize, /persistWidth\(0\)/);
 });
 
 test('takeover pub/sub reports the session once per event and unsubscribes', () => {
