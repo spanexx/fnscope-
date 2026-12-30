@@ -291,3 +291,14 @@ green: 576 server/107 cli/bins/parsers, UI 251, check-ui 291, modularity 743 fil
   `UI_CHECK_OK (303 source files)`; `bash ui/build.sh` → rebuilt `ui/dist`;
   `bash scripts/check-culture.sh` → `CULTURE_OK`; `bash scripts/check-modularity.sh` →
   `MODULARITY_OK: scanned 782 files, 59 debt entries`.
+
+## 2026-12-30 - Status-bar API workspace trigger and title-bar polish
+
+- `ApiWorkspaceControl` renders the far-right status-bar trigger (`Waypoints` icon + `API
+  workspace` text) and portals the overlay fallback; `ProvenanceStrip` renders it after Source
+  Control; the top-bar API icon and TopBar overlay state are removed (source/SSR assertions).
+- TopBar source guards title-bar groups (`data-titlebar-brand-group`, `data-titlebar-actions`,
+  `data-titlebar-tools`, flat `toolbarButton` actions) and the title-bar CSS gradient/hairline.
+- Gates: `npm --prefix ui test` → 259 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`;
+  `bash scripts/check-modularity.sh` → `MODULARITY_OK` (782 files, 59 debt entries).

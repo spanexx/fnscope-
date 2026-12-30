@@ -13,9 +13,7 @@ import {
   Sun,
   Target,
   Terminal,
-  Waypoints,
 } from 'lucide-react';
-import { ApiWorkbench } from '../apiworkbench';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import BrandMark from './BrandMark';
@@ -49,7 +47,6 @@ interface TopBarProps {
   onToggleAssistant: () => void;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
-  onOpenApiWorkbench: () => Promise<boolean> | boolean;
   desktop: boolean;
   openingFolder: boolean;
   onOpenFolder: () => void;
@@ -84,7 +81,6 @@ export default function TopBar({
   onToggleAssistant,
   terminalOpen,
   onToggleTerminal,
-  onOpenApiWorkbench,
   desktop,
   openingFolder,
   onOpenFolder,
@@ -95,8 +91,8 @@ export default function TopBar({
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
   const mac = isMacDesktop();
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
-  const [apiOpen, setApiOpen] = useState(false);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
+  const toolbarButton = 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-transparent px-2 text-[12.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50';
   const workspaceItems: Array<{
     id: 'goal' | 'annotations' | 'skill' | 'types' | 'plan';
     label: string;
@@ -137,7 +133,9 @@ export default function TopBar({
       className={`ws-topbar${mac ? ' ws-topbar-macos' : ''}`}
       role="banner"
       data-tauri-drag-region="deep"
+      data-titlebar
     >
+      <div className="flex min-w-0 items-center gap-1.5" data-titlebar-brand-group>
       <button
         type="button"
         aria-label="Toggle explorer"
@@ -167,8 +165,9 @@ export default function TopBar({
         removingId={removingScopeId}
         disabled={scopeMenuDisabled}
       />
+      </div>
 
-      <div className="mx-1 hidden h-5 w-px bg-line md:block" />
+      <div className="mx-0.5 hidden h-5 w-px bg-line md:block" />
 
       <div className="hidden min-w-0 flex-1 items-center gap-1 md:flex">
         <IconButton label="Back in call path" size="sm" onClick={onBack} disabled={backDisabled}>
@@ -184,134 +183,122 @@ export default function TopBar({
 
       <div className="flex-1 md:hidden" />
 
-      <ViewSwitcher view={view} onChange={onChangeView} />
+      <div className="ml-auto flex shrink-0 items-center gap-1.5" data-titlebar-actions>
+        <ViewSwitcher view={view} onChange={onChangeView} />
 
-      <button
-        type="button"
-        aria-label="New project"
-        title="Create a project and design its blueprint"
-        onClick={onNewProject}
-        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[13px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-      >
-        <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-        <span className="hidden lg:inline">New project</span>
-      </button>
+        <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" />
 
-      {onOpenWorkspace ? (
-        <div ref={workspaceMenuRef} className="relative shrink-0">
-          <button
-            type="button"
-            aria-label="Workspace menu"
-            aria-haspopup="menu"
-            aria-expanded={workspaceMenuOpen}
-            title="Open Goal, Annotations, Skills, Types / Models or Plans"
-            onClick={() => setWorkspaceMenuOpen((open) => !open)}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[13px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <Target className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-            <span className="hidden lg:inline">Workspace</span>
-            <ChevronDown className="h-3 w-3 text-faint" aria-hidden="true" />
-          </button>
-          {workspaceMenuOpen ? (
-            <div
-              role="menu"
-              aria-label="Workspace sections"
-              className="absolute right-0 top-full z-[95] mt-1.5 w-[240px] rounded-xl border border-line-strong bg-surface p-1.5 shadow-2xl"
-            >
-              {workspaceItems.map(({ id, label, hint, Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onOpenWorkspace(id);
-                  }}
-                  className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                >
-                  <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                  <span className="min-w-0">
-                    <span className="block text-[12.5px] font-medium text-ink">{label}</span>
-                    <span className="block text-[11px] leading-4 text-faint">{hint}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {desktop ? (
-        <IconButton
-          label="Open folder"
-          onClick={onOpenFolder}
-          disabled={openingFolder}
-          title="Open a folder and scan it with fnscope"
+        <button
+          type="button"
+          aria-label="New project"
+          title="Create a project and design its blueprint"
+          onClick={onNewProject}
+          className={toolbarButton}
         >
-          <FolderOpen className="h-4 w-4" aria-hidden="true" />
-        </IconButton>
-      ) : null}
+          <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="hidden lg:inline">New project</span>
+        </button>
 
-      <IconButton
-        label="API workbench"
-        aria-expanded={apiOpen}
-        active={apiOpen}
-        disabled={!activeScope}
-        onClick={() => {
-          void Promise.resolve(onOpenApiWorkbench())
-            .then((opened) => {
-              if (!opened) setApiOpen(true);
-            })
-            .catch(() => setApiOpen(true));
-        }}
-        title="Open the API workbench: endpoints, scenarios and load simulation"
-      >
-        <Waypoints className="h-4 w-4" aria-hidden="true" />
-      </IconButton>
+        {onOpenWorkspace ? (
+          <div ref={workspaceMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-label="Workspace menu"
+              aria-haspopup="menu"
+              aria-expanded={workspaceMenuOpen}
+              title="Open Goal, Annotations, Skills, Types / Models or Plans"
+              onClick={() => setWorkspaceMenuOpen((open) => !open)}
+              className={toolbarButton}
+            >
+              <Target className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              <span className="hidden lg:inline">Workspace</span>
+              <ChevronDown className="h-3 w-3 text-faint" aria-hidden="true" />
+            </button>
+            {workspaceMenuOpen ? (
+              <div
+                role="menu"
+                aria-label="Workspace sections"
+                className="absolute right-0 top-full z-[95] mt-1.5 w-[240px] rounded-xl border border-line-strong bg-surface p-1.5 shadow-2xl"
+              >
+                {workspaceItems.map(({ id, label, hint, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onOpenWorkspace(id);
+                    }}
+                    className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                    <span className="min-w-0">
+                      <span className="block text-[12.5px] font-medium text-ink">{label}</span>
+                      <span className="block text-[11px] leading-4 text-faint">{hint}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
-      <IconButton
-        label="Terminal"
-        aria-expanded={terminalOpen}
-        active={terminalOpen}
-        onClick={onToggleTerminal}
-        title="Toggle the integrated terminal (Ctrl+J)"
-      >
-        <Terminal className="h-4 w-4" aria-hidden="true" />
-      </IconButton>
+        <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" />
 
-      <IconButton
-        label="Assistant"
-        aria-expanded={assistantOpen}
-        aria-controls="fnscope-assistant-dock"
-        active={assistantOpen}
-        onClick={onToggleAssistant}
-        title="Ask about the function, input or step you are looking at"
-      >
-        <OperatorMark size={16} className="text-accent" />
-      </IconButton>
+        <div className="flex items-center gap-0.5 rounded-lg border border-line/70 bg-surface/70 p-0.5" data-titlebar-tools>
+          {desktop ? (
+            <IconButton
+              label="Open folder"
+              size="sm"
+              onClick={onOpenFolder}
+              disabled={openingFolder}
+              title="Open a folder and scan it with fnscope"
+            >
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
+          ) : null}
 
-      <IconButton
-        label={`Switch to ${nextTheme} palette`}
-        aria-pressed={theme === 'graphite'}
-        onClick={toggleTheme}
-        title={`Switch to ${nextTheme}`}
-      >
-        {theme === 'paper' ? (
-          <Moon className="h-4 w-4" aria-hidden="true" />
-        ) : (
-          <Sun className="h-4 w-4" aria-hidden="true" />
-        )}
-      </IconButton>
+          <IconButton
+            label="Terminal"
+            size="sm"
+            aria-expanded={terminalOpen}
+            active={terminalOpen}
+            onClick={onToggleTerminal}
+            title="Toggle the integrated terminal (Ctrl+J)"
+          >
+            <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+          </IconButton>
+
+          <IconButton
+            label="Assistant"
+            size="sm"
+            aria-expanded={assistantOpen}
+            aria-controls="fnscope-assistant-dock"
+            active={assistantOpen}
+            onClick={onToggleAssistant}
+            title="Ask about the function, input or step you are looking at"
+          >
+            <OperatorMark size={15} className="text-accent" />
+          </IconButton>
+
+          <IconButton
+            label={`Switch to ${nextTheme} palette`}
+            size="sm"
+            aria-pressed={theme === 'graphite'}
+            onClick={toggleTheme}
+            title={`Switch to ${nextTheme}`}
+          >
+            {theme === 'paper' ? (
+              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </IconButton>
+        </div>
+      </div>
 
       <WindowControls />
     </header>
-    {apiOpen && activeScope ? (
-      <ApiWorkbench
-        scopeId={activeScope.id}
-        scopeLabel={activeScope.label}
-        onClose={() => setApiOpen(false)}
-      />
-    ) : null}
     </>
   );
 }

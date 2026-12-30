@@ -114,3 +114,19 @@ Files changed:
   empty state.
 - Verification: `npm --prefix ui test` → 259 pass, 0 fail; `npm --prefix ui run check` →
   `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK`.
+
+## Delivery note - Status-bar API workspace entry and title-bar polish (2026-12-30)
+
+- `ui/src/apiworkbench/workspaceWindow.tsx`: `useApiWorkspace` + `ApiWorkspaceControl` own the
+  far-right `Waypoints` icon + `API workspace` status-bar button and portal the overlay fallback
+  to `document.body`; App no longer owns API workspace state (kept at 3470 lines, manifest
+  tightened 3471 → 3470).
+- `ui/src/components/ProvenanceStrip.tsx`: renders `<ApiWorkspaceControl scope={scope} />` last.
+- `ui/src/components/TopBar.tsx`: API workbench button/overlay removed; title bar regroups into
+  brand/scope, breadcrumb, and right actions (`ViewSwitcher`, flat New project/Workspace toolbar
+  buttons, bordered icon tool cluster for folder/terminal/assistant/theme, native window
+  controls); `input.css` title-bar gradient/hairline/inset highlight. `TopBar` is back under
+  450 lines; App stays under its ceiling.
+- Verification: `npm --prefix ui test` → 259 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`;
+  `MODULARITY_OK` (782 files, 59 debt entries).

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Loader2, Shield } from 'lucide-react';
+import { ApiWorkspaceControl } from '../apiworkbench/workspaceWindow';
 import Badge from './Badge';
 import OperatorMark from './OperatorMark';
 import { formatCount } from '../lib/format';
@@ -141,6 +142,7 @@ export default function ProvenanceStrip({
       {status === 'error' ? <Badge tone="err">load error</Badge> : null}
       {status === 'empty' ? <Badge tone="warn">empty</Badge> : null}
       {compatibility ? <Badge tone="warn">legacy single-scope API</Badge> : null}
+      <ApiWorkspaceControl scope={scope} />
     </footer>
   );
 }

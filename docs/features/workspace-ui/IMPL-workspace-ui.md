@@ -308,6 +308,12 @@ opensrc entry and IMPL update.
 - The provenance footer is the single canonical place for the scope root, counts, generated time
   and invoke mode. The explorer's own bottom footer repeated the root and carried a development
   note (`local manifest only / no sample graph`), so it was removed.
+- **2026-12-30 — desktop-style title bar (D-117).** TopBar now groups brand/scope, breadcrumb and
+  right-side actions; ViewSwitcher, flat New project/Workspace toolbar buttons, a bordered
+  folder/terminal/assistant/theme icon cluster and native window controls replace the previous
+  ragged bordered buttons; the titlebar uses a subtle surface-to-bg gradient, hairline and inset
+  highlight. The API workbench trigger moved to the far-right status bar (`ApiWorkspaceControl`,
+  `Waypoints` icon + `API workspace` text).
 - `ActivityState` is passed to the status bar for live work: a folder scan (`Scanning folder ·
   <name>`) or a terminal command (`Running command · <command>`). It renders a spinner, detail and
   elapsed seconds with `role="status"`; the idle shield returns when nothing is active.
