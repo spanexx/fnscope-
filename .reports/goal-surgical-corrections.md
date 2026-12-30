@@ -175,3 +175,10 @@
 - Action: `explorerTreeState` gains `initialized`; on first scope load (no cached state) `ModuleTree` expands all function-bearing files and the selected function's ancestor folders; persisted collapse/scroll still applies afterwards; `FunctionRow` in tree mode renders full `signature(fn)` (`name(params): return`, line/steps); `FileInlineInput` uses plain `border-line`/`focus:border-line-strong` with no accent glow/ring. Docs/drift D-129/ledger/screenshot updated.
 - Verification: `npm --prefix ui test` → 269 pass, 0 fail; `UI_CHECK_OK (322 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK` (805 files, 59 debt entries); browser fresh tab showed `src → utils → errors.ts/strings.ts` expanded with `constructor(...)`, `slugify(value: string): string`, `format(value: string): string` signature rows and inline input `boxShadow: none`, `borderColor: rgb(90, 82, 70)`, parent border 0px. Screenshot `10-function-layer-tree.png`.
 - Verdict: pass. Next: commit/push/PR, merge, release v0.30.2 and refresh surfaces.
+
+### 21 — 2026-12-30 — fix blank detached assistant window (branch `fix/detached-panel-blank`)
+
+- User report/screenshot: detached Assistant window opened with correct native title but blank white content in installed v0.30.2. Cause: `platform/desktop.ts` called the custom `create_panel_window` Rust IPC command added in v0.30.1; browser `?panel=assistant` rendered fine, so the new window-creation path was the blank source.
+- Action: reverted `createPanelWindow` to Tauri's async-safe `plugin:webview|create_webview_window` path (resizable/focus, native decorations default on for OS controls); kept single-header floating/native chrome fixes. Updated tests/docs/drift D-130/ledger.
+- Verification: `npm --prefix ui test` → 269 pass, 0 fail; `UI_CHECK_OK (322 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK`.
+- Verdict: pass. Next: commit/push/PR, merge, release v0.30.3 and refresh surfaces.

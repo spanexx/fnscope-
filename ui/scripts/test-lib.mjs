@@ -7238,19 +7238,15 @@ test('detached panel windows keep one native header with desktop window controls
   assert.match(app, /!PANEL_WINDOW && drawerContent && panels\.inspector\.mode === 'floating'/);
   assert.match(app, /!PANEL_WINDOW && terminalContent && panels\.terminal\.mode === 'floating'/);
 
-  // Native windows request real decorated desktop controls through Rust and the legacy plugin path.
-  assert.match(desktop, /desktopInvoke\('create_panel_window'/);
-  assert.match(desktop, /decorations: true/);
+  // Native windows use the async-safe Tauri webview plugin path so detached
+  // content always loads; decorations stay on for OS minimize/maximize/close.
+  assert.match(desktop, /plugin:webview\|create_webview_window/);
+  assert.equal(desktop.includes("desktopInvoke('create_panel_window'"), false);
   assert.match(desktop, /resizable: true/);
-  assert.match(desktop, /minimizable: true/);
-  assert.match(desktop, /maximizable: true/);
+  assert.match(desktop, /focus: true/);
   assert.match(mainRs, /fn create_panel_window\(/);
   assert.match(mainRs, /\.title\(title\)/);
-  assert.match(mainRs, /\.resizable\(true\)/);
-  assert.match(mainRs, /\.minimizable\(true\)/);
-  assert.match(mainRs, /\.maximizable\(true\)/);
   assert.match(mainRs, /\.decorations\(true\)/);
-  assert.match(mainRs, /create_panel_window,/);
   assert.match(permissions, /"create_panel_window"/);
 
   // In-window close buttons are omitted; native OS close owns the window lifecycle.

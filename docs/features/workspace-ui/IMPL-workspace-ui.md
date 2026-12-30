@@ -418,9 +418,9 @@ opensrc entry and IMPL update.
   `DetachablePanel` owns one header (pop out, minimize/dock, maximize/restore with saved bounds,
   close) and wraps children in the floating context. Child headers hide duplicate window
   controls only while keeping toolbars.
-- `apps/desktop/src-tauri/src/main.rs` adds `create_panel_window` with explicit
-  decorated/resizable/minimizable/maximizable/closable flags and useful titles
-  (`panelWindowTitle` in `state/panelRecovery.ts`); `platform/desktop.ts` falls back to the
-  plugin window with the same flags for older desktop binaries. App panel windows omit
-  `TopBar`, sidebar, canvas and provenance authoritatively; detached API workspace hides
-  duplicate brand/close chrome.
+- `panelWindowTitle` in `state/panelRecovery.ts` names panel windows; `platform/desktop.ts`
+  creates native panel windows through Tauri's `plugin:webview|create_webview_window` async
+  path (default decorations provide native minimize/maximize/close), avoiding the blank
+  window produced by the custom `create_panel_window` IPC command while keeping it registered
+  for compatibility. App panel windows omit `TopBar`, sidebar, canvas and provenance
+  authoritatively; detached API workspace hides duplicate brand/close chrome.

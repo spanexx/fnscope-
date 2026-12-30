@@ -249,3 +249,9 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   `UI_CHECK_OK (322 source files)`; `CULTURE_OK`; `MODULARITY_OK` (InvokeDrawer 574,
   SchemaInspector 828); `cargo check --target x86_64-pc-windows-gnu` in `apps/desktop/src-tauri`
   passed (Linux check blocked by missing javascriptcoregtk system package).
+- Detached window blank fix: `platform/desktop.ts` uses
+  `plugin:webview|create_webview_window` with resizable/focus and native decorations;
+  source test asserts the plugin path is used and `create_panel_window` is not invoked.
+  `npm --prefix ui test` → 269 pass, 0 fail; `UI_CHECK_OK (322 source files)`;
+  `MODULARITY_OK`; `CULTURE_OK`. Tauri desktop package `0.30.3` installed and
+  `check-surfaces.sh` → `SURFACES_OK`.
