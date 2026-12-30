@@ -16,6 +16,8 @@ export interface PtyTerminalProps {
   session: TerminalSessionView;
   /** True only when this tab is visible; hidden tabs are never measured. */
   active: boolean;
+  /** Detached windows focus the xterm whenever the window regains activation. */
+  focusOnActivate?: boolean;
   /** Sequence of a direct tab selection; a programmatic selection passes null. */
   focusRequest?: number | null;
   theme: ThemeName;
@@ -56,6 +58,7 @@ function seedTerminalText(text: string): string {
 export default function PtyTerminal({
   session,
   active,
+  focusOnActivate = false,
   focusRequest = null,
   theme,
   onStatus,
@@ -381,6 +384,13 @@ export default function PtyTerminal({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [active, focusRequest, fitVisible]);
+
+  useEffect(() => {
+    if (!active || !focusOnActivate) return undefined;
+    const onFocus = () => termRef.current?.focus();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [active, focusOnActivate]);
 
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = XTERM_THEMES[theme];

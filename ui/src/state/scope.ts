@@ -4,6 +4,14 @@
  */
 export const SCOPE_STORAGE_KEY = 'fnscope-workspace-scope';
 
+/** Sorted ids: two registry snapshots with the same key need no state change. */
+export function scopeIdKey(scopes: { id: string }[]): string {
+  return scopes
+    .map((scope) => scope.id)
+    .sort()
+    .join(',');
+}
+
 export function readStoredScopeId(): string | null {
   try {
     return window.localStorage.getItem(SCOPE_STORAGE_KEY);

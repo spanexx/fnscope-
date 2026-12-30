@@ -56,3 +56,13 @@
 
 `npm --prefix ui test`, `node ui/scripts/check-ui.mjs`, `bash ui/build.sh`,
 `bash scripts/check-culture.sh`. No version bump.
+
+## Delivery note — 2026-12-30 detached terminal reliability
+
+- Detached terminal windows set `terminalTab: 'pty'` on boot, pass `autoFocus` to focus xterm on
+  mount/window activation (`PtyTerminal` focus listener + `focusRequest`), and
+  `useTerminalSessions` forces `terminalTab: 'pty'` whenever a live session is selected so a stale
+  saved Cards tab cannot swallow `Ctrl+C`.
+- `Terminal.tsx` cancels a Cards run only on explicit close or `pagehide` (detach unmount keeps it
+  alive) and handles `Ctrl+C` in the Cards input by cancelling the active run; the help document
+  moved to `terminal/helpDocument.ts` to stay under the line cap.

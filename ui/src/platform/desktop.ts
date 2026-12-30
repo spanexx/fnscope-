@@ -37,6 +37,16 @@ export async function windowCommand<T = void>(command: string): Promise<T | null
 }
 
 /**
+ * Closes the current native panel window so its header X and dock actions have
+ * one real effect instead of mutating the main window's shared panel flags.
+ */
+export async function closePanelWindow(): Promise<boolean> {
+  if (!isDesktopShell()) return false;
+  await windowCommand('close');
+  return true;
+}
+
+/**
  * Invokes one app command (`terminal_run`, `load_ui_state`, ...); throws in the
  * browser lane so callers can show an honest "desktop only" message.
  */

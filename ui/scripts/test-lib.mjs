@@ -302,6 +302,18 @@ const {
   scopeGroups,
   toolCategory,
 } = await bundle('src/assistant/agentEvents.ts', 'assistant-agent-events');
+const {
+  appendLiveEvent,
+  mergePendingInputs,
+  mergeTurnEvents,
+  mergeTurnsByIdentity,
+  seedLiveEvents,
+} = await bundle('src/assistant/turnMerge.ts', 'assistant-turn-merge');
+const {
+  ASSISTANT_SYNC_CHANNEL,
+  normalizeAssistantSnapshot,
+  normalizeAssistantSyncMessage,
+} = await bundle('src/assistant/windowSync.ts', 'assistant-window-sync');
 const { agentAccessKey, normalizeAgentAccess } = await bundle(
   'src/assistant/access.ts',
   'assistant-access'
@@ -6615,6 +6627,192 @@ test('ui state restores panels or falls back to the docked defaults', () => {
   assert.equal(restored.panels.assistant.mode, 'docked');
   const fallback = normalizeUiState({});
   assert.equal(fallback.panels.assistant.mode, 'docked');
+});
+
+test('detached assistant merges hydration and live SSE turns instead of replacing them', () => {
+  const event = (seq, kind = 'StepStarted', payload = { step: seq }) => ({
+    seq,
+    kind,
+    payload,
+    createdAt: '',
+  });
+  const delta = (step, text) => event(0, 'ThoughtDelta', { step, text });
+  const existing = [
+    { id: 1, role: 'user', content: 'optimistic ask' },
+    {
+      id: 2,
+      role: 'assistant',
+      content: 'partial',
+      status: 'streaming',
+      seq: 3,
+      events: [event(3), delta(2, 'a ')],
+    },
+  ];
+  let nextId = 10;
+  const merged = mergeTurnsByIdentity(
+    existing,
+    [
+      { id: 7, role: 'user', content: 'optimistic ask', seq: 2, status: 'complete' },
+      {
+        id: 8,
+        role: 'assistant',
+        content: 'final',
+        status: 'complete',
+        seq: 3,
+        events: [event(3), event(4), delta(2, 'a '), delta(2, 'b')],
+      },
+    ],
+    () => ++nextId
+  );
+  assert.equal(nextId, 10, 'reconciled turns keep their local ids');
+  assert.deepEqual(merged.map((turn) => turn.id), [1, 2]);
+  assert.equal(merged[0].seq, 2);
+  assert.equal(merged[0].status, 'complete');
+  assert.equal(merged[1].content, 'final');
+  assert.equal(merged[1].status, 'complete');
+  assert.deepEqual(merged[1].events.map((entry) => entry.seq || entry.kind), [3, 4, 'ThoughtDelta', 'ThoughtDelta']);
+  assert.deepEqual(merged[1].events.slice(-2).map((entry) => entry.payload.text), ['a ', 'b']);
+
+  // A live-only SSE turn survives a later hydration add and inserts in seq order.
+  const liveOnly = [{ id: 5, role: 'assistant', content: '', status: 'streaming', seq: 5, events: [event(5)] }];
+  const hydrated = mergeTurnsByIdentity(
+    liveOnly,
+    [
+      { id: 1, role: 'user', content: 'older', seq: 1, status: 'complete' },
+      { id: 5, role: 'assistant', content: '', status: 'streaming', seq: 5, events: [event(5)] },
+    ],
+    () => ++nextId
+  );
+  assert.deepEqual(hydrated.map((turn) => turn.seq), [1, 5]);
+  assert.equal(hydrated[1].id, 5);
+
+  // Durable SSE frames update in place; live deltas never duplicate or linger past completion.
+  const appended = appendLiveEvent([event(6)], event(6, 'Observation', { ok: true }));
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].kind, 'Observation');
+  const live = mergeTurnEvents([event(6), delta(2, 'streamed')], [event(6), event(7), delta(2, 'streamed'), delta(2, ' body')]);
+  assert.deepEqual(live.slice(0, 2).map((entry) => entry.seq), [6, 7]);
+  assert.deepEqual(live.slice(2).map((entry) => entry.payload.text), ['streamed', ' body']);
+  const settled = mergeTurnEvents(live, [event(8, 'ThoughtCompleted', { step: 2 })]);
+  assert.equal(settled.filter((entry) => entry.kind === 'ThoughtDelta').length, 0);
+
+  const liveEvents = new Map();
+  seedLiveEvents(liveEvents, merged);
+  assert.deepEqual([...liveEvents.keys()], ['s3']);
+  assert.equal(liveEvents.get('s3').length, merged[1].events.length);
+
+  const pending = mergePendingInputs(
+    [{ id: 'b', seq: 2, delivery: 'queue', text: 'two', createdAt: '' }],
+    [{ id: 'a', seq: 1, delivery: 'steer', text: 'one', createdAt: '' }]
+  );
+  assert.deepEqual(pending.map((item) => item.id), ['a', 'b']);
+});
+
+test('assistant window snapshot validation rejects malformed turns and accepts a handoff', () => {
+  const snapshot = {
+    scopeKey: 'project-1',
+    sessionId: 'as1',
+    turns: [
+      {
+        id: 1,
+        role: 'user',
+        content: 'hello',
+        seq: 1,
+        status: 'complete',
+        events: [{ seq: 2, kind: 'StepStarted', callId: null, payload: { step: 1 }, createdAt: '' }],
+      },
+      {
+        id: 2,
+        role: 'assistant',
+        content: 'working',
+        seq: 2,
+        status: 'streaming',
+        context: {
+          fnId: 'fn_a',
+          name: 'fn_a',
+          sourceIncluded: true,
+          sourceTruncated: false,
+          callers: 0,
+          callees: 1,
+          steps: 2,
+          included: 1,
+        },
+        usage: { inputTokens: 1, outputTokens: 2, reasoningTokens: 0, cachedTokens: 0, totalTokens: 3 },
+      },
+    ],
+    pending: [{ id: 'inb_1', seq: 3, delivery: 'queue', text: 'next', createdAt: '' }],
+    busy: true,
+    stamp: 12,
+  };
+  assert.equal(ASSISTANT_SYNC_CHANNEL, 'fnscope-assistant-sync');
+  assert.deepEqual(normalizeAssistantSnapshot(snapshot), snapshot);
+  assert.deepEqual(normalizeAssistantSyncMessage({ type: 'hello' }), { type: 'hello' });
+  assert.deepEqual(normalizeAssistantSyncMessage({ type: 'state', state: snapshot }), {
+    type: 'state',
+    state: snapshot,
+  });
+  assert.deepEqual(normalizeAssistantSyncMessage({ type: 'state', state: snapshot, reply: true }), {
+    type: 'state',
+    state: snapshot,
+    reply: true,
+  });
+  assert.equal(normalizeAssistantSnapshot({ ...snapshot, scopeKey: '' }), null);
+  assert.equal(normalizeAssistantSnapshot({ ...snapshot, busy: 'yes' }), null);
+  assert.equal(normalizeAssistantSnapshot({ ...snapshot, stamp: -1 }), null);
+  assert.equal(
+    normalizeAssistantSnapshot({
+      ...snapshot,
+      turns: [{ ...snapshot.turns[0], events: [{ seq: 'bad', kind: 'x', payload: {}, createdAt: '' }] }],
+    }),
+    null
+  );
+  assert.equal(
+    normalizeAssistantSnapshot({
+      ...snapshot,
+      pending: [{ id: 'inb_1', seq: 3, delivery: 'later', text: 'next', createdAt: '' }],
+    }),
+    null
+  );
+  assert.equal(normalizeAssistantSyncMessage({ type: 'state', state: { ...snapshot, turns: 'bad' } }), null);
+  assert.equal(normalizeAssistantSyncMessage({ type: 'unknown' }), null);
+});
+
+test('detached panels close natively and terminal keeps the PTY interactive', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const app = read('src/App.tsx');
+  const desktop = read('src/platform/desktop.ts');
+  const header = read('src/assistant/AssistantHeader.tsx');
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  const terminal = read('src/terminal/Terminal.tsx');
+  const pty = read('src/terminal/PtyTerminal.tsx');
+  const sessions = read('src/terminal/useTerminalSessions.ts');
+  const state = read('src/state/uiState.ts');
+  assert.match(desktop, /export async function closePanelWindow/);
+  assert.match(desktop, /windowCommand\('close'\)/);
+  assert.match(app, /closePanelWindow/);
+  assert.ok((app.match(/void closePanelWindow\(\)/g) ?? []).length >= 4);
+  assert.match(app, /PANEL_WINDOW === 'terminal'[\s\S]{0,80}terminalTab: 'pty'/);
+  assert.match(app, /onFloat=\{PANEL_WINDOW \? undefined/);
+  assert.match(app, /canPopOut=\{!PANEL_WINDOW && canPopOut\}/);
+  assert.match(app, /autoFocus=\{PANEL_WINDOW === 'terminal'\}/);
+  assert.match(
+    app,
+    /onMoveToBackground=\{\(\) => \{[\s\S]*?PANEL_WINDOW === 'assistant'[\s\S]*?closePanelWindow/
+  );
+  assert.match(header, /hidden=\{panelMode === 'window'\}/);
+  assert.match(terminal, /autoFocus\?: boolean/);
+  assert.match(terminal, /window\.addEventListener\('pagehide', onPageHide\)/);
+  assert.match(terminal, /event\.key\.toLowerCase\(\) === 'c' && activeRun\.current/);
+  assert.match(terminal, /focusOnActivate=\{autoFocus\}/);
+  assert.match(pty, /window\.addEventListener\('focus', onFocus\)/);
+  assert.match(sessions, /if \(getUiState\(\)\.terminalTab !== 'pty'\) setUiState\(\{ terminalTab: 'pty' \}\)/);
+  assert.match(sessions, /setUiState\(\{ terminalTab: 'pty', terminalSessionId: plan\.sessionId \}\)/);
+  assert.match(state, /if \(PANEL_WINDOW\) return; \/\/ Panel windows stay local/);
+  assert.match(provider, /mergeTurnsByIdentity\(previous, hydrated\.turns/);
+  assert.match(provider, /mergeTurnEvents\(existing\.events, list\)/);
+  assert.match(provider, /appendLiveEvent\(/);
+  assert.match(provider, /useAssistantWindowSync\(\{/);
+  assert.match(provider, /panelWindow: PANEL_WINDOW === 'assistant'/);
 });
 
 test('orphaned native panel windows recover to docked without touching live ones', () => {
