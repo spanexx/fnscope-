@@ -92,7 +92,11 @@ fn create_panel_window(
     }
     let parsed = url::Url::parse(&url).map_err(|error| format!("invalid panel URL: {error}"))?;
     let title = title.trim();
-    let title = if title.is_empty() { "fnscope panel" } else { title };
+    let title = if title.is_empty() {
+        "fnscope panel"
+    } else {
+        title
+    };
     let window = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed))
         .title(title)
         .inner_size(width.max(320.0), height.max(260.0))
