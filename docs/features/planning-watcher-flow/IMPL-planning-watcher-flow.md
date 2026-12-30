@@ -44,3 +44,17 @@ PRD-TRD: `docs/features/planning-watcher-flow/PRD-TRD-planning-watcher-flow.md`
 - [x] Contract §63; drift check; post-impl sim; reconcile pre-impl into canonical sim.
 - [x] Full rust tests, UI tests/check, culture/modularity gates, surfaces rebuild and
   browser demo.
+
+## Delivery notes
+
+- **2026-12-30 — done-patch Blueprint traceability (drift D-113).** `save_plan` now rejects
+  `status: "done"` patches with empty `schemaIds`/`draftIds` when the project has stored
+  schemas/drafts, with an actionable error naming both fields and
+  `blueprint.listSchemas` / `blueprint.listDrafts`; `planned`/`in_progress` patches and
+  empty-store projects stay allowed (no new opt-out field; locked `PlanPatch` shape
+  unchanged). `builtin-flow` gained the `patches-no-blueprint-links` backstop warning and
+  catalog/guidance/skills/watcher instructions teach rescan/backfill before close.
+  Verification: `cargo fmt --all -- --check`; `cargo test -p fnscope-store -- --test-threads=1`
+  → 119 passed; `cargo test -p fnscope-model -- --test-threads=1` → 38 passed;
+  `cargo test -p fnscope-server -- --test-threads=1` → 587 passed; `bash scripts/check-modularity.sh`
+  → `MODULARITY_OK` (774 files, 59 debt entries).

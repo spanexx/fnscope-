@@ -132,6 +132,7 @@ impl Store {
                 known_drafts.insert(id?);
             }
         }
+        let blueprint_has_records = !known_schemas.is_empty() || !known_drafts.is_empty();
         let mut patches = Vec::new();
         let mut patch_ids = BTreeSet::new();
         for (index, raw) in plan.patches.iter().enumerate() {
@@ -168,7 +169,9 @@ impl Store {
                     continue;
                 }
                 if !known_schemas.contains(schema_id) {
-                    bail!("patch {id} references unknown schema: {schema_id}");
+                    bail!(
+                        "patch {id} references unknown schema: {schema_id}; call blueprint.listSchemas and use a stored sch_... ID"
+                    );
                 }
                 schema_ids.push(schema_id.to_owned());
             }
@@ -179,9 +182,20 @@ impl Store {
                     continue;
                 }
                 if !known_drafts.contains(draft_id) {
-                    bail!("patch {id} references unknown draft: {draft_id}");
+                    bail!(
+                        "patch {id} references unknown draft: {draft_id}; call blueprint.listDrafts and use a stored dfn_... ID"
+                    );
                 }
                 draft_ids.push(draft_id.to_owned());
+            }
+            if status == "done"
+                && blueprint_has_records
+                && schema_ids.is_empty()
+                && draft_ids.is_empty()
+            {
+                bail!(
+                    "patch {id} is marked done with no Blueprint links: missing schemaIds and draftIds. Call blueprint.listSchemas / blueprint.listDrafts and attach the matching sch_... / dfn_... IDs to this patch before setting status: \"done\"."
+                );
             }
             let depends_on = normalize_string_list(raw.depends_on.clone());
             let mut goal_refs = Vec::new();

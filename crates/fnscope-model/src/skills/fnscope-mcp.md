@@ -7,8 +7,11 @@
 3. Add relations with `targetSchemaId` set to a real `sch_...` id, never a schema name.
 4. Create drafts (`name` and `kind` are required), then wire edges with the real
    `dfn_...` and `sch_...` ids.
-5. Save one ordered `plan.upsert` referencing the created ids, then stop: do not edit
-   source files unless the user asked.
+5. Save one ordered `plan.upsert` referencing the created ids. Before marking a patch
+   `done`, attach stored `sch_...` schemaIds and/or `dfn_...` draftIds; after code-first
+   work call `workspace.scanProject`, inspect `blueprint.listSchemas`/`blueprint.listDrafts`
+   and backfill the scanned ids via `plan.upsert`. Then stop: do not edit source files
+   unless the user asked.
 6. Verify what you saved (`blueprint.getDraft`, `plan.get`) before answering with the ids.
 
 ## Annotation / Change Blueprint

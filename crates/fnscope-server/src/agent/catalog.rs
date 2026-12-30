@@ -411,12 +411,12 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "blueprint.listSchemas",
-            "List authored schemas with their ids, names, fields and relations.",
+            "List authored schemas with their ids, names, fields and relations; attach returned sch_... ids to plan patch schemaIds before marking a patch done.",
             object(json!({}), &[]),
         ),
         def(
             "blueprint.listDrafts",
-            "List every function draft with ids, names, kinds, modules, inputs, steps and edges.",
+            "List every function draft with ids, names, kinds, modules, inputs, steps and edges; attach returned dfn_... ids to plan patch draftIds before marking a patch done.",
             object(json!({}), &[]),
         ),
         def(
@@ -788,7 +788,7 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "workspace.scanProject",
-            "Rescan the current project root from disk and upsert the graph.",
+            "Rescan the current project root from disk and upsert the graph; after code-first work, use the scanned schemaIds/draftIds to backfill linked plan patches via plan.upsert.",
             object(json!({ "path": { "type": "string" } }), &[]),
         ),
         def(

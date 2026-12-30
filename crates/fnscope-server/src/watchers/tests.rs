@@ -2,6 +2,8 @@
 
 #[path = "tests_planning.rs"]
 mod planning_tests;
+#[path = "tests_traceability.rs"]
+mod traceability_tests;
 #[path = "tests_verdict.rs"]
 mod verdict_tests;
 

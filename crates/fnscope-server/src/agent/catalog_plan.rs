@@ -9,7 +9,7 @@ pub(super) fn plan_upsert_spec() -> ToolSpec {
     def(
 
         "plan.upsert",
-        "Create or replace a goal-driven plan. Patches are ordered; goalRefs quote active goal areas; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids.",
+        "Create or replace a goal-driven plan. Patches are ordered; goalRefs quote active goal areas; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids. A patch with status \"done\" must attach stored schemaIds (sch_...) and/or draftIds (dfn_...) when the Blueprint has records: call blueprint.listSchemas / blueprint.listDrafts, and for code-first work call workspace.scanProject and backfill the scanned ids before marking done. planned and in_progress patches may omit links.",
         object(
             json!({
                 "id": { "type": "string" },

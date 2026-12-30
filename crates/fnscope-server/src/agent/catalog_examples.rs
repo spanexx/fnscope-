@@ -17,7 +17,7 @@ pub fn example_for(name: &str) -> Option<&'static str> {
             Some(r#"{"fnId":"dfn_...","kind":"reads","targetSchemaId":"sch_..."}"#)
         }
         "plan.upsert" => Some(
-            r#"{"title":"Wallet groundwork","patches":[{"id":"p1-wallet","title":"Schemas and draft","goalRefs":[{"quote":"Design the wallet model"}],"schemaIds":["sch_..."],"draftIds":["dfn_..."]}]}"#,
+            r#"{"title":"Wallet groundwork","patches":[{"id":"p1-wallet","title":"Schemas and draft","status":"done","goalRefs":[{"quote":"Design the wallet model"}],"schemaIds":["sch_..."],"draftIds":["dfn_..."]}]}"#,
         ),
         "goal.proposeEdit" => Some(
             r#"{"title":"Wallet support","intent":"Ship the wallet data model","note":"keeps the goal current"}"#,

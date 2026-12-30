@@ -46,10 +46,10 @@ pub fn feature_pipeline_strategy() -> ExecutionStrategy {
         description: "Locked goal to quoted plan patch, linked tasks, guarded Change Blueprint and verified resolution.".to_owned(),
         instructions: "Implement new capabilities and multi-patch work with the feature pipeline.\n\
 1. Read the approved goal and its deterministic areas; never edit the goal directly.\n\
-2. Save ordered plan patches with plan.upsert, quoting each goal area in goalRefs and linking real schemaIds/draftIds/dependsOn.\n\
+2. Save ordered plan patches with plan.upsert, quoting each goal area in goalRefs and linking real schemaIds/draftIds/dependsOn; never mark a patch done while its schemaIds/draftIds are empty if the Blueprint has records.\n\
 3. Before implementing a patch, mark it in_progress and write tasks with planId and patchId links.\n\
 4. Route every code edit through a guarded Change Blueprint with strategyId \"feature-pipeline\", planId and patchId (exact oldText, replacement and baseHash).\n\
-5. Apply only after baseHash verification, rescan, resolve linked annotations, then mark the patch done with plan.upsert.\n\
+5. Apply only after baseHash verification, rescan (workspace.scanProject + blueprint.listSchemas), resolve linked annotations and backfill real scanned schemaIds/draftIds via plan.upsert, then mark the patch done.\n\
 6. The flow watcher runs read-only checks; fix its findings before moving on.".to_owned(),
         kind: "pipeline".to_owned(),
         watcher_mode: "nudge".to_owned(),
@@ -74,7 +74,7 @@ pub fn surgical_change_strategy() -> ExecutionStrategy {
 1. Identify the linked plan patch (planId/patchId) and the annotation or drift item; keep scope minimal.\n\
 2. Create one guarded Change Blueprint with strategyId \"surgical-change\", planId, patchId and annotationIds; exact oldText, replacement and baseHash only.\n\
 3. Preview validates the hunk; apply re-checks baseHash, writes, rescans and resolves linked annotations.\n\
-4. Update linked task items and keep the patch status truthful; the flow watcher checks the links and will nudge if the flow is skipped.".to_owned(),
+4. Update linked task items and keep the patch status truthful; attach stored schemaIds/draftIds (rescan and backfill code-first work via workspace.scanProject + blueprint.listSchemas) before marking the patch done, and the flow watcher will nudge if links or flow are skipped.".to_owned(),
         kind: "surgical".to_owned(),
         watcher_mode: "nudge".to_owned(),
         workflow: vec![

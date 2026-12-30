@@ -26,6 +26,8 @@ pub mod model;
 pub mod opencode;
 mod opencode_tasks;
 pub mod permission;
+#[cfg(test)]
+mod plan_traceability_tests;
 pub mod process;
 pub mod run;
 pub mod runs;

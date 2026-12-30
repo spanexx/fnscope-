@@ -4170,6 +4170,15 @@ Existing rows load with empty links/default strategy; `forget` behavior is uncha
   appear (whitespace-normalized) in the active goal intent/constraints, and checks an
   optional `areaId` exists and contains the quote. `dependsOn` still validates inside the
   same payload; its error now names the supplied patch ids.
+- Blueprint traceability on patches: when the project has at least one stored schema or
+  draft, a patch with `status: "done"` must carry non-empty, stored `schemaIds` and/or
+  `draftIds`; empty links are rejected with an actionable error naming both fields and
+  `blueprint.listSchemas` / `blueprint.listDrafts` (code-first work must rescan with
+  `workspace.scanProject` and backfill the scanned ids via `plan.upsert`). When the store
+  has zero schemas and zero drafts, done patches are exempt so pure docs/config plans can
+  close. `planned` and `in_progress` patches may omit links. `builtin-flow` keeps a
+  deterministic `patches-no-blueprint-links` warning backstop for legacy or externally
+  modified unlinked done patches.
 - `goal.get` and `GET /api/scopes/{id}/goals/{goal_id}` include `areas`; goal context
   injects only the pointer and active strategy id.
 - `plan_progress(&GoalRecord, &PlanRecord) -> PlanProgress { donePatches, totalPatches,

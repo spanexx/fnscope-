@@ -47,7 +47,7 @@ Real paths: `$user.schemaId`, `$draft.fnId`, `$edge.edgeId`, `$plan.planId`.
   `{"draft":{"name":"loadWallet","kind":"function","module":"wallet","inputs":[{"name":"walletId","fieldType":"string","required":true}],"steps":[{"title":"Look up wallet","code":"return db.wallet.findUnique({ where: { id: walletId } });"}]}}`
 - Edge: `{"fnId":"dfn_...","kind":"reads","targetSchemaId":"sch_..."}`
   (or `targetDraftId`, or `targetKind` + `targetId`)
-- Plan: `{"title":"Patch 1","patches":[{"title":"Schemas and draft","schemaIds":["sch_..."],"draftIds":["dfn_..."]}]}`
+- Plan: `{"title":"Patch 1","patches":[{"title":"Schemas and draft","status":"done","schemaIds":["sch_..."],"draftIds":["dfn_..."]}]}` (attach stored sch_/dfn_ ids before status done; code-first work rescans and backfills via `plan.upsert`)
 - Goal edit proposal (the user approves it): `{"title":"...","intent":"...","note":"why"}`
 - Annotation reply: `{"annotationId":"ann_...","body":"planned: ..."}`
 

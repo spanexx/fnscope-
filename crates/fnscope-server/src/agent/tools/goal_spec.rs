@@ -20,7 +20,7 @@ pub(crate) fn spec(name: &str) -> ToolSpec {
         "plan.list" => "List saved plans, optionally filtered by goalId.",
         "plan.get" => "Read one plan with its ordered patches.",
         "plan.upsert" => {
-            "Create or replace a goal-driven plan. Patches are ordered; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids."
+            "Create or replace a goal-driven plan. Patches are ordered; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids. A patch with status \"done\" must attach stored schemaIds (sch_...) and/or draftIds (dfn_...) when the Blueprint has records: call blueprint.listSchemas / blueprint.listDrafts, and for code-first work call workspace.scanProject and backfill the scanned ids before marking done. planned and in_progress patches may omit links."
         }
         "plan.delete" => "Delete one saved plan.",
         "annotation.list" => {

@@ -88,7 +88,18 @@ advisory: watchers produce findings and staged prompts only.
 - Change Blueprints carry optional `planId`, `patchId` and `strategyId`; preview creation
   accepts them. Applying a verified blueprint still resolves linked annotations exactly
   as today.
-- `plan.upsert` still replaces the plan's patches and validates schema/draft refs.
+- `plan.upsert` still replaces the plan's patches and validates schema/draft refs. In
+  addition, when the project has at least one stored schema or draft, a patch with
+  `status: "done"` must carry non-empty stored `schemaIds` and/or `draftIds`; empty links are
+  rejected with an actionable error naming both missing fields and
+  `blueprint.listSchemas` / `blueprint.listDrafts` (code-first work rescan via
+  `workspace.scanProject` and backfill real scanned ids before closing). `planned` and
+  `in_progress` patches may omit links, and a project with zero schemas/drafts is exempt so
+  pure docs/config patches can close.
+- `builtin-flow` adds a deterministic `patches-no-blueprint-links` warning backstop when a
+  stored plan has done patches with empty `schemaIds` and `draftIds` while the Blueprint has
+  records; guidance and catalog descriptions teach attaching/backfilling links before
+  marking a patch done.
 
 ## 3. Simulation contract
 
@@ -99,10 +110,12 @@ advisory: watchers produce findings and staged prompts only.
 4. `builtin-planning` seeded nudge, deterministic stale/uncovered findings, info-only
    complete behavior.
 5. `builtin-flow` seeded nudge, unlinked change/task/patch/annotation findings, unknown
-   reference halts.
+   reference halts, and `patches-no-blueprint-links` backstop for legacy done patches.
 6. Builtin strategies listed, selectable, materialized as skills; custom strategy JSON
    loads.
 7. Task/annotation/change link fields round-trip through store/API.
+8. Done patches with empty links fail when schemas/drafts exist; planned/in_progress and
+   empty-store done patches succeed; valid links clear the flow warning.
 
 ## 4. Technical design
 
@@ -127,7 +140,9 @@ empty/default. `forget` unaffected (tables already cascade/deleted).
 
 ### Store (`fnscope-store`)
 - Plans: save/load `goal_refs_json`; validate quotes against loaded goal revision; better
-  dependency error listing payload patch ids; expose `goal_areas` via callers.
+  dependency error listing payload patch ids; require stored schema/draft links on done
+  patches when the project has blueprint records (empty-store exempt); expose
+  `goal_areas` via callers.
 - Annotations: load/insert/update optional plan/patch links; helper `link_annotation_plan`.
 - Change Blueprints: persist/load plan/patch/strategy; preview creation accepts them.
 - Goal state: load/write `active_strategy_id`; `set_goal_state_with_strategy` validates
