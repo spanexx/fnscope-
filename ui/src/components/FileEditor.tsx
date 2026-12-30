@@ -23,9 +23,9 @@ import { quoteRangeFromSelection, type QuotedFileRange } from '../assistant/quot
 import { useAssistant } from '../assistant/AssistantProvider';
 import { ApiError, fetchFileContent, saveFileContent } from '../api';
 import type { EditorReveal } from '../files/editorReveal';
+import { useEditorMenuBridge } from '../state/editorMenu';
 import { languageForPath } from '../graph/graph';
 import type { FileContentResponse, FileSaveResponse } from '../types/index';
-
 /** External-change signal delivered by App for GraphChanged / WorkspaceInvalidated. */
 export interface FileChangeSignal {
   seq: number;
@@ -214,16 +214,16 @@ export default function FileEditor({
     if (quote) assistant.addQuotedRange(quote);
   };
 
+  useEditorMenuBridge(saveRef, quoteSelectionRef);
+
   useEffect(() => {
     if (!markdownPreview) viewRef.current?.requestMeasure();
   }, [markdownPreview]);
-
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !ready) return;
     revealEditorRange(view, reveal);
   }, [ready, path, reveal?.fnId, reveal?.startLine, reveal?.endLine]);
-
   const sourceControlSignature = sourceControlRanges
     .map((range) => `${range.startLine}-${range.endLine}:${range.status}`)
     .join(',');

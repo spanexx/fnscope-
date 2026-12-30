@@ -14,7 +14,10 @@ import {
   Target,
   Terminal,
 } from 'lucide-react';
+import AppMenuBar from './AppMenuBar';
 import BreadcrumbBar from './BreadcrumbBar';
+import ShortcutHelpDialog from './ShortcutHelpDialog';
+import { shortcutTitle } from '../state/shortcuts';
 import type { Crumb } from './BreadcrumbBar';
 import BrandMark from './BrandMark';
 import IconButton from './IconButton';
@@ -91,6 +94,7 @@ export default function TopBar({
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
   const mac = isMacDesktop();
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const toolbarButton = 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-transparent px-2 text-[12.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50';
   const workspaceItems: Array<{
@@ -129,6 +133,7 @@ export default function TopBar({
 
   return (
     <>
+    <div className="ws-topbar-stack" data-topbar-stack>
     <header
       className={`ws-topbar${mac ? ' ws-topbar-macos' : ''}`}
       role="banner"
@@ -141,7 +146,7 @@ export default function TopBar({
         aria-label="Toggle explorer"
         aria-expanded={sidebarOpen}
         aria-controls="fnscope-sidebar"
-        title="Click to toggle the explorer"
+        title={shortcutTitle('Toggle the explorer', 'Mod+Shift+E')}
         onClick={toggleExplorer}
         className="group grid h-9 w-9 shrink-0 place-items-center rounded-md border border-transparent transition-colors hover:border-line hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
@@ -191,7 +196,7 @@ export default function TopBar({
         <button
           type="button"
           aria-label="New project"
-          title="Create a project and design its blueprint"
+          title={shortcutTitle('Create a project and design its blueprint', 'Mod+Shift+N')}
           onClick={onNewProject}
           className={toolbarButton}
         >
@@ -252,7 +257,7 @@ export default function TopBar({
               size="sm"
               onClick={onOpenFolder}
               disabled={openingFolder}
-              title="Open a folder and scan it with fnscope"
+              title={shortcutTitle('Open a folder and scan it with fnscope', 'Mod+O')}
             >
               <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
@@ -264,7 +269,7 @@ export default function TopBar({
             aria-expanded={terminalOpen}
             active={terminalOpen}
             onClick={onToggleTerminal}
-            title="Toggle the integrated terminal (Ctrl+J)"
+            title={shortcutTitle('Toggle the integrated terminal', 'Mod+J')}
           >
             <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
           </IconButton>
@@ -276,7 +281,7 @@ export default function TopBar({
             aria-controls="fnscope-assistant-dock"
             active={assistantOpen}
             onClick={onToggleAssistant}
-            title="Ask about the function, input or step you are looking at"
+            title={shortcutTitle('Ask about the function, input or step you are looking at', 'Mod+Shift+A')}
           >
             <OperatorMark size={15} className="text-accent" />
           </IconButton>
@@ -299,6 +304,21 @@ export default function TopBar({
 
       <WindowControls />
     </header>
+      <AppMenuBar
+        desktop={desktop}
+        sidebarOpen={sidebarOpen}
+        openingFolder={openingFolder}
+        view={view}
+        onChangeView={onChangeView}
+        onNewProject={onNewProject}
+        onOpenFolder={onOpenFolder}
+        onToggleSidebar={onToggleSidebar}
+        onToggleTerminal={onToggleTerminal}
+        onToggleAssistant={onToggleAssistant}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+    </div>
+    <ShortcutHelpDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </>
   );
 }

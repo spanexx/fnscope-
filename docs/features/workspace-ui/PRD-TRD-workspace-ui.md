@@ -261,6 +261,24 @@ D-27 records the gap this closes. The parsed READS/WRITES touchpoints from the
 schema-scanning feature are rendered as badges in Split and One Hop when present;
 before that feature they are simply absent.
 
+## Desktop shell chrome, menus and shortcuts (2026-12-30)
+
+- The workspace window uses a two-row desktop chrome: a 46px title bar plus a 24px application menu
+  bar (`--ws-titlebar-h`, `--ws-menubar-h`, `--ws-header-h: 70px`), hidden in detached panel
+  windows. The menu bar exposes `File` (New project, Open folder, Save active file), `Edit`
+  (Search in project, Quote selection to assistant), `View` (five canvas views, Explorer,
+  Terminal, Assistant) and `Help` (Keyboard shortcuts), with shortcut labels on rows.
+- Global shortcuts are documented in `SHORTCUT_CATALOG` (`ui/src/state/shortcuts.ts`) and shown in
+  the filterable `ShortcutHelpDialog` opened by Help or `Mod+/`: search (`Mod+K`), explorer
+  (`Mod+Shift+E`), new project (`Mod+Shift+N`), open folder (`Mod+O`), terminal (`Mod+J`),
+  assistant (`Mod+Shift+A`), views `1`–`5`, back (`Alt+Left`), save (`Mod+S`), quote
+  (`Mod+Shift+L`), run (`Mod+Enter`), assistant background (`Mod+B`), and terminal keys.
+- Tooltips for title-bar/terminal/assistant/search/save/quote controls include their platform
+  shortcut in parentheses; `File`/`Edit` menu commands bridge to the mounted editor through
+  `fnscope:editor-menu`.
+- In the native desktop shell the browser context menu is suppressed and `F5`/`Mod+R` page
+  reloads are blocked so the window behaves like a desktop application rather than a browser tab.
+
 ## References
 
 - `docs/features/workspace-ui/GRILL-workspace-ui.txt`

@@ -90,3 +90,9 @@
 - Action: removed API workbench button/overlay state from TopBar; `workspaceWindow.tsx` now owns `useApiWorkspace` + `ApiWorkspaceControl` rendering the far-right status-bar trigger (`Waypoints` icon + `API workspace` text) and overlay portal fallback; ProvenanceStrip renders it last. TopBar regroups brand/scope, breadcrumb, and right actions (`ViewSwitcher`, flat New project/Workspace toolbar buttons, bordered folder/terminal/assistant/theme icon cluster, native window controls) with title-bar gradient/hairline/inset highlight. App 3470 lines; manifest tightened 3471 -> 3470. Docs/drift D-117 updated.
 - Verification: `npm --prefix ui test` -> 259 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK` (782 files, 59 debt entries). (Final re-gate on docs/build below.)
 - Verdict: pass. Next: commit/push/PR base `fix/load-simulation-style`; then item 9.
+
+### 9 — 2026-12-30 — desktop shell menus and shortcuts (branch `fix/desktop-shell-shortcuts`)
+
+- Action: added `AppMenuBar` with File/Edit/View/Help menus, shortcut labels, desktop context-menu suppression, F5/Mod+R blocking, and global explorer/assistant/new-project/open-folder/shortcut-help shortcuts; added `ShortcutHelpDialog` + `SHORTCUT_CATALOG`/`shortcutLabel`/`shortcutTitle` and help menu/Mod+/ entry; updated TopBar hints; added `state/editorMenu.ts` bridge for File Save/Edit Quote and 24px menubar row (`--ws-header-h: 70px`, hidden in panel windows); `FileEditor.tsx` kept at 450 lines via bridge. Docs/drift D-118 updated.
+- Verification: `npm --prefix ui test` -> 260 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (306 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (785 files, 59 debt entries). Culture gate on docs commit pending.
+- Verdict: pass. Next: commit/push/PR base `fix/header-api-status-bar`; then item 10.

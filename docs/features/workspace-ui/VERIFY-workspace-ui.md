@@ -178,6 +178,13 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   cards, bordered field names, 26px constraint pills + dashed `+ Rule`, 36px relation rows,
   `resize-none` descriptions/errors, dashed empty sections in the draft editor, and a pinned
   36px footer (primary/danger/neutral).
+- 2026-12-30 desktop shell chrome: `SHORTCUT_CATALOG`/`shortcutLabel`/`shortcutTitle` tests,
+  source guards for `AppMenuBar` (File/Edit/View/Help, F5/Mod+R and context-menu guards,
+  editor-menu commands, shortcut labels), `ShortcutHelpDialog` (focus trap/filter/catalog),
+  TopBar tooltip hints, `editorMenu` bridge, and title-bar/menu CSS variables/hide rules.
+  `npm --prefix ui test` → 260 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (306 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (785 files, 59 debt
+  entries).
 - UI helper tests 71/71; `UI_CHECK_OK (113 source files)`; graphite browser pass: KIND lists
   controller/service/function/handler, Custom type swaps to text and back, empty inputs/steps
   render dashed helpers, errors keep both placeholder lines without clipping, and the footer

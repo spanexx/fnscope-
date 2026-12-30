@@ -308,6 +308,14 @@ opensrc entry and IMPL update.
 - The provenance footer is the single canonical place for the scope root, counts, generated time
   and invoke mode. The explorer's own bottom footer repeated the root and carried a development
   note (`local manifest only / no sample graph`), so it was removed.
+- **2026-12-30 — desktop menu bar and shortcuts (D-118).** `AppMenuBar` adds File/Edit/View/Help
+  menus, desktop context-menu suppression and F5/Mod+R blocking, and global shortcuts for
+  explorer/new project/open folder/assistant/help. `ShortcutHelpDialog` + `SHORTCUT_CATALOG` +
+  `shortcutLabel`/`shortcutTitle` provide the filterable help surface and tooltip hints;
+  `state/editorMenu.ts` bridges File/Edit save/quote commands to `FileEditor`; `--ws-titlebar-h`/
+  `--ws-menubar-h`/`--ws-header-h: 70px` add the menu row and hide it in panel windows.
+  Verification: `npm --prefix ui test` → 260 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (306 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK`.
 - **2026-12-30 — desktop-style title bar (D-117).** TopBar now groups brand/scope, breadcrumb and
   right-side actions; ViewSwitcher, flat New project/Workspace toolbar buttons, a bordered
   folder/terminal/assistant/theme icon cluster and native window controls replace the previous
