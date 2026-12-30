@@ -130,6 +130,10 @@ const { apiRailScrollEdges } = await bundle(
   'src/apiworkbench/railScroll.ts',
   'api-rail-scroll'
 );
+const { SHORTCUT_CATALOG, shortcutLabel, shortcutTitle } = await bundle(
+  'src/state/shortcuts.ts',
+  'shortcuts'
+);
 const {
   boundaryTrail,
   moduleOfFile,
@@ -1118,6 +1122,59 @@ test('load simulation sidebar groups request and profile controls with a labelle
   assert.match(load, /Run load simulation/);
   assert.match(load, /data-load-empty/);
   assert.equal(load.includes('IconAction'), false);
+});
+
+test('desktop menu bar, shortcuts help and browser-behavior guards are wired', () => {
+  assert.equal(shortcutLabel('Mod+K'), 'Ctrl+K');
+  assert.equal(shortcutLabel('Mod+Shift+E'), 'Ctrl+Shift+E');
+  assert.equal(shortcutTitle('Toggle terminal', 'Mod+J'), 'Toggle terminal (Ctrl+J)');
+  assert.ok(SHORTCUT_CATALOG.length >= 15);
+  assert.ok(SHORTCUT_CATALOG.some((entry) => entry.id === 'shortcuts' && entry.keys === 'Mod+/'));
+  assert.ok(SHORTCUT_CATALOG.some((entry) => entry.id === 'search' && entry.keys === 'Mod+K'));
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const menu = read('src/components/AppMenuBar.tsx');
+  const help = read('src/components/ShortcutHelpDialog.tsx');
+  const topbar = read('src/components/TopBar.tsx');
+  const editor = read('src/components/FileEditor.tsx');
+  const editorMenu = read('src/state/editorMenu.ts');
+  const css = read('src/input.css');
+  assert.match(menu, /data-app-menubar/);
+  assert.match(menu, /label: 'File'/);
+  assert.match(menu, /label: 'Edit'/);
+  assert.match(menu, /label: 'View'/);
+  assert.match(menu, /label: 'Help'/);
+  assert.match(menu, /event\.key === 'F5'/);
+  assert.match(menu, /key === 'r'/);
+  assert.match(menu, /addEventListener\('contextmenu'/);
+  assert.match(menu, /event\.preventDefault\(\)/);
+  assert.match(menu, /fnscope:editor-menu/);
+  assert.match(menu, /data-menu-item/);
+  assert.match(menu, /shortcutLabel\(item\.shortcut\)/);
+  assert.match(menu, /Mod\+Shift\+E/);
+  assert.match(menu, /Mod\+Shift\+A/);
+  assert.match(menu, /Mod\+Shift\+N/);
+  assert.match(menu, /Mod\+O/);
+  assert.match(menu, /Mod\+\//);
+  assert.match(help, /data-shortcut-help-dialog/);
+  assert.match(help, /SHORTCUT_CATALOG/);
+  assert.match(help, /shortcutLabel\(entry\.keys\)/);
+  assert.match(help, /useFocusTrap/);
+  assert.match(topbar, /<AppMenuBar/);
+  assert.match(topbar, /<ShortcutHelpDialog/);
+  assert.match(topbar, /shortcutTitle\('Toggle the explorer', 'Mod\+Shift\+E'\)/);
+  assert.match(topbar, /shortcutTitle\('Toggle the integrated terminal', 'Mod\+J'\)/);
+  assert.match(topbar, /shortcutTitle\('Ask about the function, input or step you are looking at', 'Mod\+Shift\+A'\)/);
+  assert.match(topbar, /shortcutTitle\('Open a folder and scan it with fnscope', 'Mod\+O'\)/);
+  assert.match(editor, /useEditorMenuBridge/);
+  assert.match(editorMenu, /fnscope:editor-menu/);
+  assert.match(editorMenu, /saveRef\.current\(\)/);
+  assert.match(editorMenu, /quoteRef\.current\(\)/);
+  assert.match(css, /--ws-titlebar-h: 46px/);
+  assert.match(css, /--ws-menubar-h: 24px/);
+  assert.match(css, /--ws-header-h: 70px/);
+  assert.match(css, /\.ws-menubar\s*\{/);
+  assert.match(css, /html\[data-panel-window\] \.ws-menubar/);
 });
 
 test('workbench live context is a bounded index with selection and on-demand detail', () => {
