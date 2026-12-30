@@ -23,6 +23,7 @@ import { quoteRangeFromSelection, type QuotedFileRange } from '../assistant/quot
 import { useAssistant } from '../assistant/AssistantProvider';
 import { ApiError, fetchFileContent, saveFileContent } from '../api';
 import type { EditorReveal } from '../files/editorReveal';
+import { isFilePathHeld } from '../files/fileMutationGuard';
 import { useEditorMenuBridge } from '../state/editorMenu';
 import { languageForPath } from '../graph/graph';
 import type { FileContentResponse, FileSaveResponse } from '../types/index';
@@ -31,7 +32,6 @@ export interface FileChangeSignal {
   seq: number;
   paths: string[];
 }
-
 interface FileEditorProps {
   scopeId: string;
   path: string;
@@ -244,7 +244,7 @@ export default function FileEditor({
   );
 
   const checkExternal = useCallback(async () => {
-    if (!snapshotRef.current || savingRef.current || checkingRef.current) return;
+    if (!snapshotRef.current || savingRef.current || checkingRef.current || isFilePathHeld(path)) return;
     checkingRef.current = true;
     try {
       const next = await fetchFileContent(scopeId, path);

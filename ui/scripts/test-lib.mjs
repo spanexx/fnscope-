@@ -123,6 +123,10 @@ const {
   validateNewFilePath,
   validateRenameTarget,
 } = await bundle('src/files/fileManagement.ts', 'file-management');
+const { holdFilePaths, isFilePathHeld } = await bundle(
+  'src/files/fileMutationGuard.ts',
+  'file-mutation-guard'
+);
 const {
   QUOTED_RANGE_LIMIT,
   mergeQuotedRange,
@@ -9228,6 +9232,28 @@ test('file management helpers and explorer actions create rename delete across w
   assert.match(syncHook, /fnscope:file-removed/);
   assert.match(editor, /event\.key\.toLowerCase\(\) === 's'/);
   assert.match(editor, /performSave\(/);
+});
+
+test('file mutations hold their paths so editors skip stale reloads', () => {
+  assert.equal(isFilePathHeld('src/a.ts'), false);
+  const release = holdFilePaths(['./src/a.ts']);
+  assert.equal(isFilePathHeld('src/a.ts'), true);
+  const nested = holdFilePaths(['src/a.ts']);
+  release();
+  assert.equal(isFilePathHeld('src/a.ts'), true);
+  nested();
+  assert.equal(isFilePathHeld('src/a.ts'), false);
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const workspace = read('src/files/useFileWorkspace.ts');
+  const editor = read('src/components/FileEditor.tsx');
+  const shortcuts = read('src/state/shortcuts.ts');
+  assert.match(workspace, /holdFilePaths\(\[path, newPath\]\)/);
+  assert.match(workspace, /holdFilePaths\(\[path\]\)/);
+  assert.match(workspace, /finally \{\s*release\(\);/);
+  assert.match(editor, /isFilePathHeld\(path\)/);
+  assert.match(shortcuts, /Clear the Commands terminal log/);
+  assert.equal(shortcuts.includes('Cards terminal log'), false);
 });
 
 test('markdown preview toggler renders inside markdown file editors', () => {
