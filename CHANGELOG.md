@@ -3,6 +3,17 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## v0.30.2 — restore function signature layer and flat inline input
+
+### Fixed
+
+- Recursive module tree now expands function-bearing files and the selected function's ancestor
+  folders on first scope load, so folder → file → function signatures are visible immediately;
+  persisted collapse/scroll state still applies on later visits and returns.
+- Function rows inside the module tree show the full fnscope signature (`name(params): return`)
+  with line/step subtitle instead of only `name()`.
+- Inline create/rename input has a plain line border with no accent glow or focus ring.
+
 ## v0.30.1 — IDE explorer tree and single panel chrome
 
 ### Changed
