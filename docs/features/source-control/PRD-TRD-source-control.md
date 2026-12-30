@@ -113,8 +113,9 @@ Views import `source-control` facade; no sibling module reaches private files.
 
 ## UI behavior
 
-- `ProvenanceStrip` shows `Source Control` with a branch/changes icon and badge
-  count; clicking opens the overlay drawer (`data-source-control-trigger`).
+- `ProvenanceStrip` shows an icon-only `Source Control` trigger (`GitBranch` icon,
+  `data-source-control-trigger`); the pending change count is exposed in the accessible
+  label/title instead of a visible text label or badge. Clicking opens the overlay drawer.
 - Drawer (`data-source-control-drawer`) is a right-side overlay over a dim
   backdrop; X, Esc and backdrop click close it.
 - Tabs `Changes` (active, underlined) and `History`.
@@ -149,8 +150,9 @@ Views import `source-control` facade; no sibling module reaches private files.
    modules with identical existing API behavior and tests moved with code.
 2. Wave 2 proves a schema/draft/annotation/blueprint mutation records an
    artifact row visible at the unified route.
-3. Status bar shows Source Control with count; drawer opens/closes with
-   keyboard, button and backdrop; both groups render from live data.
+3. Status bar shows an icon-only Source Control trigger whose accessible label/title carries
+   the count; drawer opens/closes with keyboard, button and backdrop; both groups render from
+   live data.
 4. Node View popover scrolls vertically and horizontally without clipping and
    `Open in Source Control` focuses the item in the drawer.
 5. All gates pass: fmt, workspace tests, UI tests/check/build, culture,

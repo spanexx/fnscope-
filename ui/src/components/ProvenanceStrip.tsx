@@ -1,6 +1,7 @@
 import React from 'react';
 import { Loader2, Shield } from 'lucide-react';
 import Badge from './Badge';
+import OperatorMark from './OperatorMark';
 import { formatCount } from '../lib/format';
 import { formatGeneratedAt, graphSummary } from '../graph/graph';
 import { isLiveMode, liveRunnerLabel } from '../invoke/invokeMode';
@@ -110,25 +111,25 @@ export default function ProvenanceStrip({
       <span className="shrink-0">{invokeLabel}</span>
       <button
         type="button"
+        data-live-operator-toggle
         aria-label="Live Operator"
         aria-pressed={liveOperatorEnabled}
         disabled={!scope}
         onClick={onToggleLiveOperator}
-        title={scope ? 'Toggle the floating Live Operator' : 'Open a project first'}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+        title={
+          !scope
+            ? 'Open a project first'
+            : liveOperatorEnabled
+              ? 'Hide the floating Live Operator'
+              : 'Show the floating Live Operator'
+        }
+        className={`inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
+          liveOperatorEnabled
+            ? 'border-accent/50 bg-accent/15'
+            : 'border-line bg-surface hover:border-line-strong hover:bg-raised'
+        }`}
       >
-        <span
-          aria-hidden="true"
-          className={`h-1.5 w-1.5 rounded-full ${
-            liveOperatorEnabled ? 'bg-accent' : 'bg-faint'
-          }`}
-          style={
-            liveOperatorEnabled
-              ? { boxShadow: '0 0 6px rgb(var(--accent) / 0.8)' }
-              : undefined
-          }
-        />
-        Live Operator
+        <OperatorMark size={14} />
       </button>
       <SourceControlTrigger
         count={sourceControlCount}

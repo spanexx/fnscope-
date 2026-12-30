@@ -96,6 +96,10 @@ branch `feature/assistant-ui-upgrade`, base `main` `566f4b7`.
   required trimming `CALL_RULES` copy so both build and plan descriptions stay under 6000 chars.
 - **CLI compact list budget.** The new tool line pushed `fnscope tool list` over its 3000-char
   budget, so `SUMMARY_MAX` moved from 21 to 20 (the budget and its test are unchanged).
+- **2026-12-30 — status strip dedupe.** `LiveStatusStrip` now carries only the live status,
+  `Move to background`, and `CTRL B`; the duplicated `invoke: {mode}` and Live Operator controls
+  were removed from the assistant panel and their props dropped from `AssistantPanel`/`App`.
+  Verification: `npm --prefix ui test` (253 pass), `npm --prefix ui run check`, `bash ui/build.sh`.
 
 ## Risks
 

@@ -72,3 +72,13 @@ close drawer → icon present, no form; zero console errors. Unit test: `hudVisi
 - Replaced the generic bot glyphs with the supplied route-and-node mark in the top-bar Assistant button, the drawer header and every assistant message header, the AI Settings header, and the floating Live Operator button.
 - The mark is the uploaded raster, not a lookalike SVG. Its black background was keyed out to a transparent PNG (corner alpha 0); the orange shape is preserved.
 - Browser: visible at 16px (top bar), 14px (drawer), 12px (message), 15px (settings) and 18px (HUD) on graphite and paper with no background square; zero console errors. Gate: 117 UI tests, `UI_CHECK_OK (139 source files)`, `CULTURE_OK`.
+
+## 2026-12-30 — icon-only status-bar toggle
+
+- `ProvenanceStrip` renders the status-bar Live Operator toggle as an icon-only `OperatorMark`
+  button (`data-live-operator-toggle`, `aria-label="Live Operator"`, `aria-pressed`, dynamic
+  title, active accent styling). The assistant panel's `LiveStatusStrip` no longer carries a
+  duplicate toggle or invoke-mode readout.
+- Verification: `npm --prefix ui test` → 253 passed, 0 failed (includes SSR assertion that the
+  status bar has no visible `Live Operator` text); `npm --prefix ui run check` →
+  `UI_CHECK_OK (294 source files)`; `bash ui/build.sh` → assets rebuilt.

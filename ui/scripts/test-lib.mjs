@@ -9453,8 +9453,12 @@ test('assistant UI upgrade source keeps the header popover, modal guards and res
   assert.equal(stream.includes('Edit applied successfully.'), false);
   assert.match(strip, /data-live-status-strip/);
   assert.match(strip, /data-live-background/);
-  assert.match(strip, /data-live-operator-toggle/);
-  assert.match(strip, /invoke: \{invokeMode\}/);
+  assert.equal(strip.includes('data-live-operator-toggle'), false, 'Live Operator toggle lives only in the status bar');
+  assert.equal(strip.includes('data-live-invoke-mode'), false, 'invoke mode lives only in the status bar');
+  assert.equal(strip.includes('invoke:'), false);
+  assert.equal(panel.includes('invokeMode'), false);
+  assert.equal(panel.includes('liveOperatorEnabled'), false);
+  assert.equal(panel.includes('onToggleLiveOperator'), false);
 
   assert.match(css, /#fnscope-assistant-panel \{/);
   assert.match(css, /@container assistant-panel \(min-width: 900px\)/);
@@ -9465,9 +9469,9 @@ test('assistant UI upgrade source keeps the header popover, modal guards and res
 
   assert.match(app, /panelMode=\{PANEL_WINDOW === 'assistant' \? 'window' : panels\.assistant\.mode\}/);
   assert.match(app, /onOpenWatchers=\{openWatchersDialog\}/);
-  assert.match(app, /invokeMode=\{effectiveInvokeMode\}/);
+  assert.equal(app.includes('invokeMode={effectiveInvokeMode}'), false);
   assert.match(app, /drafts=\{drafts\}/);
-  assert.match(app, /onToggleLiveOperator=\{toggleLiveOperator\}/);
+  assert.match(app, /<ProvenanceStrip[\s\S]*onToggleLiveOperator=\{toggleLiveOperator\}/);
 });
 test('assistant stream renders grouped file cards, token diffs, search, shell failures and test cards', async () => {
   const entry = `
@@ -10025,7 +10029,12 @@ test('source control drawer, trigger and popover wire scroll and status bar', ()
   assert.match(resize, /aria|ArrowLeft/);
   assert.match(trigger, /data-source-control-trigger/);
   assert.match(trigger, /Source Control/);
+  assert.match(trigger, /GitBranch/);
+  assert.equal(trigger.includes('data-source-control-count'), false);
+  assert.equal(trigger.includes('\n      Source Control'), false);
   assert.match(strip, /SourceControlTrigger/);
+  assert.match(strip, /OperatorMark/);
+  assert.match(strip, /data-live-operator-toggle/);
   assert.match(app, /<SourceControlHost/);
   assert.match(app, /useSourceControlHost/);
   assert.match(app, /useCanvasChangeSync/);
@@ -10048,4 +10057,50 @@ test('source control drawer, trigger and popover wire scroll and status bar', ()
   assert.match(decorations, /cm-sc-pending-line/);
   assert.match(decorations, /cm-sc-accepted-line/);
   assert.match(support, /sourceControlExtension/);
+});
+
+test('status bar renders icon-only Live Operator and Source Control controls', async () => {
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import ProvenanceStrip from './src/components/ProvenanceStrip';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(ProvenanceStrip, props));
+    }
+  `;
+  const outfile = join(outDir, 'provenance-strip-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+  const html = render({
+    status: 'ready',
+    scope: { rootDir: 'C:/work/demo', invokeMode: 'simulate' },
+    graph: null,
+    compatibility: false,
+    liveOperatorEnabled: true,
+    onToggleLiveOperator: () => {},
+    sourceControlCount: 14,
+    sourceControlOpen: false,
+    onOpenSourceControl: () => {},
+  });
+
+  assert.match(html, /data-live-operator-toggle/);
+  assert.match(html, /aria-label="Live Operator"/);
+  assert.match(html, /aria-pressed="true"/);
+  assert.match(html, /<img[^>]*width="14"/);
+  assert.doesNotMatch(html, />Live Operator</);
+  assert.match(html, /data-source-control-trigger/);
+  assert.match(html, /aria-label="Source Control \(14 changed\)"/);
+  assert.match(html, /title="Open Source Control · 14 changed"/);
+  assert.doesNotMatch(html, />Source Control</);
+  assert.doesNotMatch(html, />14</);
 });

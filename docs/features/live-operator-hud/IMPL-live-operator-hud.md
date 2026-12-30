@@ -54,6 +54,14 @@ Exit: browser toggle/drag/expand/send/Allow/expand-drawer; zero console errors.
   commits, PR.
 - Never touch `ui/dist`; the orchestrator rebuilds after integration.
 
+## Delivery notes
+
+- **2026-12-30 — icon-only status-bar toggle.** Replaced the status bar's dot-plus-label
+  `Live Operator` button with an icon-only `OperatorMark` button preserving `aria-label`,
+  `aria-pressed`, dynamic title, and disabled behavior; `LiveStatusStrip` no longer duplicates
+  the toggle. Verification: `npm --prefix ui test` (253 pass), `npm --prefix ui run check`,
+  `bash ui/build.sh`.
+
 ## Risks
 
 - The provider extraction is the risky part: a missed closure would reset the conversation or

@@ -58,3 +58,10 @@ Contract: `docs/contract/rust-api.md` Ã‚Â§61
       Control, close paths, clean console/network.
 - [x] Critics (2-3 read-only) recorded; no P0/fixable P1 open; report surface
       rebuild/install follow-up and human gates without committing.
+
+## Delivery notes
+
+- **2026-12-30 — icon-only status-bar trigger.** `SourceControlTrigger` now renders only the
+  `GitBranch` icon; the pending count moved into its `aria-label`/`title` and the visible
+  label and count badge were removed. Verification: `npm --prefix ui test` (253 pass),
+  `npm --prefix ui run check`, `bash ui/build.sh`.
