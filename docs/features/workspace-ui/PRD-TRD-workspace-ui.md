@@ -294,6 +294,20 @@ before that feature they are simply absent.
   windows follow rename/delete through `file-renamed`/`file-removed` workspace-sync messages in
   addition to SSE refresh. Save remains `Ctrl/Cmd+S` and the File menu Save action.
 
+## Repository keyword search modal (2026-12-30)
+
+- `GET /api/scopes/{id}/search?q=<keyword>&limit=<1..300>` runs a bounded case-insensitive
+  line search over the scope's editable text inventory (default 100 matches, max 300,
+  preview capped at 240 chars) and returns `{ok, matches:[{path,line,text}], truncated,
+  scannedFiles}`; empty queries return 400.
+- Explorer shows a `Search in repository…` trigger (`[data-open-repo-search]`, `Mod+Shift+F`)
+  that opens a focus-trapped `RepoSearchModal`; Edit > Search in repository and the global
+  `Mod+Shift+F` shortcut open the same modal. The modal filters as you type (160 ms debounce),
+  groups matches by file with line numbers, supports ↑/↓/Enter and click-to-open at the matched
+  line, and closes via Esc, X or backdrop.
+- The shortcut catalog/help dialog lists `Search in repository` alongside the existing explorer
+  filter shortcut (`Mod+K`).
+
 ## References
 
 - `docs/features/workspace-ui/GRILL-workspace-ui.txt`

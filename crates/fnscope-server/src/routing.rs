@@ -191,6 +191,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/files",
             get(list_scope_files).post(create_scope_file),
         )
+        .route("/api/scopes/{id}/search", get(search_scope_files))
         .route(
             "/api/scopes/{id}/file",
             get(scoped_file)

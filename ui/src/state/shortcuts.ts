@@ -27,6 +27,7 @@ export interface ShortcutDefinition {
 export const SHORTCUT_CATALOG: readonly ShortcutDefinition[] = [
   { id: 'shortcuts', keys: 'Mod+/', label: 'Open keyboard shortcuts', group: 'General' },
   { id: 'search', keys: 'Mod+K', label: 'Search functions and files', group: 'General' },
+  { id: 'repo-search', keys: 'Mod+Shift+F', label: 'Search in repository', group: 'General' },
   { id: 'explorer', keys: 'Mod+Shift+E', label: 'Toggle the explorer', group: 'General' },
   { id: 'new-project', keys: 'Mod+Shift+N', label: 'New project', group: 'General' },
   { id: 'open-folder', keys: 'Mod+O', label: 'Open a folder', group: 'General' },

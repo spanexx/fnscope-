@@ -43,6 +43,11 @@ function dispatchEditorCommand(command: 'save' | 'quote'): void {
   window.dispatchEvent(new CustomEvent('fnscope:editor-menu', { detail: command }));
 }
 
+/** Opens the repository keyword search modal via the explorer listener. */
+function dispatchRepoSearch(): void {
+  window.dispatchEvent(new CustomEvent('fnscope:open-repo-search'));
+}
+
 /** Desktop application menu row: File / Edit / View / Help with shortcut hints. */
 export default function AppMenuBar({
   desktop,
@@ -113,6 +118,12 @@ export default function AppMenuBar({
         return;
       }
       if (event.defaultPrevented) return;
+      if (command && !event.altKey && event.shiftKey && key === 'f') {
+        event.preventDefault();
+        event.stopPropagation();
+        dispatchRepoSearch();
+        return;
+      }
       if (command && !event.altKey && event.shiftKey && key === 'e') {
         event.preventDefault();
         event.stopPropagation();
@@ -188,6 +199,12 @@ export default function AppMenuBar({
           label: 'Edit',
           items: [
             { id: 'search', label: 'Search in project', shortcut: 'Mod+K', onSelect: focusSearch },
+            {
+              id: 'repo-search',
+              label: 'Search in repository',
+              shortcut: 'Mod+Shift+F',
+              onSelect: dispatchRepoSearch,
+            },
             {
               id: 'quote-selection',
               label: 'Quote selection to assistant',

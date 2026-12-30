@@ -317,6 +317,16 @@ opensrc entry and IMPL update.
   detached editors. Verification: `npm --prefix ui test` → 261 pass, 0 fail;
   `npm --prefix ui run check` → `UI_CHECK_OK`; `MODULARITY_OK`; `cargo fmt --all -- --check`;
   `cargo test -p fnscope-server file_route -- --test-threads=1` → 6 passed.
+- **2026-12-30 — repository keyword search modal (D-120).**
+  `crates/fnscope-server/src/routes/repo_search.rs` adds `GET /api/scopes/{id}/search`
+  (`search_scope_files_sync`, bounded case-insensitive line matches) with a Rust unit test;
+  `ui/src/files/repoSearchApi.ts` normalizes matches, `ui/src/files/RepoSearchModal.tsx` is
+  the focus-trapped modal with debounce/grouping/keyboard navigation, and `Explorer.tsx` adds
+  the `Search in repository…` trigger, `fnscope:open-repo-search` listener and modal wiring.
+  `AppMenuBar`/`shortcuts.ts` add Edit > Search in repository and `Mod+Shift+F`.
+  Verification: `npm --prefix ui test` → 261 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (308 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (788 files, 59 debt
+  entries); Rust `cargo fmt` + `repo_search` test recorded in VERIFY.
 - **2026-12-30 — desktop menu bar and shortcuts (D-118).** `AppMenuBar` adds File/Edit/View/Help
   menus, desktop context-menu suppression and F5/Mod+R blocking, and global shortcuts for
   explorer/new project/open folder/assistant/help. `ShortcutHelpDialog` + `SHORTCUT_CATALOG` +

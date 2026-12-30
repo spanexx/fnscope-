@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { FolderTree, Inbox, LogIn, Plus, SearchX } from 'lucide-react';
+import { FolderTree, Inbox, LogIn, Plus, Search as SearchIcon, SearchX } from 'lucide-react';
 import Button from '../components/Button';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
 import { ErrorState, LoadingState } from '../components/StatusState';
+import RepoSearchModal from '../files/RepoSearchModal';
+import type { EditorReveal } from '../files/editorReveal';
 import { formatCount } from '../lib/format';
+import { shortcutLabel } from '../state/shortcuts';
 import { graphSummary } from '../graph/graph';
 import type { FnGraph, ScopeDescriptor, ScopeFileEntry, ShellStatus } from '../types/index';
 import { fileName, suggestNewFilePath } from '../files/fileManagement';
@@ -29,7 +32,7 @@ export interface ExplorerProps {
   openFile?: string | null;
   onSelect: (id: string) => void;
   onOpenFunction?: (id: string) => void;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, reveal?: EditorReveal | null) => void;
   /** Create a file and return true when the server accepted it. */
   onCreateFile?: (path: string, content: string) => Promise<boolean>;
   /** Rename/move a file and return true when the server accepted it. */
@@ -79,6 +82,7 @@ export default function Explorer({
   const [fileDialog, setFileDialog] = useState<FileDialogRequest | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [repoSearchOpen, setRepoSearchOpen] = useState(false);
   const query = search.trim();
   const canManageFiles = Boolean(scope && !scope.compatibility && onCreateFile);
   const existingPaths = files.map((entry) => entry.path);
@@ -89,6 +93,12 @@ export default function Explorer({
     setDeleting(false);
     if (removed) setDeleteTarget(null);
   };
+
+  useEffect(() => {
+    const openSearch = () => setRepoSearchOpen(true);
+    window.addEventListener('fnscope:open-repo-search', openSearch);
+    return () => window.removeEventListener('fnscope:open-repo-search', openSearch);
+  }, []);
 
   useEffect(() => {
     setShowAll(false);
@@ -140,6 +150,21 @@ export default function Explorer({
             New file
           </Button>
         ) : null}
+
+        <button
+          type="button"
+          data-open-repo-search
+          disabled={!ready || !scope}
+          onClick={() => setRepoSearchOpen(true)}
+          title={`Search the repository (${shortcutLabel('Mod+Shift+F')})`}
+          className="mt-2 flex h-8 w-full items-center gap-2 rounded-md border border-line bg-panel px-2.5 text-left text-[12px] text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <SearchIcon className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">Search in repository…</span>
+          <kbd className="shrink-0 rounded-sm border border-line bg-raised px-1 py-0.5 font-mono text-[10px] text-faint">
+            {shortcutLabel('Mod+Shift+F')}
+          </kbd>
+        </button>
 
         {onAddSchema ? (
           <Button
@@ -318,6 +343,15 @@ export default function Explorer({
           if (!deleting) setDeleteTarget(null);
         }}
         onConfirm={() => void removeFile()}
+      />
+      <RepoSearchModal
+        open={repoSearchOpen}
+        scopeId={scope?.id ?? null}
+        scopeLabel={scope?.label}
+        onClose={() => setRepoSearchOpen(false)}
+        onOpenMatch={(path, line) =>
+          onOpenFile?.(path, { fnId: `search-${line}`, startLine: line, endLine: line })
+        }
       />
     </div>
   );
