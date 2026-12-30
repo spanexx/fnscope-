@@ -13,16 +13,30 @@
 
 1. `fix/status-bar-icon-controls` — PR #128 (base `main`, commit `f236317`)
 2. `fix/assistant-sidebar-bounds` — PR #129 (base `fix/status-bar-icon-controls`, commit `6f5c8db`)
-3. `fix/model-picker-active-provider` — base `fix/assistant-sidebar-bounds` (this branch)
-4. `fix/plan-blueprint-traceability` — base `fix/model-picker-active-provider` (Rust plan.upsert linkage enforcement; same-model subagent in parallel worktree)
-5. `fix/detached-panel-resume` — base item 4 (detached assistant/terminal state, close, Ctrl+C smoothing)
-6. `fix/api-workbench-sidebar-detach` — base item 5 (bounded API workbench sidebar sections + detached workspace)
+3. `fix/model-picker-active-provider` — PR #131 (base `fix/assistant-sidebar-bounds`, commit `374f7d9`)
+4. `fix/plan-blueprint-traceability` — base `fix/model-picker-active-provider` (Rust plan.upsert linkage enforcement; this branch)
+5. `fix/detached-panel-resume` — base item 4 (same-model subagent running: detached assistant/terminal state, close, Ctrl+C)
+6. `fix/api-workbench-sidebar-detach` — base item 5 (bounded API workbench sidebar + detached workspace)
+7. `fix/load-simulation-style` — base item 6 (restyle Load simulation)
+8. `fix/header-api-status-bar` — base item 7 (desktop-style header; API workspace icon+text far right of status bar)
+9. `fix/desktop-shell-shortcuts` — base item 8 (desktop app shell, menu bar, shortcuts help, shortcut tooltips, block browser refresh/context menu)
+10. `fix/file-management` — base item 9 (create/rename/delete/save files docked + detached)
+11. `fix/quote-comments` — base item 10 (optional comment on file quote chips)
+12. `fix/repo-search-modal` — base item 11 (IDE-style repo keyword search modal)
+13. `fix/terminal-behavior-cwd` — base item 12 (terminal behaves like native terminal; open in active repo root; simplify)
 
-## Queued user requests (items 4–6)
+## Queued user requests (items 4–13)
 
 - Item 4: enforce schemaIds/draftIds traceability on done plan patches when schemas/drafts exist, update builtin-flow/planning guidance, keep WARN backstop, add store/server tests, run cargo fmt + relevant tests.
 - Item 5: smooth detached panel state (assistant context/messages missing or slow after detach; terminal close/Ctrl+C reliability) while keeping detach behavior.
 - Item 6: API workbench sidebar Routes/Scenarios/Variables bounded max heights with scroll; open API workbench as detached window instead of overlay.
+- Item 7: restyle Load simulation to look better.
+- Item 8: make header look like desktop software; move API workspace icon to far right of status bar with icon + "API workspace" text.
+- Item 9: desktop app feel: block Ctrl+R/browser context menu, File/Edit/View-style menu bar, shortcuts everywhere, shortcut help place, shortcuts in hover hints.
+- Item 10: normal IDE file management (create/rename/delete/save files, docked and detached).
+- Item 11: add optional comment to file quote before quoting to assistant; carry comment as context.
+- Item 12: repo keyword search modal.
+- Item 13: terminal behaves like native terminal; starts in active project repo root instead of user home; simplify terminal UX.
 
 ## Iterations
 
@@ -44,3 +58,9 @@
 - Action: new `ui/src/ai/profileModels.ts` (`profileModelOptions`, `composerPickerModels`) resolves active profile tabs from live provider catalog models, prefers live ids over stale saved ids, preserves offline saved fallback and pending previews; `ModelBrowser`/`ComposerModelControl` resolve selected option from scoped list; `profiles.ts` (`applyProviderPreset`, `applyProviderBaseUrl`, `applyFetchedModels`) + `ProviderProfilesPanel` clear/replace stale model ids across endpoint changes; docs/drift D-112 updated.
 - Verification: `npm --prefix ui test` -> 254 pass, 0 fail; `npm --prefix ui run check:source` -> `UI_CHECK_OK (296 source files, source only)`; `bash ui/build.sh` -> rebuilt `ui/dist`; `npm --prefix ui run check` -> `UI_CHECK_OK (296 source files)`; `bash scripts/check-culture.sh` -> `CULTURE_OK`; `bash scripts/check-modularity.sh` -> `MODULARITY_OK: scanned 771 files, 59 debt entries`.
 - Verdict: pass. Next: commit, push, open stacked PR; then item 4/5/6 implementation and final browser evidence.
+
+### 4 — 2026-12-30 — done-patch Blueprint traceability (branch `fix/plan-blueprint-traceability`)
+
+- Action: `save_plan` rejects done patches with empty `schemaIds`/`draftIds` when any schema/draft exists (empty-store exempt; planned/in_progress allowed; no new opt-out field); unknown IDs hint list tools; added `builtin-flow` `patches-no-blueprint-links` backstop; updated `plan.upsert` catalog, goal spec, guidance, skills, strategies, watcher instructions; contract §63, planning-watcher-flow PRD/IMPL/VERIFY and drift D-113 updated. Implementation delegated to same-model General subagent, rebased onto item 3 by orchestrator.
+- Verification: `cargo fmt --all -- --check` pass; `cargo test -p fnscope-store -- --test-threads=1` -> 119 pass; `cargo test -p fnscope-model -- --test-threads=1` -> 38 pass; `cargo test -p fnscope-server -- --test-threads=1` -> 587 pass; `bash scripts/check-modularity.sh` -> `MODULARITY_OK` (774 files, 59 debt entries). Culture gate to run on docs commit.
+- Verdict: pass. Next: commit docs, push, open stacked PR base `fix/model-picker-active-provider`, register stack; then item 5.

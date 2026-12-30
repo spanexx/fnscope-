@@ -40,3 +40,21 @@ Route: feature-pipeline
 - Browser bundle built from this branch; CLI (Windows + WSL) and Tauri desktop will be
   rebuilt/reinstalled from the merged commit and `scripts/check-surfaces.sh` verified;
   browser demo runs against the installed desktop server on the new UI stamp.
+
+## 2026-12-30 — done-patch Blueprint traceability
+
+- Store: `save_plan` requires stored `schemaIds` or `draftIds` for `done` patches when the
+  project has any stored schema/draft; planned/in_progress and empty-store done patches
+  remain valid; unknown IDs now point to `blueprint.listSchemas` / `blueprint.listDrafts`.
+- Server: `builtin-flow` adds `patches-no-blueprint-links` warning backstop; catalog
+  `plan.upsert`, goal tool spec, guidance, default skill, strategies, skill cookbooks and
+  seeded watcher instructions teach attaching or rescanning/backfilling blueprint links
+  before close.
+- Tests: `fnscope-store` `part20` (planned/in_progress/done rules, empty-store exemption,
+  unknown ids, valid links), `fnscope-server` `plan_traceability_tests` (tool execution +
+  catalog/guidance/skill/strategy copy), `tests_traceability` (flow warning clears with
+  links), HTTP `part24` (400 route error).
+- Gates: `cargo fmt --all -- --check` pass; `cargo test -p fnscope-store -- --test-threads=1`
+  → 119 passed; `cargo test -p fnscope-model -- --test-threads=1` → 38 passed;
+  `cargo test -p fnscope-server -- --test-threads=1` → 587 passed;
+  `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 774 files, 59 debt entries`.
