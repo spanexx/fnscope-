@@ -103,3 +103,14 @@ Files changed:
 - Verification: `npm --prefix ui test` → 258 pass, 0 fail; `npm --prefix ui run check` →
   `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`;
   `MODULARITY_OK` (782 files, 59 debt entries).
+
+## Delivery note - Load simulation restyle (2026-12-30)
+
+- `ui/src/apiworkbench/LoadTab.tsx`: `useResizableColumns({ leftDefault: 360, leftMin: 300,
+  leftMax: 520 })`; grouped header/target-request/load-profile/target-summary cards; labelled
+  full-width amber `Run load simulation` button with spinner; centred empty report state. All
+  existing `data-load-*` hooks and payload behavior preserved.
+- `ui/scripts/test-lib.mjs`: source test for grouped sections, left minimum, labelled button and
+  empty state.
+- Verification: `npm --prefix ui test` → 259 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK`.

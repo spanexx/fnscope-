@@ -281,3 +281,13 @@ green: 576 server/107 cli/bins/parsers, UI 251, check-ui 291, modularity 743 fil
 - Gates: `npm --prefix ui test` → 258 pass, 0 fail; `npm --prefix ui run check` →
   `UI_CHECK_OK (303 source files)`; `bash ui/build.sh`; `bash scripts/check-culture.sh` →
   `CULTURE_OK`; `bash scripts/check-modularity.sh` → `MODULARITY_OK` (782 files, 59 debt entries).
+
+## 2026-12-30 - Load simulation rail restyle
+
+- `LoadTab` source guards grouped Target request / Load profile cards, a 360px default / 300px
+  minimum rail, the labelled amber `Run load simulation` button (no icon-only `IconAction`), and
+  the centred empty report state.
+- Gates: `npm --prefix ui test` → 259 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (303 source files)`; `bash ui/build.sh` → rebuilt `ui/dist`;
+  `bash scripts/check-culture.sh` → `CULTURE_OK`; `bash scripts/check-modularity.sh` →
+  `MODULARITY_OK: scanned 782 files, 59 debt entries`.

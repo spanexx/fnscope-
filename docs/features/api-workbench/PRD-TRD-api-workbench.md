@@ -83,6 +83,18 @@ Endpoints, Load, Scenarios, History.
   input, save/delete with inline confirm.
 - Base URL and variables persist per scope in localStorage.
 
+### Load simulation rail styling (2026-12-30)
+
+- The Load rail keeps the shared column width but enforces a `300px` minimum and `360px` default
+  so labels and numeric fields never crush against the edge.
+- Controls are grouped in labelled cards: a header card with Local pill and guidance, a Target
+  request card (saved endpoint, method/path, JSON body), a Load profile card (virtual users,
+  in-flight workers, duration cap, ramp-up with icons), a target summary card with status dot,
+  and a dashed honest-labelling callout.
+- The primary action is a full-width amber button labelled `Run load simulation` (spinner +
+  `Running load simulation…` while busy), and the report pane shows a centred icon/title empty
+  state instead of a bare hint.
+
 ### Detached workspace and bounded rail sections (2026-12-30)
 
 - On the desktop shell the API workbench opens as a detached native window
