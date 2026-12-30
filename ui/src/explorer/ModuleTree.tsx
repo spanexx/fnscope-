@@ -4,7 +4,7 @@ import EmptyState from '../components/EmptyState';
 import { formatCount } from '../lib/format';
 import type { FnGraph, ScopeFileEntry } from '../types/index';
 import { FunctionRow } from './FunctionList';
-import { buildModuleTree } from './grouping';
+import { buildModuleTree, groupKey } from './grouping';
 
 interface ModuleTreeProps {
   graph: FnGraph;
@@ -20,6 +20,9 @@ interface ModuleTreeProps {
   onDeleteFile?: (path: string) => void;
   directories?: string[];
   treeAction?: { seq: number; kind: 'expand' | 'collapse' } | null;
+  /** Folder path where the inline create/rename input should render. */
+  inlineFolder?: string | null;
+  inlineInput?: React.ReactNode;
 }
 
 /**
@@ -40,6 +43,8 @@ export default function ModuleTree({
   onDeleteFile,
   directories = [],
   treeAction = null,
+  inlineFolder = null,
+  inlineInput = null,
 }: ModuleTreeProps) {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
@@ -95,19 +100,36 @@ export default function ModuleTree({
     });
   };
 
+  const inlineKey =
+    inlineFolder === null
+      ? null
+      : inlineFolder === ''
+        ? ''
+        : tree.some((group) => group.key === inlineFolder)
+          ? inlineFolder
+          : groupKey(inlineFolder, 1);
+
   if (!tree.length) {
     return (
-      <EmptyState
-        compact
-        icon={<Folder className="h-4 w-4" aria-hidden="true" />}
-        title="No files in this scope"
-        description="The manifest loaded but contains no function file paths."
-      />
+      <div>
+        {inlineInput && inlineKey === '' ? (
+          <div className="px-3 pb-1 pt-2">{inlineInput}</div>
+        ) : null}
+        <EmptyState
+          compact
+          icon={<Folder className="h-4 w-4" aria-hidden="true" />}
+          title="No files in this scope"
+          description="The manifest loaded but contains no function file paths."
+        />
+      </div>
     );
   }
 
   return (
     <div className="py-1">
+      {inlineInput && inlineKey === '' ? (
+        <div className="px-2 pb-1 pl-5 pr-2">{inlineInput}</div>
+      ) : null}
       {tree.map((group) => {
         const open = expandedGroups.has(group.key);
         return (
@@ -132,6 +154,9 @@ export default function ModuleTree({
                 {formatCount(group.functionCount)}
               </span>
             </button>
+            {inlineInput && inlineKey === group.key ? (
+              <div className="px-3 pb-2 pl-8">{inlineInput}</div>
+            ) : null}
 
             {open
               ? group.files.map((file) => {

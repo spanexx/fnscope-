@@ -1,23 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { FolderTree, Inbox, LogIn, Plus, SearchX } from 'lucide-react';
+import { FolderTree, Inbox, LogIn, Plus } from 'lucide-react';
 import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import { ErrorState, LoadingState } from '../components/StatusState';
 import RepoSearchModal from '../files/RepoSearchModal';
 import type { EditorReveal } from '../files/editorReveal';
 import { formatCount } from '../lib/format';
-import { shortcutLabel } from '../state/shortcuts';
 import { graphSummary } from '../graph/graph';
 import type { FnGraph, ScopeDescriptor, ScopeFileEntry, ShellStatus } from '../types/index';
 import { parentDirectory } from '../files/fileManagement';
 import ExplorerContextMenu, { type ExplorerMenuTarget } from './ExplorerContextMenu';
 import ExplorerDeleteDialog from './ExplorerDeleteDialog';
-import ExplorerSearchButton from './ExplorerSearchButton';
+import ExplorerSearchResults from './ExplorerSearchResults';
 import FileInlineInput, { type InlineMode } from './FileInlineInput';
-import FunctionList, { FunctionRow } from './FunctionList';
+import FunctionList from './FunctionList';
 import ModuleTree from './ModuleTree';
 import Search from './Search';
-import { entryPointCount, searchFunctions } from './entryPoints';
+import { entryPointCount } from './entryPoints';
 
 /** Structural match for the shell's load error; avoids importing placeholder code. */
 export interface ExplorerError {
@@ -54,6 +53,8 @@ export interface ExplorerProps {
   onRetry: () => void;
   /** Open the schema inspector with a blank draft; hidden in compatibility mode. */
   onAddSchema?: () => void;
+  /** Detached file-editor explorers show files only, without the mode switch. */
+  showModeSwitch?: boolean;
 }
 
 type ExplorerMode = 'entries' | 'modules';
@@ -91,8 +92,9 @@ export default function Explorer({
   error,
   onRetry,
   onAddSchema,
+  showModeSwitch = true,
 }: ExplorerProps) {
-  const [mode, setMode] = useState<ExplorerMode>('entries');
+  const [mode, setMode] = useState<ExplorerMode>(showModeSwitch ? 'entries' : 'modules');
   const [showAll, setShowAll] = useState(false);
   const [inline, setInline] = useState<InlineState | null>(null);
   const [menu, setMenu] = useState<ExplorerMenuTarget | null>(null);
@@ -135,7 +137,6 @@ export default function Explorer({
 
   const summary = graph ? graphSummary(graph) : null;
   const entries = entryPointCount(graph);
-  const matchResult = graph && query ? searchFunctions(graph, query) : null;
   const ready = status === 'ready' && Boolean(graph);
 
   const switchMode = (next: ExplorerMode) => {
@@ -189,37 +190,6 @@ export default function Explorer({
           disabled={!ready}
         />
 
-        {canManageFiles ? (
-          <div className="mt-2 flex gap-1.5">
-            <Button
-              size="sm"
-              variant="secondary"
-              className="flex-1"
-              data-file-new
-              title={`New file (${shortcutLabel('Mod+N')})`}
-              onClick={() => openCreate('file')}
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-              New file
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="flex-1"
-              data-folder-new
-              onClick={() => openCreate('folder')}
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-              New folder
-            </Button>
-          </div>
-        ) : null}
-
-        <ExplorerSearchButton
-          disabled={!ready || !scope}
-          onOpen={() => setRepoSearchOpen(true)}
-        />
-
         {onAddSchema ? (
           <Button
             size="sm"
@@ -233,28 +203,30 @@ export default function Explorer({
           </Button>
         ) : null}
 
-        <div
-          role="group"
-          aria-label="Explorer mode"
-          className="mt-2 flex rounded-md border border-line bg-raised/60 p-0.5"
-        >
-          <ModeButton
-            active={mode === 'entries'}
-            disabled={!ready}
-            onClick={() => switchMode('entries')}
-            icon={<LogIn className="h-3 w-3" aria-hidden="true" />}
+        {showModeSwitch ? (
+          <div
+            role="group"
+            aria-label="Explorer mode"
+            className="mt-2 flex rounded-md border border-line bg-raised/60 p-0.5"
           >
-            Entry points
-          </ModeButton>
-          <ModeButton
-            active={mode === 'modules'}
-            disabled={!ready}
-            onClick={() => switchMode('modules')}
-            icon={<FolderTree className="h-3 w-3" aria-hidden="true" />}
-          >
-            Module tree
-          </ModeButton>
-        </div>
+            <ModeButton
+              active={mode === 'entries'}
+              disabled={!ready}
+              onClick={() => switchMode('entries')}
+              icon={<LogIn className="h-3 w-3" aria-hidden="true" />}
+            >
+              Entry points
+            </ModeButton>
+            <ModeButton
+              active={mode === 'modules'}
+              disabled={!ready}
+              onClick={() => switchMode('modules')}
+              icon={<FolderTree className="h-3 w-3" aria-hidden="true" />}
+            >
+              Module tree
+            </ModeButton>
+          </div>
+        ) : null}
       </div>
 
       <div className="border-b border-line/60 px-3 py-2 text-[12px] text-muted">
@@ -271,19 +243,6 @@ export default function Explorer({
         className="min-h-0 flex-1 overflow-y-auto"
         aria-busy={status === 'loading'}
       >
-        {inline ? (
-          <FileInlineInput
-            key={`${inline.mode}:${inline.folder}:${inline.renameFrom ?? ''}`}
-            mode={inline.mode}
-            folder={inline.folder}
-            initial={inline.initial}
-            renameFrom={inline.renameFrom}
-            existingPaths={existingPaths}
-            existingDirectories={directories}
-            onCancel={() => setInline(null)}
-            onSubmit={submitInline}
-          />
-        ) : null}
         {status === 'loading' ? (
           <LoadingState
             label={scope ? `Loading ${scope.label}` : 'Loading workspace scopes'}
@@ -318,41 +277,16 @@ export default function Explorer({
             title="Manifest unavailable"
             description="The selected scope has no loaded graph."
           />
-        ) : matchResult ? (
-          <div role="group" aria-label="Search results">
-            <div className="flex items-center justify-between px-3 pb-1 pt-2">
-              <span className="text-[12px] font-semibold uppercase tracking-[0.12em] text-muted">
-                Search
-              </span>
-              <span className="font-mono text-[11.5px] text-faint">
-                {formatCount(matchResult.total)} match{matchResult.total === 1 ? '' : 'es'}
-              </span>
-            </div>
-            {matchResult.matches.map((fn) => (
-              <FunctionRow
-                key={fn.id}
-                fn={fn}
-                selected={fn.id === selectedId}
-                onSelect={onSelect}
-                onOpen={onOpenFunction}
-                query={query}
-              />
-            ))}
-            {matchResult.total > matchResult.matches.length ? (
-              <p className="px-3 py-2 text-[12px] leading-4 text-faint">
-                Showing {formatCount(matchResult.matches.length)} of{' '}
-                {formatCount(matchResult.total)}. Narrow the filter to see more.
-              </p>
-            ) : null}
-            {matchResult.total === 0 ? (
-              <EmptyState
-                compact
-                icon={<SearchX className="h-4 w-4" aria-hidden="true" />}
-                title="No functions match"
-                description={`Nothing contains \u201c${query}\u201d in this scope.`}
-              />
-            ) : null}
-          </div>
+        ) : query ? (
+          <ExplorerSearchResults
+            graph={graph}
+            scopeId={scope.id}
+            query={query}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            onOpenFunction={onOpenFunction}
+            onOpenFile={onOpenFile}
+          />
         ) : mode === 'modules' ? (
           <ModuleTree
             graph={graph}
@@ -366,11 +300,34 @@ export default function Explorer({
             onOpenFile={onOpenFile}
             onRenameFile={
               onRenameFile
-                ? (path) => setInline({ mode: 'rename', folder: '', initial: path, renameFrom: path })
+                ? (path) =>
+                    setInline({
+                      mode: 'rename',
+                      folder: parentDirectory(path),
+                      initial: path,
+                      renameFrom: path,
+                    })
                 : undefined
             }
             onDeleteFile={onDeleteFile ? (path) => setDeleteTarget(path) : undefined}
             treeAction={treeAction}
+            inlineFolder={inline?.folder ?? null}
+            inlineInput={
+              inline ? (
+                <FileInlineInput
+                  key={`${inline.mode}:${inline.folder}:${inline.renameFrom ?? ''}`}
+                  mode={inline.mode}
+                  folder={inline.folder}
+                  initial={inline.initial}
+                  renameFrom={inline.renameFrom}
+                  existingPaths={existingPaths}
+                  existingDirectories={directories}
+                  onCancel={() => setInline(null)}
+                  onSubmit={submitInline}
+                  embedded
+                />
+              ) : null
+            }
           />
         ) : (
           <FunctionList
@@ -391,7 +348,13 @@ export default function Explorer({
           onNewFolder={() => openCreate('folder', menu.folder)}
           onRename={
             menu.file
-              ? () => setInline({ mode: 'rename', folder: '', initial: menu.file!, renameFrom: menu.file! })
+              ? () =>
+                  setInline({
+                    mode: 'rename',
+                    folder: parentDirectory(menu.file!),
+                    initial: menu.file!,
+                    renameFrom: menu.file!,
+                  })
               : undefined
           }
           onDelete={menu.file ? () => setDeleteTarget(menu.file!) : undefined}
