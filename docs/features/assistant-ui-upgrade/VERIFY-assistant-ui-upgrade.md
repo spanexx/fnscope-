@@ -91,3 +91,15 @@ deleted peer draft (real dangling draft edge).
 - PR merge, release blessing and cleanup (the branch is committed and pushed only because the
   user asked to build and install the Windows app for this revision; no merge or release was
   performed).
+
+## 2026-12-30 — status strip dedupe and icon-only status controls
+
+- `LiveStatusStrip` keeps the live status, `Move to background`, and `CTRL B` only; the
+  duplicated `invoke: {mode}` and Live Operator toggle were removed from the assistant panel.
+  `AssistantPanel` and `App` no longer pass those props.
+- `ProvenanceStrip` keeps `invoke: {mode}` in the bottom status bar and renders the Live
+  Operator toggle as an icon-only `OperatorMark` button (`aria-label`, `aria-pressed`, active
+  accent treatment); `SourceControlTrigger` is icon-only with its count in `aria-label`/`title`.
+- Verification: `npm --prefix ui test` → 253 passed, 0 failed; `npm --prefix ui run check` →
+  `UI_CHECK_OK (294 source files)`; `bash ui/build.sh` → assets rebuilt. Browser/Desktop surface
+  verification recorded after surface rebuild.

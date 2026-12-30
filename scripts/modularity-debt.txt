@@ -25,11 +25,11 @@ ui/src/ai/ProviderProfilesPanel.tsx	817	size
 ui/src/annotations/AnnotationsContext.tsx	574	size
 ui/src/annotations/AnnotationsPanel.tsx	609	size
 ui/src/api.ts	3091	size
-ui/src/App.tsx	3476	size
+ui/src/App.tsx	3473	size
 ui/src/assistant/agentEvents.ts	719	size
 ui/src/assistant/AssistantComposer.tsx	768	size
 ui/src/assistant/AssistantHeader.tsx	580	size
-ui/src/assistant/AssistantPanel.tsx	1771	size
+ui/src/assistant/AssistantPanel.tsx	1757	size
 ui/src/assistant/AssistantProvider.tsx	2171	size
 ui/src/assistant/AssistantStream.tsx	1299	size
 ui/src/assistant/BlueprintIssuesModal.tsx	642	size

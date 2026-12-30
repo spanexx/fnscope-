@@ -10,9 +10,11 @@ The HUD is UI-only: no route, table, action verb or provider change.
 1. **One runtime.** A new `AssistantProvider` owns the drawer's conversation (`turns`), composer
    draft, mentions/include, busy/error, vision/attach, voice/listening, auto-speak, and blueprint
    audit state. `AssistantPanel` and `LiveOperatorHud` both consume `useAssistant()`.
-2. **Toggle.** `ProvenanceStrip` renders a `Live Operator` button with `aria-pressed`, a glowing
-   dot when on, and calls `onToggleLiveOperator`. The value is `uiState.liveOperatorEnabled`
-   (default false). When off, the HUD renders nothing; the drawer is unchanged.
+2. **Toggle.** `ProvenanceStrip` renders an icon-only `Live Operator` button using the supplied
+   `OperatorMark` with `aria-pressed`, active accent treatment when on, an accessible
+   label/title, and calls `onToggleLiveOperator`. The value is
+   `uiState.liveOperatorEnabled` (default false). When off, the HUD renders nothing; the drawer
+   is unchanged.
 3. **Collapsed icon.** When on, a circular button (44px) floats at `uiState.liveOperatorPos`,
    default bottom-right. It is draggable with pointer events, clamped to
    `[12, viewport - size - 12]` on drag and resize. A gesture <4px is a click; >=4px is a drag.

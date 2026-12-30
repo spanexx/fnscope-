@@ -153,3 +153,12 @@ Two independent read-only critics ran against the tree:
 - Pre-existing workspace test environment failures: WSL Node is 20.20.2 while
   runner tests require Node 22+; three 5 s process timeouts on the shared
   Windows-mounted target. Not introduced by this pack.
+
+## 2026-12-30 — icon-only status-bar trigger
+
+- `SourceControlTrigger` now renders only the `GitBranch` icon (`data-source-control-trigger`);
+  the visible `Source Control` label and count badge were removed, and the count is exposed in
+  `aria-label="Source Control (N changed)"` and `title="Open Source Control · N changed"`.
+- Verification: `npm --prefix ui test` → 253 passed, 0 failed (includes SSR assertion that the
+  status bar has no visible `Source Control` label or count); `npm --prefix ui run check` →
+  `UI_CHECK_OK (294 source files)`; `bash ui/build.sh` → assets rebuilt.

@@ -4,24 +4,16 @@ import { deriveLiveStatus, liveStatusVisible } from './liveStatus';
 import { normalizeToolVerb } from './streamFormat';
 
 export interface LiveStatusStripProps {
-  /** Effective invoke mode label (`simulate`, `live`, ...). */
-  invokeMode: string;
-  liveOperatorEnabled: boolean;
-  onToggleLiveOperator?: () => void;
   /** Moves an in-flight turn to the background without stopping it. */
   onMoveToBackground?: () => void;
 }
 
 /**
  * Full-width bottom live strip inside the assistant panel: what the turn is
- * waiting on, the background shortcut and the invoke/Live Operator readouts.
+ * waiting on and the background shortcut. Invoke mode and the Live Operator
+ * toggle live only in the workspace status bar.
  */
-export default function LiveStatusStrip({
-  invokeMode,
-  liveOperatorEnabled,
-  onToggleLiveOperator,
-  onMoveToBackground,
-}: LiveStatusStripProps) {
+export default function LiveStatusStrip({ onMoveToBackground }: LiveStatusStripProps) {
   const assistant = useAssistant();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const live = deriveLiveStatus(assistant.turns, nowMs);
@@ -91,33 +83,6 @@ export default function LiveStatusStrip({
             B
           </kbd>
         </span>
-      </span>
-      <span className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] text-faint">
-        <span data-live-invoke-mode className="hidden sm:inline">
-          invoke: {invokeMode}
-        </span>
-        <span className="hidden h-3 w-px bg-line sm:inline-block" aria-hidden="true" />
-        <button
-          type="button"
-          data-live-operator-toggle
-          aria-pressed={liveOperatorEnabled}
-          disabled={!onToggleLiveOperator}
-          onClick={onToggleLiveOperator}
-          title={
-            liveOperatorEnabled
-              ? 'Hide the floating Live Operator'
-              : 'Show the floating Live Operator'
-          }
-          className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-[11px] font-sans font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-default"
-        >
-          <span
-            aria-hidden="true"
-            className={`h-1.5 w-1.5 rounded-full ${
-              liveOperatorEnabled ? 'bg-accent' : 'bg-faint'
-            }`}
-          />
-          Live Operator
-        </button>
       </span>
     </footer>
   );

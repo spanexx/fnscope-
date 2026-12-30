@@ -120,7 +120,8 @@ Add the server-owned Blueprint inspection model, the centered Blueprint Issues m
    reuses the same component with its existing controls.
 4. Bottom live status strip (full width, top hairline): left `● {live label}` (or `Ready`),
    `Move to background` button while busy (closes the dock without stopping the run) and
-   `CTRL` `B` keycaps; right `invoke: {mode}` and `● Live Operator` toggle.
+   `CTRL` `B` keycaps. The strip never repeats `invoke: {mode}` or the Live Operator toggle;
+   those controls live only in the bottom workspace status bar (`ProvenanceStrip`).
 5. Wide/detached (`container >= 900px`): left rail (`232px`) with Tasks, Watchers and Blueprint
    State cards; inline stickers hidden. Narrow: sticker bar at the top of the panel (no overlap
    with transcript); docked edge stickers stay on the divider beside the panel.

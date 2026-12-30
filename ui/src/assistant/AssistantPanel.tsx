@@ -111,12 +111,6 @@ export interface AssistantPanelProps {
   onDock?: () => void;
   /** Opens the watcher workspace from the wide side-rail cards. */
   onOpenWatchers?: (watcherId?: string | null) => void;
-  /** Effective invoke mode label from the workspace (`simulate` or `live`). */
-  invokeMode?: string;
-  /** Live Operator toggle state mirrored in the bottom status strip. */
-  liveOperatorEnabled?: boolean;
-  /** Toggles the floating Live Operator from the status strip. */
-  onToggleLiveOperator?: () => void;
   /** Sends an in-flight turn to the background without stopping it (Ctrl+B). */
   onMoveToBackground?: () => void;
   /** Project drafts for the Blueprint State rail card and step counts. */
@@ -145,9 +139,6 @@ export default function AssistantPanel({
   panelMode = 'docked',
   onDock,
   onOpenWatchers,
-  invokeMode = 'simulate',
-  liveOperatorEnabled = false,
-  onToggleLiveOperator,
   onMoveToBackground,
   drafts = [],
 }: AssistantPanelProps) {
@@ -1644,12 +1635,7 @@ export default function AssistantPanel({
         mainBody
       )}
 
-      <LiveStatusStrip
-        invokeMode={invokeMode}
-        liveOperatorEnabled={liveOperatorEnabled}
-        onToggleLiveOperator={onToggleLiveOperator}
-        onMoveToBackground={onMoveToBackground}
-      />
+      <LiveStatusStrip onMoveToBackground={onMoveToBackground} />
 
       <BlueprintIssuesModal
         open={inspectorOpen}

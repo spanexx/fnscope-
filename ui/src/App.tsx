@@ -2818,9 +2818,6 @@ function WorkspaceApp() {
         panelMode={PANEL_WINDOW === 'assistant' ? 'window' : panels.assistant.mode}
         onDock={() => setPanelMode('assistant', 'docked')}
         onOpenWatchers={openWatchersDialog}
-        invokeMode={effectiveInvokeMode}
-        liveOperatorEnabled={ui.liveOperatorEnabled}
-        onToggleLiveOperator={toggleLiveOperator}
         onMoveToBackground={() => {
           if (PANEL_WINDOW === 'assistant') return;
           if (panels.assistant.mode === 'floating') setPanelMode('assistant', 'docked');
