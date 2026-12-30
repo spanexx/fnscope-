@@ -3,6 +3,16 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## v0.30.3 — fix blank detached panel windows
+
+### Fixed
+
+- Detached panel windows (Assistant, Terminal, Inspector, API workspace) load their content
+  again: native panel creation uses Tauri's async-safe `plugin:webview|create_webview_window`
+  path instead of the custom `create_panel_window` Rust IPC command that produced blank white
+  windows in v0.30.2; native decorations remain on for OS window controls and the unified
+  single-header chrome fixes remain.
+
 ## v0.30.2 — restore function signature layer and flat inline input
 
 ### Fixed
