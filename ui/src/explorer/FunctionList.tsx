@@ -35,8 +35,10 @@ export function FunctionRow({
     ? `line ${fn.line} \u00b7 ${steps} steps`
     : `${fn.module || 'unknown module'} \u00b7 ${basename(fn.filePath)} \u00b7 ${steps} steps`;
 
+  const wasSelected = useRef(selected);
   useEffect(() => {
-    if (selected) ref.current?.scrollIntoView({ block: 'nearest' });
+    if (selected && !wasSelected.current) ref.current?.scrollIntoView({ block: 'nearest' });
+    wasSelected.current = selected;
   }, [selected]);
 
   return (

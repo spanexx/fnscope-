@@ -15,7 +15,7 @@ export default function Search({ value, onChange, inputRef, disabled = false }: 
     <>
       <div className="relative">
         <label htmlFor="explorer-search" className="sr-only">
-          Filter functions, modules and ids
+          Search functions, files and content
         </label>
         <SearchIcon
           className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint"
@@ -30,7 +30,7 @@ export default function Search({ value, onChange, inputRef, disabled = false }: 
           value={value}
           onChange={(event) => onChange(event.target.value)}
           disabled={disabled}
-          placeholder={'Filter functions\u2026'}
+          placeholder={'Search functions & files\u2026'}
           className="h-8 w-full rounded-md border border-line bg-panel pl-8 pr-12 text-[13.5px] text-ink placeholder:text-faint focus:border-accent/60 focus:outline-none focus:ring-1 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-60 [&::-webkit-search-cancel-button]:appearance-none"
         />
         {value ? (

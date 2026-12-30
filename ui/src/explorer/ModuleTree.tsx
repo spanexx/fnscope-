@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, FileCode, Folder, Pencil, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, FileCode, Folder, FolderOpen, Pencil, Trash2 } from 'lucide-react';
 import EmptyState from '../components/EmptyState';
 import { formatCount } from '../lib/format';
 import type { FnGraph, ScopeFileEntry } from '../types/index';
+import { ancestorFolderPaths, buildExplorerFileTree, collectTreeFolderPaths, resolveInlineFolder, treeFunctionCount, type ExplorerFolderNode, type ExplorerTreeNode } from './fileTree';
 import { FunctionRow } from './FunctionList';
-import { buildModuleTree } from './grouping';
+import { normalizePath } from './grouping';
+import { readExplorerTreeState, writeExplorerExpansion } from './explorerTreeState';
 
 interface ModuleTreeProps {
   graph: FnGraph;
@@ -20,12 +22,22 @@ interface ModuleTreeProps {
   onDeleteFile?: (path: string) => void;
   directories?: string[];
   treeAction?: { seq: number; kind: 'expand' | 'collapse' } | null;
+  /** Folder path where the inline create/rename input should render. */
+  inlineFolder?: string | null;
+  inlineInput?: React.ReactNode;
+  scopeId?: string;
+}
+
+function toggleValue(previous: Set<string>, key: string): Set<string> {
+  const next = new Set(previous);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
 }
 
 /**
- * Directory-shaped view of the real manifest and file inventory. Groups and
- * files start closed, but the selected function's path opens automatically so
- * the row is visible.
+ * Recursive IDE-style directory tree over the real manifest and file inventory.
+ * Folders nest like a normal file explorer; expansion/scroll survives unmounts.
  */
 export default function ModuleTree({
   graph,
@@ -40,206 +52,231 @@ export default function ModuleTree({
   onDeleteFile,
   directories = [],
   treeAction = null,
+  inlineFolder = null,
+  inlineInput = null,
+  scopeId = '',
 }: ModuleTreeProps) {
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
-  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
+  const initial = useMemo(() => readExplorerTreeState(scopeId), [scopeId]);
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
+    () => new Set(initial.folders)
+  );
+  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set(initial.files));
   const tree = useMemo(
-    () => buildModuleTree(graph.functions || [], 1, files, directories),
+    () => buildExplorerFileTree(graph.functions || [], files, directories),
     [graph, files, directories]
   );
+  const folderPaths = useMemo(() => collectTreeFolderPaths(tree), [tree]);
+  const functionFiles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const fn of graph.functions || []) map.set(fn.id, normalizePath(fn.filePath));
+    return map;
+  }, [graph]);
+  const inlineKey = inlineInput ? resolveInlineFolder(tree, inlineFolder ?? '') : null;
+  const lastSelected = useRef(selectedId);
+
+  useEffect(() => {
+    writeExplorerExpansion(scopeId, expandedFolders, expandedFiles);
+  }, [scopeId, expandedFolders, expandedFiles]);
+
+  useEffect(() => {
+    if (selectedId === lastSelected.current) return;
+    lastSelected.current = selectedId;
+    if (!selectedId) return;
+    const filePath = functionFiles.get(selectedId);
+    if (!filePath) return;
+    const ancestors = ancestorFolderPaths(filePath, false);
+    setExpandedFolders((previous) => {
+      if (ancestors.every((path) => previous.has(path))) return previous;
+      const next = new Set(previous);
+      for (const path of ancestors) next.add(path);
+      return next;
+    });
+    setExpandedFiles((previous) => new Set(previous).add(filePath));
+  }, [selectedId, functionFiles]);
+
+  useEffect(() => {
+    if (inlineKey === null) return;
+    const ancestors = ancestorFolderPaths(inlineKey, true);
+    if (!ancestors.length) return;
+    setExpandedFolders((previous) => {
+      if (ancestors.every((path) => previous.has(path))) return previous;
+      const next = new Set(previous);
+      for (const path of ancestors) next.add(path);
+      return next;
+    });
+  }, [inlineKey]);
 
   useEffect(() => {
     if (!treeAction) return;
-    setExpandedGroups(
-      treeAction.kind === 'expand' ? new Set(tree.map((group) => group.key)) : new Set()
-    );
-  }, [treeAction, tree]);
-
-  const locations = useMemo(() => {
-    const map = new Map<string, { group: string; file: string }>();
-    for (const group of tree) {
-      for (const file of group.files) {
-        for (const fn of file.functions) map.set(fn.id, { group: group.key, file: file.path });
-      }
+    if (treeAction.kind === 'expand') setExpandedFolders(new Set(folderPaths));
+    else {
+      setExpandedFolders(new Set());
+      setExpandedFiles(new Set());
     }
-    return map;
-  }, [tree]);
+  }, [treeAction]);
 
-  useEffect(() => {
-    if (!selectedId) return;
-    const location = locations.get(selectedId);
-    if (!location) return;
-    setExpandedGroups((prev) => {
-      if (prev.has(location.group)) return prev;
-      const next = new Set(prev);
-      next.add(location.group);
-      return next;
-    });
-    setExpandedFiles((prev) => {
-      if (prev.has(location.file)) return prev;
-      const next = new Set(prev);
-      next.add(location.file);
-      return next;
-    });
-  }, [selectedId, locations]);
+  const toggleFolder = (path: string) => setExpandedFolders((prev) => toggleValue(prev, path));
+  const toggleFile = (path: string) => setExpandedFiles((prev) => toggleValue(prev, path));
 
-  const toggle = (
-    setter: React.Dispatch<React.SetStateAction<Set<string>>>,
-    key: string
-  ) => {
-    setter((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const renderNode = (node: ExplorerTreeNode, depth: number): React.ReactNode => {
+    const indent = 10 + depth * 12;
+    if (node.kind === 'folder') {
+      const open = expandedFolders.has(node.path);
+      return (
+        <div key={`folder:${node.path}`}>
+          <button
+            type="button"
+            data-folder-row={node.path}
+            aria-expanded={open}
+            onClick={() => toggleFolder(node.path)}
+            style={{ paddingLeft: indent }}
+            className="flex w-full items-center gap-1.5 py-1.5 pr-2 text-left transition-colors hover:bg-wash focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 motion-reduce:transition-none"
+          >
+            {open ? (
+              <ChevronDown className="h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
+            )}
+            {open ? (
+              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-warn/80" aria-hidden="true" />
+            ) : (
+              <Folder className="h-3.5 w-3.5 shrink-0 text-warn/70" aria-hidden="true" />
+            )}
+            <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">
+              {node.name}
+            </span>
+            <span className="rounded bg-raised px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
+              {formatCount(treeFunctionCount(node))}
+            </span>
+          </button>
+          {inlineInput && inlineKey === node.path ? (
+            <div style={{ paddingLeft: indent + 16 }} className="pb-1.5 pr-2">
+              {inlineInput}
+            </div>
+          ) : null}
+          {open ? node.children.map((child) => renderNode(child, depth + 1)) : null}
+        </div>
+      );
+    }
+    const fileOpen = expandedFiles.has(node.path);
+    const isOpenFile = openFile === node.path;
+    const hasFunctions = node.functions.length > 0;
+    return (
+      <div key={`file:${node.path}`}>
+        <div className="group flex items-center pr-2" style={{ paddingLeft: indent }}>
+          {hasFunctions ? (
+            <button
+              type="button"
+              aria-expanded={fileOpen}
+              aria-label={`${fileOpen ? 'Collapse' : 'Expand'} ${node.path}`}
+              onClick={() => toggleFile(node.path)}
+              className="grid h-6 w-6 shrink-0 place-items-center rounded text-faint transition-colors hover:bg-wash hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
+            >
+              {fileOpen ? (
+                <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-2.5 w-2.5" aria-hidden="true" />
+              )}
+            </button>
+          ) : (
+            <span className="h-6 w-6 shrink-0" aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            data-file-row={node.path}
+            aria-current={isOpenFile ? 'true' : undefined}
+            onClick={() => onOpenFile?.(node.path)}
+            title={node.path}
+            className={`flex min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 py-1 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 ${
+              isOpenFile
+                ? 'bg-accent/[0.1] text-accent'
+                : hasFunctions
+                  ? 'text-muted hover:bg-wash hover:text-ink'
+                  : 'text-faint hover:bg-wash hover:text-muted'
+            }`}
+          >
+            <FileCode
+              className={`h-3 w-3 shrink-0 ${hasFunctions ? 'text-info/60' : 'text-faint/60'}`}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]">{node.name}</span>
+            <span className="font-mono text-[10.5px] text-faint">
+              {formatCount(node.functions.length)}
+            </span>
+          </button>
+          {onRenameFile || onDeleteFile ? (
+            <span className="ml-1 flex shrink-0 items-center gap-0.5">
+              {onRenameFile ? (
+                <button
+                  type="button"
+                  data-file-rename={node.path}
+                  aria-label={`Rename ${node.path}`}
+                  title="Rename file"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onRenameFile(node.path);
+                  }}
+                  className="grid h-6 w-6 place-items-center rounded text-faint opacity-70 transition-colors hover:bg-wash hover:text-ink group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
+                >
+                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                </button>
+              ) : null}
+              {onDeleteFile ? (
+                <button
+                  type="button"
+                  data-file-delete={node.path}
+                  aria-label={`Delete ${node.path}`}
+                  title="Delete file"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onDeleteFile(node.path);
+                  }}
+                  className="grid h-6 w-6 place-items-center rounded text-faint opacity-70 transition-colors hover:bg-err/10 hover:text-err group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
+        {fileOpen
+          ? node.functions.map((fn) => (
+              <FunctionRow
+                key={fn.id}
+                fn={fn}
+                selected={fn.id === selectedId}
+                onSelect={onSelect}
+                onOpen={onOpenFunction}
+                indent
+              />
+            ))
+          : null}
+      </div>
+    );
   };
 
-  if (!tree.length) {
+  if (!tree.children.length) {
     return (
-      <EmptyState
-        compact
-        icon={<Folder className="h-4 w-4" aria-hidden="true" />}
-        title="No files in this scope"
-        description="The manifest loaded but contains no function file paths."
-      />
+      <div>
+        {inlineInput && inlineKey === '' ? (
+          <div className="px-3 pb-1 pl-6 pt-2">{inlineInput}</div>
+        ) : null}
+        <EmptyState
+          compact
+          icon={<Folder className="h-4 w-4" aria-hidden="true" />}
+          title="No files in this scope"
+          description="The manifest loaded but contains no function file paths."
+        />
+      </div>
     );
   }
 
   return (
     <div className="py-1">
-      {tree.map((group) => {
-        const open = expandedGroups.has(group.key);
-        return (
-          <div key={group.key}>
-            <button
-              type="button"
-              data-folder-row={group.key}
-              aria-expanded={open}
-              onClick={() => toggle(setExpandedGroups, group.key)}
-              className="flex w-full items-center gap-1.5 px-2.5 py-2 text-left transition-colors hover:bg-wash focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 motion-reduce:transition-none"
-            >
-              {open ? (
-                <ChevronDown className="h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
-              )}
-              <Folder className="h-3.5 w-3.5 shrink-0 text-warn/70" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink">
-                {group.label}
-              </span>
-              <span className="rounded bg-raised px-1.5 py-0.5 font-mono text-[11px] text-muted">
-                {formatCount(group.functionCount)}
-              </span>
-            </button>
-
-            {open
-              ? group.files.map((file) => {
-                  const fileOpen = expandedFiles.has(file.path);
-                  const isOpenFile = openFile === file.path;
-                  const hasFunctions = file.functions.length > 0;
-                  return (
-                    <div key={file.path}>
-                      <div className="group flex items-center pl-5 pr-2">
-                        {hasFunctions ? (
-                          <button
-                            type="button"
-                            aria-expanded={fileOpen}
-                            aria-label={`${fileOpen ? 'Collapse' : 'Expand'} ${file.path}`}
-                            onClick={() => toggle(setExpandedFiles, file.path)}
-                            className="grid h-6 w-6 shrink-0 place-items-center rounded text-faint transition-colors hover:bg-wash hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
-                          >
-                            {fileOpen ? (
-                              <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
-                            ) : (
-                              <ChevronRight className="h-2.5 w-2.5" aria-hidden="true" />
-                            )}
-                          </button>
-                        ) : (
-                          <span className="h-6 w-6 shrink-0" aria-hidden="true" />
-                        )}
-                        <button
-                          type="button"
-                          data-file-row={file.path}
-                          aria-current={isOpenFile ? 'true' : undefined}
-                          onClick={() => onOpenFile?.(file.path)}
-                          title={file.path}
-                          className={`flex min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 py-1.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 ${
-                            isOpenFile
-                              ? 'bg-accent/[0.1] text-accent'
-                              : hasFunctions
-                                ? 'text-muted hover:bg-wash hover:text-ink'
-                                : 'text-faint hover:bg-wash hover:text-muted'
-                          }`}
-                        >
-                          <FileCode
-                            className={`h-3 w-3 shrink-0 ${
-                              hasFunctions ? 'text-info/60' : 'text-faint/60'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]">
-                            {file.label}
-                          </span>
-                          <span className="font-mono text-[11px] text-faint">
-                            {formatCount(file.functionCount)}
-                          </span>
-                        </button>
-                        {onRenameFile || onDeleteFile ? (
-                          <span className="ml-1 flex shrink-0 items-center gap-0.5">
-                            {onRenameFile ? (
-                              <button
-                                type="button"
-                                data-file-rename={file.path}
-                                aria-label={`Rename ${file.path}`}
-                                title="Rename file"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  onRenameFile(file.path);
-                                }}
-                                className="grid h-6 w-6 place-items-center rounded text-faint opacity-70 transition-colors hover:bg-wash hover:text-ink group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
-                              >
-                                <Pencil className="h-3 w-3" aria-hidden="true" />
-                              </button>
-                            ) : null}
-                            {onDeleteFile ? (
-                              <button
-                                type="button"
-                                data-file-delete={file.path}
-                                aria-label={`Delete ${file.path}`}
-                                title="Delete file"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  onDeleteFile(file.path);
-                                }}
-                                className="grid h-6 w-6 place-items-center rounded text-faint opacity-70 transition-colors hover:bg-err/10 hover:text-err group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none"
-                              >
-                                <Trash2 className="h-3 w-3" aria-hidden="true" />
-                              </button>
-                            ) : null}
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {fileOpen
-                        ? file.functions.map((fn) => (
-                            <FunctionRow
-                              key={fn.id}
-                              fn={fn}
-                              selected={fn.id === selectedId}
-                              onSelect={onSelect}
-                              onOpen={onOpenFunction}
-                              indent
-                            />
-                          ))
-                        : null}
-                    </div>
-                  );
-                })
-              : null}
-          </div>
-        );
-      })}
+      {inlineInput && inlineKey === '' ? (
+        <div className="px-3 pb-1 pl-6 pr-2">{inlineInput}</div>
+      ) : null}
+      {tree.children.map((child) => renderNode(child, 0))}
       {filesTruncated ? (
         <p className="px-3 py-2 text-[11.5px] leading-4 text-faint">
           Showing the first 5,000 files; narrow the workspace to see more.

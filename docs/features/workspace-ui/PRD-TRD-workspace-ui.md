@@ -319,9 +319,28 @@ before that feature they are simply absent.
 ## Inline explorer creation and context menu (2026-12-30)
 
 - File/folder creation and rename happen inline inside the Explorer sidebar input row
-  (`data-explorer-inline-input`), not in a modal. Enter commits, Escape cancels; no initial
-  content prompt. Bare names are saved exactly as typed (treated as plain text; the editor offers
-  an extension suggestion when content clearly looks like TypeScript/Python/JavaScript/Rust).
+  (`data-explorer-inline-input`), not in a modal, rendered inside the target folder row/group
+  where the entry will be created (`inlineFolder` in `ModuleTree`, falling back to the nearest
+  group or root). The row shows only the `file-name` / `folder-name` placeholder input (no
+  "NEW FILE in …" header copy). Enter commits, Escape cancels, and blurring the field commits
+  when it holds a changed non-empty name (IDE-style) or cancels/vanish when empty (or unchanged
+  rename); invalid input keeps the field open with an inline error. No initial content prompt.
+  Bare names are saved exactly as typed (treated as plain text; the editor offers an extension
+  suggestion when content clearly looks like TypeScript/Python/JavaScript/Rust).
+- Module tree is a recursive parent-child file tree (Zed/IDE-style): each top-level folder is
+  one expandable node whose subfolders nest underneath (folders before files, alphabetical),
+  root files sit at the bottom without a synthetic `(root)` row, and empty folders come from
+  `directories`. Folder expansion state and the Explorer scroll offset persist per scope across
+  unmounts/mode switches (`explorerTreeState`); selected functions are only auto-revealed when
+  `selectedId` changes to a new function, and function rows scroll into view only on a real
+  false→true selection transition, so leaving and returning never jumps back to a previously
+  focused function after the user collapsed/scrolled away.
+- The Explorer has one search field (`#explorer-search`, placeholder `Search functions & files…`)
+  that returns matching functions plus repository content matches under Files; there is no
+  separate Search in repository button in the sidebar. The detached file-editor explorer shows
+  files only and hides the Entry points / Module tree switch (`showModeSwitch={false}`).
+- The explorer header shows no duplicate New file / New folder buttons; right-clicking the
+  explorer (or File menu / `Ctrl+N` / `Alt+N`) is the single entry point.
 - Right-clicking the explorer opens a Zed-style context menu (`data-explorer-context-menu`):
   New File (`Ctrl+N`), New Folder (`Alt+N`), Rename/Delete for a file, Find in Folder…,
   Copy Path, Copy Relative Path, Expand All and Collapse All. Folder rows target the folder

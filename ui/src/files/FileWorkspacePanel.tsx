@@ -67,6 +67,7 @@ export default function FileWorkspacePanel({
           scope={scope}
           error={null}
           onRetry={() => undefined}
+          showModeSwitch={false}
         />
       </aside>
       <div className="min-w-0 flex-1">{children}</div>

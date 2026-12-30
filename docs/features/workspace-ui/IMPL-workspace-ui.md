@@ -389,3 +389,21 @@ opensrc entry and IMPL update.
   popup copy, LoadTab hides horizontal scroll, quote comment input widened to 250px, delete
   confirmations use danger styling, and the Live Operator width handle supports keyboard
   arrows + ignores non-drag clicks.
+
+### 2026-12-30 — remove duplicate explorer create buttons
+
+- Removed the `New file` / `New folder` header buttons from `Explorer.tsx` so the inline
+  creation flow is reached from the right-click context menu, File menu, or `Ctrl+N`/`Alt+N`
+  shortcuts only; updated source assertions and docs.
+- Module tree rewritten over `fileTree.ts` (`buildExplorerFileTree`, `collectTreeFolderPaths`,
+  `ancestorFolderPaths`, `resolveInlineFolder`, `treeFunctionCount`): real recursive folder/file
+  nodes with indentation, folders-first sorting, no flat `frontend/e2e` groups or synthetic
+  `(root)`. New `explorerTreeState.ts` caches expanded folders/files and scroll offset per scope;
+  `ModuleTree` restores it on mount, only auto-expands when `selectedId` changes, and
+  `FunctionList` scrolls only on false→true selection; `Explorer` restores/saves the scroll
+  container. Test count 267.
+- Inline input now renders inside the target folder node via `ModuleTree` `inlineFolder` /
+  `inlineInput` (nearest-folder fallback) with `FileInlineInput embedded`.
+  Removed `ExplorerSearchButton`; the single Explorer search renders `ExplorerSearchResults`
+  (function matches + debounced `/search` content matches under Files). `FileWorkspacePanel`
+  passes `showModeSwitch={false}` so detached file-editor explorers show only the file tree.

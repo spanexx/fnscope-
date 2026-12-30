@@ -221,3 +221,18 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
 - Browser retest after rebuild: inline New File input creates `sdk` (no extension) on Enter,
   New Folder creates `src/newfolder`, context menu lists New File/New Folder/Copy/Expand,
   no modal; script-like extension hint appears when content is typed.
+- Follow-up: header `New file`/`New folder` buttons removed; source test asserts neither button
+  is rendered and the context menu remains. `npm --prefix ui test` → 266 pass, 0 fail;
+  `npm --prefix ui run check` → `UI_CHECK_OK (319 source files)`; `MODULARITY_OK`.
+- Browser follow-up: right-click `src` → New File renders the inline input directly below the
+  `src` folder row (inside its group, above the files); Explorer shows one search field with no
+  separate repository-search button; typing `tokenize` returns `1 function · 11 file matches`
+  (function row + clickable file/line rows); detached file-editor source test confirms
+  `showModeSwitch={false}`. Fresh-tab console clean.
+- Inline row shows only the `file-name`/`folder-name` placeholder (no header text/icon). Blur
+  commits a non-empty changed name and cancels an empty/unchanged rename; invalid input keeps
+  the field open and refocused. Source assertions cover `commitOnBlur` and label removal.
+- Recursive tree tests: `buildExplorerFileTree` nests `frontend` once with `e2e`, `src`,
+  `package.json` under it (root `empty`, `frontend`, `README.md`); folder/file expansion and
+  scroll state round-trip per scope; `npm --prefix ui test` → 267 pass, 0 fail;
+  `UI_CHECK_OK (321 source files)`; `MODULARITY_OK (804 files, 59 debt entries)`.

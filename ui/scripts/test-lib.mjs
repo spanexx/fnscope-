@@ -49,6 +49,18 @@ const { ENTRY_POINT_LIMIT, entryPointPage, searchFunctions } = await bundle(
   'entryPoints'
 );
 const { buildModuleTree } = await bundle('src/explorer/grouping.ts', 'grouping');
+const {
+  ancestorFolderPaths,
+  buildExplorerFileTree,
+  collectTreeFolderPaths,
+  resolveInlineFolder,
+  treeFunctionCount,
+} = await bundle('src/explorer/fileTree.ts', 'file-tree');
+const {
+  readExplorerTreeState,
+  writeExplorerExpansion,
+  writeExplorerScroll,
+} = await bundle('src/explorer/explorerTreeState.ts', 'explorer-tree-state');
 const { appendCrumb, backTrail, crumbFor, currentCrumb, prependCrumb, startTrail, truncateTrail } =
   await bundle('src/explorer/trail.ts', 'trail');
 const {
@@ -792,6 +804,53 @@ test('module tree merges server file inventory including zero-function files', (
   assert.equal(buildModuleTree([], 1, [{ path: 'package.json', size: 1, mtimeMs: 1, language: 'JSON' }])[0].files[0].functionCount, 0);
 });
 
+test('explorer file tree nests folders recursively and keeps expansion/scroll state', () => {
+  const fns = [
+    fnRecord({ id: 'app', name: 'App', filePath: 'frontend/src/app.ts', line: 3 }),
+    fnRecord({ id: 'spec', name: 'spec', filePath: 'frontend/e2e/home.spec.ts', line: 1 }),
+  ];
+  const files = [
+    { path: 'frontend/src/app.ts', size: 1, mtimeMs: 1, language: 'TypeScript' },
+    { path: 'frontend/e2e/home.spec.ts', size: 1, mtimeMs: 1, language: 'TypeScript' },
+    { path: 'frontend/package.json', size: 1, mtimeMs: 1, language: 'JSON' },
+    { path: 'README.md', size: 1, mtimeMs: 1, language: 'Markdown' },
+  ];
+  const tree = buildExplorerFileTree(fns, files, ['frontend/src/assets', 'empty']);
+  const names = tree.children.map((node) => node.name);
+  assert.deepEqual(names, ['empty', 'frontend', 'README.md']);
+  assert.equal(names.includes('frontend/e2e'), false);
+  const frontend = tree.children.find((node) => node.name === 'frontend');
+  assert.equal(frontend.kind, 'folder');
+  assert.deepEqual(
+    frontend.children.map((node) => node.name),
+    ['e2e', 'src', 'package.json']
+  );
+  const src = frontend.children.find((node) => node.name === 'src');
+  assert.deepEqual(src.children.map((node) => node.name), ['assets', 'app.ts']);
+  assert.equal(treeFunctionCount(frontend), 2);
+  const folders = collectTreeFolderPaths(tree);
+  assert.ok(folders.includes('frontend'));
+  assert.ok(folders.includes('frontend/src/assets'));
+  assert.deepEqual(ancestorFolderPaths('frontend/src/app.ts'), ['frontend', 'frontend/src']);
+  assert.deepEqual(ancestorFolderPaths('frontend/src', true), ['frontend', 'frontend/src']);
+  assert.equal(resolveInlineFolder(tree, 'frontend/src/assets'), 'frontend/src/assets');
+  assert.equal(resolveInlineFolder(tree, 'frontend/src/missing'), 'frontend/src');
+  assert.equal(resolveInlineFolder(tree, 'unknown'), '');
+
+  assert.deepEqual(readExplorerTreeState('scope-a'), { folders: [], files: [], scrollTop: 0 });
+  writeExplorerExpansion('scope-a', ['frontend'], ['frontend/src/app.ts']);
+  writeExplorerScroll('scope-a', 145.4);
+  assert.deepEqual(readExplorerTreeState('scope-a'), {
+    folders: ['frontend'],
+    files: ['frontend/src/app.ts'],
+    scrollTop: 145,
+  });
+  writeExplorerExpansion('scope-a', ['frontend', 'frontend/src'], []);
+  assert.equal(readExplorerTreeState('scope-a').scrollTop, 145);
+  assert.deepEqual(readExplorerTreeState('scope-a').folders, ['frontend', 'frontend/src']);
+  assert.deepEqual(readExplorerTreeState('scope-b').folders, []);
+});
+
 test('languageForPath covers editor formats and env files', () => {
   assert.equal(languageForPath('src/app.tsx'), 'TSX');
   assert.equal(languageForPath('package.json'), 'JSON');
@@ -1238,7 +1297,7 @@ test('repository search modal normalizes matches and is wired from explorer and 
   const api = read('src/files/repoSearchApi.ts');
   const modal = read('src/files/RepoSearchModal.tsx');
   const explorer = read('src/explorer/Explorer.tsx');
-  const searchButton = read('src/explorer/ExplorerSearchButton.tsx');
+  const results = read('src/explorer/ExplorerSearchResults.tsx');
   const menu = read('src/components/AppMenuBar.tsx');
   const shortcuts = read('src/state/shortcuts.ts');
   assert.match(api, /requestJsonDetailed/);
@@ -1250,8 +1309,11 @@ test('repository search modal normalizes matches and is wired from explorer and 
   assert.match(modal, /openMatch\(file\.rows\[0\]\.match\)/);
   assert.match(modal, /searchRepository/);
   assert.match(modal, /useFocusTrap/);
-  assert.match(searchButton, /data-open-repo-search/);
-  assert.match(explorer, /<ExplorerSearchButton/);
+  assert.equal(explorer.includes('ExplorerSearchButton'), false);
+  assert.throws(() => read('src/explorer/ExplorerSearchButton.tsx'));
+  assert.match(explorer, /<ExplorerSearchResults/);
+  assert.match(results, /data-explorer-content-match/);
+  assert.match(results, /searchRepository/);
   assert.match(explorer, /fnscope:open-repo-search/);
   assert.match(explorer, /<RepoSearchModal/);
   assert.match(explorer, /startLine: line, endLine: line/);
@@ -9231,11 +9293,26 @@ test('file management helpers and explorer actions create rename delete across w
   assert.match(workspace, /applyOpenFileRename/);
   assert.match(workspace, /applyOpenFileRemoval/);
   assert.match(workspace, /shouldCloseOpenFile/);
-  const searchButton = read('src/explorer/ExplorerSearchButton.tsx');
-  assert.match(explorer, /data-file-new/);
-  assert.match(explorer, /data-folder-new/);
-  assert.match(searchButton, /data-open-repo-search/);
+  assert.equal(explorer.includes('data-file-new'), false);
+  assert.equal(explorer.includes('data-folder-new'), false);
+  assert.equal(explorer.includes('>New file<'), false);
+  assert.equal(explorer.includes('>New folder<'), false);
   assert.match(explorer, /<FileInlineInput/);
+  assert.match(explorer, /inlineFolder=\{inline\?\.folder \?\? null\}/);
+  assert.match(tree, /inlineInput && inlineKey === node\.path/);
+  assert.match(tree, /inlineKey === ''/);
+  assert.match(tree, /buildExplorerFileTree/);
+  assert.match(tree, /readExplorerTreeState/);
+  assert.match(tree, /writeExplorerExpansion/);
+  assert.match(explorer, /readExplorerTreeState/);
+  assert.match(explorer, /writeExplorerScroll/);
+  assert.match(tree, /selectedId === lastSelected\.current/);
+  const functions = read('src/explorer/FunctionList.tsx');
+  assert.match(functions, /const wasSelected = useRef\(selected\)/);
+  assert.match(functions, /selected && !wasSelected\.current/);
+  assert.match(panel, /showModeSwitch=\{false\}/);
+  assert.match(explorer, /showModeSwitch \?/);
+  assert.match(explorer, /<ExplorerSearchResults/);
   assert.match(explorer, /<ExplorerContextMenu/);
   assert.match(explorer, /<ExplorerDeleteDialog/);
   assert.match(read('src/explorer/ExplorerDeleteDialog.tsx'), /<ConfirmDialog/);
@@ -9250,6 +9327,10 @@ test('file management helpers and explorer actions create rename delete across w
   assert.match(inline, /data-explorer-inline-input/);
   assert.match(inline, /data-file-inline-field/);
   assert.match(inline, /data-file-inline-error/);
+  assert.match(inline, /onBlur=\{commitOnBlur\}/);
+  assert.match(inline, /const commitOnBlur = \(\) => \{/);
+  assert.match(inline, /mode === 'rename' && trimmed === initial\.trim\(\)/);
+  assert.equal(inline.includes('NEW FILE'), false);
   assert.match(inline, /validateNewFilePath/);
   assert.match(inline, /validateNewDirectoryPath/);
   assert.match(inline, /validateRenameTarget/);
@@ -9321,10 +9402,12 @@ test('function rows single-click scope and double-click open the highlighted fil
   assert.match(row, /onDoubleClick=\{\(\) => onOpen\?\.\(fn\.id\)\}/);
   assert.equal(row.includes('onDoubleClick={() => onSelect'), false);
   const tree = read('src/explorer/ModuleTree.tsx');
-  assert.match(tree, /onClick=\{\(\) => onOpenFile\?\.\(file\.path\)\}/);
+  assert.match(tree, /onClick=\{\(\) => onOpenFile\?\.\(node\.path\)\}/);
   assert.match(tree, /onOpen={onOpenFunction}/);
   const explorer = read('src/explorer/Explorer.tsx');
-  assert.match(explorer, /onOpen={onOpenFunction}/);
+  const results = read('src/explorer/ExplorerSearchResults.tsx');
+  assert.match(explorer, /<ExplorerSearchResults/);
+  assert.match(results, /onOpen=\{onOpenFunction\}/);
   const app = read('src/App.tsx');
   assert.match(app, /const openFunctionInEditor = useCallback/);
   assert.match(app, /openFileAt\(fn\.filePath, revealForFunction\(fn\)\)/);

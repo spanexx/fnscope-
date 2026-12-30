@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FilePlus2, FolderPlus, PenLine } from 'lucide-react';
 import {
   joinExplorerPath,
   validateNewDirectoryPath,
@@ -20,6 +19,8 @@ interface FileInlineInputProps {
   existingDirectories: string[];
   onCancel: () => void;
   onSubmit: (path: string) => Promise<boolean>;
+  /** Nested in the target folder row instead of the top explorer banner. */
+  embedded?: boolean;
 }
 
 /** Zed-style inline name input rendered inside the sidebar instead of a modal. */
@@ -32,6 +33,7 @@ export default function FileInlineInput({
   existingDirectories,
   onCancel,
   onSubmit,
+  embedded = false,
 }: FileInlineInputProps) {
   const [value, setValue] = useState(initial);
   const [error, setError] = useState<string | null>(null);
@@ -54,31 +56,39 @@ export default function FileInlineInput({
           : validateNewFilePath(joined, existingPaths);
     if (!checked.ok) {
       setError(checked.message);
+      inputRef.current?.focus();
       return;
     }
     setBusy(true);
     setError(null);
     const accepted = await onSubmit(checked.path);
     setBusy(false);
-    if (!accepted) setError(`Could not save ${checked.path}.`);
+    if (!accepted) {
+      setError(`Could not save ${checked.path}.`);
+      inputRef.current?.focus();
+    }
+  };
+
+  const commitOnBlur = () => {
+    if (busy) return;
+    const trimmed = value.trim();
+    if (!trimmed || (mode === 'rename' && trimmed === initial.trim())) {
+      onCancel();
+      return;
+    }
+    void submit();
   };
 
   const title = mode === 'rename' ? 'Rename' : mode === 'folder' ? 'New folder' : 'New file';
-  const Icon = mode === 'rename' ? PenLine : mode === 'folder' ? FolderPlus : FilePlus2;
   return (
     <div
       data-explorer-inline-input={mode}
-      className="border-b border-accent/30 bg-panel/90 px-3 py-2"
+      className={
+        embedded
+          ? 'rounded-md border border-accent/35 bg-panel/80 p-1'
+          : 'border-b border-accent/30 bg-panel/90 px-2 py-1.5'
+      }
     >
-      <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.1em] text-faint">
-        <Icon className="h-3 w-3 text-accent" aria-hidden="true" />
-        <span>{title}</span>
-        {folder && mode !== 'rename' ? (
-          <span className="truncate font-mono normal-case tracking-normal text-muted">
-            in {folder}/
-          </span>
-        ) : null}
-      </div>
       <input
         ref={inputRef}
         aria-label={title}
@@ -88,6 +98,7 @@ export default function FileInlineInput({
           setValue(event.target.value);
           if (error) setError(null);
         }}
+        onBlur={commitOnBlur}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault();
@@ -102,7 +113,7 @@ export default function FileInlineInput({
         disabled={busy}
         autoComplete="off"
         spellCheck={false}
-        className="mt-1.5 h-8 w-full rounded-md border border-accent/50 bg-surface px-2 font-mono text-[12.5px] text-ink placeholder:text-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/30 disabled:opacity-50"
+        className="h-8 w-full rounded border border-accent/50 bg-surface px-2 font-mono text-[12.5px] text-ink placeholder:text-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/30 disabled:opacity-50"
       />
       {error ? (
         <p role="alert" data-file-inline-error className="mt-1.5 text-[11.5px] text-err">
