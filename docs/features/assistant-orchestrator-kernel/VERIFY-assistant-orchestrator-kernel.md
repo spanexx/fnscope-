@@ -44,3 +44,11 @@ must be recorded here; a passing unit test alone is not enough for UI/runtime cl
   permission, timeout, cancellation and SDK tests remain green after the persistent worker change).
 - `bash scripts/check-culture.sh` → `CULTURE_OK`; `bash scripts/check-modularity.sh` →
   `MODULARITY_OK: scanned 819 files, 58 debt entries` (code_mode ceiling tightened 2592 → 2577).
+
+### Slice 4 — chat scroll physics & orchestrator UI (branch `feat/assistant-chat-ui`)
+
+- `npm --prefix ui test` → **269 passed, 0 failed** (scrollLockState lock/jump/alert assertions;
+  source assertions for question options, suspended-turn card, wait strip, orchestrator tool card).
+- `bash ui/build.sh` → rebuilt `ui/dist` (2,785,118 bytes total); `npm --prefix ui run check` →
+  `UI_CHECK_OK (324 source files)`.
+- `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 821 files, 58 debt entries`.

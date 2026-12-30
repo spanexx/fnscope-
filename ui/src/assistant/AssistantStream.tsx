@@ -45,6 +45,7 @@ import {
   type ScopeFileChange,
 } from './agentEvents';
 import { terminalChipData, type ActionChipStatus } from './actions';
+import { OrchestratorToolCard } from './OrchestratorCards';
 import type { ExecutionScopeMeta } from './scopes';
 import type { Turn } from './AssistantProvider';
 
@@ -203,7 +204,6 @@ function SearchHits({ run }: { run: SearchRun }) {
     </ul>
   );
 }
-
 /** Grep row: muted verb, dim scope, monospace pattern, neutral match pill. */
 function SearchRow({
   step,
@@ -271,7 +271,6 @@ function SearchRow({
     </li>
   );
 }
-
 function DiffSegmentSpans({
   segments,
   kind,
@@ -983,6 +982,7 @@ function StepRow({
       </li>
     );
   }
+  if (step.tool && (step.tool.startsWith('wait.') || step.tool.startsWith('agent.') || step.tool === 'question.ask')) return <OrchestratorToolCard step={step} />;
   return (
     <ToolRow
       step={step}

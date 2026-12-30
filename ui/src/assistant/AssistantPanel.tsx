@@ -85,7 +85,8 @@ import {
   exportSessionFilename,
   renderSessionMarkdown,
 } from './exportSession';
-import { isNearBottom, scrollElementIntoViewInList } from './scroll';
+import { scrollElementIntoViewInList, scrollLockState } from './scroll';
+import { PendingQuestionsPanel, SuspendedTurnsCard, WaitStrip } from './OrchestratorCards';
 import { useAssistantClickAway } from './useAssistantClickAway';
 export interface AssistantPanelProps {
   /** Whether the persistent right dock is visible. */
@@ -225,9 +226,8 @@ export default function AssistantPanel({
   const [savingToolMode, setSavingToolMode] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [panelWidth, setPanelWidth] = useState(0);
-  const [showJump, setShowJump] = useState(false);
+  const [showJump, setShowJump] = useState(false); const [jumpAlert, setJumpAlert] = useState(false);
   const activityPingAt = useRef(0);
-
   const viewingSession = viewingSessionId
     ? sessions.find((row) => row.id === viewingSessionId)
     : undefined;
@@ -650,8 +650,7 @@ export default function AssistantPanel({
   // newest turn, including when hydration lands after the first paint.
   useEffect(() => {
     if (!open) return undefined;
-    stickToBottom.current = true;
-    setShowJump(false);
+    stickToBottom.current = true; setShowJump(false); setJumpAlert(false);
     scrollToBottom();
     const timer = window.setTimeout(() => {
       if (stickToBottom.current) scrollToBottom();
@@ -694,7 +693,7 @@ export default function AssistantPanel({
       if (pendingKey) stickToBottom.current = true;
       lastPendingKey.current = pendingKey;
     }
-    if (!stickToBottom.current) return;
+    if (!stickToBottom.current) { if (busy) setJumpAlert(true); return; }
     scrollToBottom();
     if (settleTimer.current) window.clearTimeout(settleTimer.current);
     settleTimer.current = window.setTimeout(() => {
@@ -734,18 +733,13 @@ export default function AssistantPanel({
   const latestSeq = latestArchivedSeq(turns);
 
   const handleListScroll = () => {
-    const list = listRef.current;
-    if (!list) return;
-    const near = isNearBottom(list);
-    stickToBottom.current = near;
-    const remaining = list.scrollHeight - list.scrollTop - list.clientHeight;
-    setShowJump(!near && remaining > 80);
+    const list = listRef.current; if (!list) return;
+    const next = scrollLockState(list, busy);
+    stickToBottom.current = next.locked; setShowJump(next.showJump); setJumpAlert(next.alert);
   };
 
   const jumpToBottom = () => {
-    stickToBottom.current = true;
-    setShowJump(false);
-    scrollToBottom(true);
+    stickToBottom.current = true; setShowJump(false); setJumpAlert(false); scrollToBottom(true);
   };
 
   /** Opens the Blueprint Issues modal and loads an inspection when needed. */
@@ -1223,6 +1217,7 @@ export default function AssistantPanel({
                 </p>
               ) : null}
 
+              {scope ? <SuspendedTurnsCard scope={scope} /> : null}
               {turns.map((turn) => renderTurn(turn, scopes.get(turn.id)))}
 
               {busy &&
@@ -1272,17 +1267,22 @@ export default function AssistantPanel({
         </div>
       </div>
 
+      <WaitStrip scope={scope} />
+      <PendingQuestionsPanel scope={scope} />
       {showJump ? (
         <div className="flex shrink-0 justify-center py-0.5" data-jump-slot>
           <button
             type="button"
             data-jump-bottom
+            data-jump-alert={jumpAlert ? 'true' : 'false'}
             onClick={jumpToBottom}
             aria-label="Jump to the latest message"
             title="Jump to the latest message"
-            className="grid h-8 w-8 place-items-center rounded-full border border-line-strong bg-panel text-muted shadow-lg transition-colors hover:border-accent/50 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line-strong bg-panel px-3 text-[11.5px] font-medium text-muted shadow-lg transition-colors hover:border-accent/50 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
-            <ArrowDown className="h-4 w-4" aria-hidden="true" />
+            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+            Jump to latest
+            {jumpAlert ? <span data-jump-streaming-dot className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent motion-reduce:animate-none" aria-label="New output is streaming" /> : null}
           </button>
         </div>
       ) : null}

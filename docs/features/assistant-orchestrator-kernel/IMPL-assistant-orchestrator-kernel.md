@@ -50,3 +50,8 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
   `agent/code_repl.rs` session-scoped QuickJS interpreter with globalThis declaration hoisting,
   persisted `repl_snapshots` and a warm worker map. `code_mode.rs` moved the persistent-context
   helper into the new module to stay under its debt ceiling; the REPL test lives in its own file.
+- 2026-12-31 (slice 4): UI scroll lock now goes through pure `scrollLockState`; the Jump pill
+  shows "Jump to latest" plus a streaming dot; new `assistant/OrchestratorCards.tsx` +
+  `assistant/orchestratorApi.ts` render durable questions (options + free text), active waits,
+  restart-suspended turns (Resume/Discard) and collapsible wait/agent/question tool cards.
+  `AssistantPanel` is wired without growing its debt ceiling; `ui/dist` rebuilt.

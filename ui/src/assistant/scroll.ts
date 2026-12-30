@@ -24,6 +24,18 @@ export function distanceFromBottom(metrics: ScrollMetrics): number {
   return Math.max(0, metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight);
 }
 
+/** Position-based lock decision shared by scroll handling and the jump pill. */
+export function scrollLockState(
+  metrics: ScrollMetrics,
+  streaming = false,
+  threshold = STICK_THRESHOLD_PX
+): { locked: boolean; showJump: boolean; alert: boolean } {
+  const distance = distanceFromBottom(metrics);
+  const locked = isNearBottom(metrics, threshold);
+  const showJump = !locked && distance > 80;
+  return { locked, showJump, alert: streaming && showJump };
+}
+
 /**
  * Centers one transcript row inside its own list scroller without scrolling
  * ancestor panels (scrollIntoView can shift an overflow-hidden dock upward).

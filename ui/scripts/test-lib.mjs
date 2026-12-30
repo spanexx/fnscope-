@@ -507,7 +507,7 @@ const {
   exportSessionFilename,
   renderSessionMarkdown,
 } = await bundle('src/assistant/exportSession.ts', 'assistant-session-export');
-const { distanceFromBottom, isNearBottom } = await bundle(
+const { distanceFromBottom, isNearBottom, scrollLockState } = await bundle(
   'src/assistant/scroll.ts',
   'assistant-scroll'
 );
@@ -3789,6 +3789,21 @@ test('thread scroll follows only near the bottom', () => {  assert.equal(isNearB
   assert.equal(isNearBottom({ scrollTop: 800, scrollHeight: 1000, clientHeight: 100 }), false);
   assert.equal(distanceFromBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), 0);
   assert.equal(distanceFromBottom({ scrollTop: 10, scrollHeight: 1000, clientHeight: 100 }), 890);
+  assert.deepEqual(scrollLockState({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }, true), {
+    locked: true,
+    showJump: false,
+    alert: false,
+  });
+  assert.deepEqual(scrollLockState({ scrollTop: 10, scrollHeight: 1000, clientHeight: 100 }, true), {
+    locked: false,
+    showJump: true,
+    alert: true,
+  });
+  assert.deepEqual(scrollLockState({ scrollTop: 10, scrollHeight: 1000, clientHeight: 100 }, false), {
+    locked: false,
+    showJump: true,
+    alert: false,
+  });
 });
 
 test('the AI header pill collapses the old badges into one honest state', () => {
@@ -10498,6 +10513,18 @@ test('assistant UI upgrade source keeps the header popover, modal guards and res
   assert.match(panel, /LiveStatusStrip/);
   assert.match(panel, /assistant-col/);
   assert.match(panel, /data-jump-bottom/);
+  assert.match(panel, /data-jump-alert/);
+  assert.match(panel, /Jump to latest/);
+  assert.match(panel, /PendingQuestionsPanel/);
+  assert.match(panel, /SuspendedTurnsCard/);
+  assert.match(panel, /WaitStrip/);
+  assert.match(stream, /OrchestratorToolCard/);
+  const cards = read('src/assistant/OrchestratorCards.tsx');
+  assert.match(cards, /data-pending-questions/);
+  assert.match(cards, /data-question-option/);
+  assert.match(cards, /data-suspended-turns/);
+  assert.match(cards, /data-orchestrator-card/);
+  assert.match(cards, /data-wait-strip/);
   assert.match(panel, /RAIL_BREAKPOINT = 900/);
   assert.match(panel, /wide \? 'hidden' : 'flex shrink-0'/);
   assert.match(panel, /onMoveToBackground/);
