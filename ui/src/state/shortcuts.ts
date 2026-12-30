@@ -30,6 +30,7 @@ export const SHORTCUT_CATALOG: readonly ShortcutDefinition[] = [
   { id: 'repo-search', keys: 'Mod+Shift+F', label: 'Search in repository', group: 'General' },
   { id: 'explorer', keys: 'Mod+Shift+E', label: 'Toggle the explorer', group: 'General' },
   { id: 'new-project', keys: 'Mod+Shift+N', label: 'New project', group: 'General' },
+  { id: 'new-file', keys: 'Mod+N', label: 'New file in the explorer', group: 'General' },
   { id: 'open-folder', keys: 'Mod+O', label: 'Open a folder', group: 'General' },
   { id: 'terminal', keys: 'Mod+J', label: 'Toggle the terminal', group: 'General' },
   { id: 'assistant', keys: 'Mod+Shift+A', label: 'Toggle the assistant', group: 'General' },
@@ -41,13 +42,14 @@ export const SHORTCUT_CATALOG: readonly ShortcutDefinition[] = [
   { id: 'back', keys: 'Alt+Left', label: 'Back in call path', group: 'Navigation' },
   { id: 'escape', keys: 'Esc', label: 'Close popover, menu or drawer', group: 'Navigation' },
   { id: 'save', keys: 'Mod+S', label: 'Save the open file', group: 'Editor' },
+  { id: 'save-as', keys: 'Mod+Shift+S', label: 'Save the open file to another location', group: 'Editor' },
   { id: 'quote', keys: 'Mod+Shift+L', label: 'Quote selected lines to the assistant', group: 'Editor' },
   { id: 'run', keys: 'Mod+Enter', label: 'Run the selected function', group: 'Assistant' },
   { id: 'background', keys: 'Mod+B', label: 'Move a running assistant turn to the background', group: 'Assistant' },
   { id: 'terminal-ctrlc', keys: 'Ctrl+C', label: 'Interrupt the running command', group: 'Terminal' },
   { id: 'terminal-clear', keys: 'Ctrl+L', label: 'Clear the Commands terminal log', group: 'Terminal' },
-  { id: 'terminal-complete', keys: 'Tab', label: 'Complete the highlighted suggestion', group: 'Terminal' },
-  { id: 'terminal-history', keys: 'Up/Down', label: 'Move through suggestions and history', group: 'Terminal' },
+  { id: 'terminal-complete', keys: 'Tab', label: 'Complete a path or command', group: 'Terminal' },
+  { id: 'terminal-history', keys: 'Up/Down', label: 'Move through command history', group: 'Terminal' },
 ];
 
 /** Formats a shortcut token list for the current platform. */

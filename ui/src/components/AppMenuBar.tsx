@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { isDesktopShell } from '../platform/desktop';
-import { shortcutLabel } from '../state/shortcuts';
+import { isTypingTarget, shortcutLabel } from '../state/shortcuts';
 import type { ViewId } from '../types/index';
 
 interface AppMenuBarProps {
@@ -39,8 +39,13 @@ const VIEW_OPTIONS: Array<{ id: ViewId; label: string; shortcut: string }> = [
 ];
 
 /** Sends a menu command to the mounted editor (save / quote selection). */
-function dispatchEditorCommand(command: 'save' | 'quote'): void {
+function dispatchEditorCommand(command: 'save' | 'save-as' | 'quote'): void {
   window.dispatchEvent(new CustomEvent('fnscope:editor-menu', { detail: command }));
+}
+
+/** Opens the explorer's inline file/folder name input. */
+function dispatchExplorerNew(kind: 'file' | 'folder'): void {
+  window.dispatchEvent(new CustomEvent(`fnscope:explorer-new-${kind}`));
 }
 
 /** Opens the repository keyword search modal via the explorer listener. */
@@ -142,6 +147,18 @@ export default function AppMenuBar({
         onNewProject();
         return;
       }
+      if (command && !event.altKey && !event.shiftKey && key === 'n' && !isTypingTarget(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        dispatchExplorerNew('file');
+        return;
+      }
+      if (event.altKey && !command && key === 'n' && !isTypingTarget(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        dispatchExplorerNew('folder');
+        return;
+      }
       if (command && !event.altKey && !event.shiftKey && key === 'o' && desktop) {
         event.preventDefault();
         event.stopPropagation();
@@ -191,6 +208,25 @@ export default function AppMenuBar({
               label: 'Save active file',
               shortcut: 'Mod+S',
               onSelect: () => dispatchEditorCommand('save'),
+            },
+            {
+              id: 'save-file-as',
+              label: 'Save active file as…',
+              shortcut: 'Mod+Shift+S',
+              onSelect: () => dispatchEditorCommand('save-as'),
+            },
+            { id: 'file-sep-2', separator: true },
+            {
+              id: 'new-file',
+              label: 'New file in explorer',
+              shortcut: 'Mod+N',
+              onSelect: () => dispatchExplorerNew('file'),
+            },
+            {
+              id: 'new-folder',
+              label: 'New folder in explorer',
+              shortcut: 'Alt+N',
+              onSelect: () => dispatchExplorerNew('folder'),
             },
           ] as MenuItem[],
         },

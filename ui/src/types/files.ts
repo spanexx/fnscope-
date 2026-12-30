@@ -16,6 +16,8 @@ export interface ScopeFileEntry {
 export interface ScopeFilesResponse {
   ok: boolean;
   files: ScopeFileEntry[];
+  /** All workspace directories, including empty folders, forward-slash paths. */
+  directories: string[];
   truncated: boolean;
 }
 

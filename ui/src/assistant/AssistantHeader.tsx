@@ -30,7 +30,6 @@ import {
   sessionRowTitle,
 } from './header';
 import { sessionKindLabel, sessionStatusLabel } from './sessionViewer';
-
 export interface AssistantHeaderProps {
   /** `target · project` parts; the target is never shortened by a pill. */
   headerLabel: { target: string; project: string; full: string };
@@ -68,7 +67,6 @@ export interface AssistantHeaderProps {
   inspecting: boolean;
   onInspect(): void;
 }
-
 const STRIP_TONE: Record<ReturnType<typeof blueprintStripSummary>['tone'], string> = {
   muted: 'text-muted',
   accent: 'text-accent',
@@ -215,21 +213,23 @@ export default function AssistantHeader({
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <IconButton
-            label={detachLabel}
-            size="sm" hidden={panelMode === 'window'}
-            disabled={!detachAction}
-            onClick={detachAction}
-            title={
-              detachAction
-                ? canPopOut && onPopOut
-                  ? 'Detach into a native window'
-                  : 'Float the assistant over the canvas'
-                : 'Close the separate window to detach again'
-            }
-          >
-            <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </IconButton>
+          {panelMode !== 'window' ? (
+            <IconButton
+              label={detachLabel}
+              size="sm"
+              disabled={!detachAction}
+              onClick={detachAction}
+              title={
+                detachAction
+                  ? canPopOut && onPopOut
+                    ? 'Detach into a native window'
+                    : 'Float the assistant over the canvas'
+                  : 'Close the separate window to detach again'
+              }
+            >
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
+          ) : null}
           <IconButton label="Close assistant" size="sm" onClick={onClose}>
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </IconButton>

@@ -241,3 +241,48 @@ pub(crate) fn list_scope_files_sync(root: &Path) -> (Vec<ScopeFileEntry>, bool) 
     out.sort_by(|left, right| left.path.cmp(&right.path));
     (out, truncated)
 }
+
+fn walk_directories(dir: &Path, root: &Path, out: &mut Vec<String>, depth: usize) {
+    let Ok(reader) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = reader.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() || !kind.is_dir() || depth >= MAX_WALK_DEPTH {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if IGNORED_DIRS.contains(&name.as_str())
+            || name.starts_with(".fnscope-tmp-")
+            || name.starts_with(".fnscope-bak-")
+        {
+            continue;
+        }
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.push(relative);
+        if out.len() >= MAX_LISTED_FILES {
+            return;
+        }
+        walk_directories(&path, root, out, depth + 1);
+        if out.len() >= MAX_LISTED_FILES {
+            return;
+        }
+    }
+}
+
+/// Walks a project root and returns sorted directory paths, including empty folders.
+pub(crate) fn list_scope_directories_sync(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    walk_directories(root, root, &mut out, 0);
+    out.sort();
+    out
+}

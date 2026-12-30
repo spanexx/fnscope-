@@ -81,7 +81,7 @@ export default function LoadTab({ tabs, endpoints, authProfiles, variables, base
 
   return (
     <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: `${cols.left}px minmax(0,1fr)` }} data-load-tab>
-      <aside className="api-rail relative flex min-h-0 flex-col gap-3 overflow-y-auto p-3.5" data-load-sidebar>
+      <aside className="api-rail relative flex min-h-0 flex-col gap-3 overflow-y-auto overflow-x-hidden p-3.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-load-sidebar>
         {tabs}
         <div className="flex items-start gap-2.5 rounded-xl border border-line bg-panel/70 p-3">
           <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[9px] border border-accent/30 bg-accent/10 text-accent">

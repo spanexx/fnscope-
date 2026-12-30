@@ -1,9 +1,3 @@
-use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
-
 use crate::*;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
@@ -24,18 +18,21 @@ use fnscope_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tokio_stream::StreamExt as _;
-
 /// Builds the complete route table with state attached, so tests need no socket.
 pub fn router(config: ServerConfig) -> Router {
     let workspace =
         workspace::WorkspaceConfig::single(config.manifest_path, config.bind, config.invoke_mode);
     workspace::workspace_router(workspace)
 }
-
 /// Builds the shared route table for a workspace-backed state.
 pub(crate) fn build_router(state: Arc<AppState>) -> Router {
     session::resume_pending_inboxes(&state);
@@ -189,8 +186,11 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}/breadcrumbs", get(scoped_breadcrumbs))
         .route(
             "/api/scopes/{id}/files",
-            get(list_scope_files).post(create_scope_file),
+            get(list_scope_files)
+                .post(create_scope_file)
+                .layer(DefaultBodyLimit::max(FILE_SAVE_BODY_LIMIT_BYTES)),
         )
+        .route("/api/scopes/{id}/folders", post(create_scope_folder))
         .route("/api/scopes/{id}/search", get(search_scope_files))
         .route(
             "/api/scopes/{id}/file",

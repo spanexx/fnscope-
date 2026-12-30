@@ -15,6 +15,7 @@ interface FileEditorSurfaceProps {
   openFile: string;
   graph: FnGraph | null;
   files: ScopeFileEntry[];
+  directories?: string[];
   filesTruncated: boolean;
   selectedId: string | null;
   reveal?: EditorReveal | null;
@@ -28,6 +29,7 @@ interface FileEditorSurfaceProps {
   onOpenFunction: (id: string) => void;
   onOpenFile: (path: string) => void;
   onCreateFile?: (path: string, content: string) => Promise<boolean>;
+  onCreateFolder?: (path: string) => Promise<boolean>;
   onRenameFile?: (path: string, newPath: string) => Promise<boolean>;
   onDeleteFile?: (path: string) => Promise<boolean>;
   onDirtyChange: (dirty: boolean) => void;
@@ -43,6 +45,7 @@ export default function FileEditorSurface({
   openFile,
   graph,
   files,
+  directories = [],
   filesTruncated,
   selectedId,
   reveal = null,
@@ -56,6 +59,7 @@ export default function FileEditorSurface({
   onOpenFunction,
   onOpenFile,
   onCreateFile,
+  onCreateFolder,
   onRenameFile,
   onDeleteFile,
   onDirtyChange,
@@ -106,6 +110,9 @@ export default function FileEditorSurface({
       onClose={onClose}
       onFocusNode={() => onFocusNode('file', openFile)}
       onDirtyChange={onDirtyChange}
+      onRenameSuggested={
+        onRenameFile ? (nextPath) => onRenameFile(openFile, nextPath) : undefined
+      }
     />
   );
   if (!detached) return editor;
@@ -114,6 +121,7 @@ export default function FileEditorSurface({
       scope={scope}
       graph={graph}
       files={files}
+      directories={directories}
       filesTruncated={filesTruncated}
       selectedId={selectedId}
       openFile={openFile}
@@ -121,6 +129,7 @@ export default function FileEditorSurface({
       onOpenFunction={onOpenFunction}
       onOpenFile={onOpenFile}
       onCreateFile={onCreateFile}
+      onCreateFolder={onCreateFolder}
       onRenameFile={onRenameFile}
       onDeleteFile={onDeleteFile}
     >

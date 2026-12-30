@@ -10,9 +10,9 @@ export const HELP_DOCUMENT: TerminalDocument = {
       entries: [
         { key: 'Ctrl+J', value: 'Toggle this terminal' },
         { key: 'Ctrl+L', value: 'Clear the log (same as clear / cls)' },
-        { key: 'Tab', value: 'Complete the highlighted suggestion' },
+        { key: 'Tab', value: 'Complete a path or command' },
         { key: 'Enter', value: 'Run exactly what you typed' },
-        { key: 'Up / Down', value: 'Move through suggestions, then history' },
+        { key: 'Up / Down', value: 'Move through command history' },
         { key: 'Maximize', value: 'Expand the terminal to the workspace view' },
       ],
     },

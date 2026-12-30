@@ -325,11 +325,9 @@ export default function LiveOperatorHud({
           className={`absolute ${panel.placeBelow ? 'top-[52px]' : 'bottom-0'} ${sideClass} flex flex-col gap-2`}
           style={{ width: panel.width, maxHeight: panel.maxHeight }}
         >
-          <HudWidthHandle
-            alignRight={panel.alignRight}
+          <HudWidthHandle alignRight={panel.alignRight} value={widthResize.width} onKeyAdjust={widthResize.adjust}
             onPointerDown={(event) => widthResize.begin(event, panel.width, panel.alignRight)}
-            onDoubleClick={widthResize.reset}
-          />
+            onDoubleClick={widthResize.reset} />
           {hasUpperContent ? (
             <div
               data-live-operator-content

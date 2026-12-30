@@ -18,6 +18,8 @@ interface ModuleTreeProps {
   onOpenFile?: (path: string) => void;
   onRenameFile?: (path: string) => void;
   onDeleteFile?: (path: string) => void;
+  directories?: string[];
+  treeAction?: { seq: number; kind: 'expand' | 'collapse' } | null;
 }
 
 /**
@@ -36,10 +38,22 @@ export default function ModuleTree({
   onOpenFile,
   onRenameFile,
   onDeleteFile,
+  directories = [],
+  treeAction = null,
 }: ModuleTreeProps) {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
-  const tree = useMemo(() => buildModuleTree(graph.functions || [], 1, files), [graph, files]);
+  const tree = useMemo(
+    () => buildModuleTree(graph.functions || [], 1, files, directories),
+    [graph, files, directories]
+  );
+
+  useEffect(() => {
+    if (!treeAction) return;
+    setExpandedGroups(
+      treeAction.kind === 'expand' ? new Set(tree.map((group) => group.key)) : new Set()
+    );
+  }, [treeAction, tree]);
 
   const locations = useMemo(() => {
     const map = new Map<string, { group: string; file: string }>();
@@ -100,6 +114,7 @@ export default function ModuleTree({
           <div key={group.key}>
             <button
               type="button"
+              data-folder-row={group.key}
               aria-expanded={open}
               onClick={() => toggle(setExpandedGroups, group.key)}
               className="flex w-full items-center gap-1.5 px-2.5 py-2 text-left transition-colors hover:bg-wash focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 motion-reduce:transition-none"

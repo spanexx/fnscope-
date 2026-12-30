@@ -44,7 +44,7 @@ export default function FileEditorQuoteAction({
         aria-label="Add comment to quote"
         maxLength={500}
         spellCheck={false}
-        className="h-6 w-[150px] min-w-0 rounded-md border border-line bg-panel px-1.5 text-[10.5px] text-ink placeholder:text-faint focus:border-accent/60 focus:outline-none focus:ring-1 focus:ring-accent/20"
+        className="h-6 w-[250px] min-w-0 rounded-md border border-line bg-panel px-1.5 text-[10.5px] text-ink placeholder:text-faint focus:border-accent/60 focus:outline-none focus:ring-1 focus:ring-accent/20"
       />
       <button
         type="button"

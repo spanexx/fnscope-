@@ -208,3 +208,16 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   initial 200 content GET and DELETE in network log, file gone, editor closed, zero console
   errors. Gates: `npm --prefix ui test` → 266 pass, 0 fail; `npm --prefix ui run check` →
   `UI_CHECK_OK (313 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (796 files, 59 entries).
+
+## 2026-12-30 — inline explorer creation and critic fixes
+
+- UI tests cover inline path joining/validation, folder collision rules, language suggestions,
+  inline Explorer wiring, context menu items and folder route/API (`npm --prefix ui test` →
+  266 pass, 0 fail); `npm --prefix ui run check` → `UI_CHECK_OK (319 source files)`;
+  `bash ui/build.sh`; `bash scripts/check-modularity.sh` → `MODULARITY_OK (802 files, 59 debt
+  entries)`; `bash scripts/check-culture.sh` → `CULTURE_OK`.
+- Rust: `cargo fmt --all -- --check`; `cargo test -p fnscope-server part25 -- --test-threads=1`
+  → 2 passed (folder create/conflict/escape/directories list in the file-route test).
+- Browser retest after rebuild: inline New File input creates `sdk` (no extension) on Enter,
+  New Folder creates `src/newfolder`, context menu lists New File/New Folder/Copy/Expand,
+  no modal; script-like extension hint appears when content is typed.

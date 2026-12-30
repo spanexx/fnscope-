@@ -366,3 +366,26 @@ opensrc entry and IMPL update.
   paths (`holdFilePaths`/`isFilePathHeld`); `useFileWorkspace` releases them in `finally`, and
   `FileEditor.checkExternal` skips held paths. `FileEditor` stays at its 450-line cap via the
   single-line guard. Added a unit/source test and browser retest (no 404, clean console).
+
+### 2026-12-30 — inline explorer creation, folders, context menu and critic fixes
+
+- Removed `FileActionDialog`; new `explorer/FileInlineInput.tsx` renders the naming input in the
+  sidebar for file/folder/rename, `ExplorerContextMenu.tsx` provides the right-click menu,
+  `ExplorerDeleteDialog.tsx` keeps delete confirmation, and `ExplorerSearchButton.tsx` keeps the
+  repo-search trigger. `Explorer.tsx` accepts `directories`/`onCreateFolder` and wires inline
+  submit (create file with empty content, folder, rename) plus copy/expand/collapse actions.
+- `file_mutation_routes.rs` adds `create_scope_folder`; `file_scan.rs` adds
+  `list_scope_directories_sync` and `file_routes.rs` returns `directories`; `useFileWorkspace`
+  stores directories and exposes `createFolder`; `fileApi.ts` adds `createScopeFolder`.
+  `grouping.ts` renders empty folders as groups; `ModuleTree.tsx` handles folder rows and
+  expand/collapse-all actions.
+- `files/languageSuggestion.ts` detects TypeScript/Python/JavaScript/Rust content in
+  extensionless files; `components/FileEditorLanguageHint.tsx` offers the rename in the editor.
+  `files/saveAs.ts` implements Save As (`Ctrl/Cmd+Shift+S`, File menu, editor bridge).
+- Code-review critic fixes: Live Operator HUD is gated out of detached panel windows
+  (`!PANEL_WINDOW`), remote quote delivery no longer reveals the HUD, API workbench overlay
+  sits above the HUD (`z-[130]`), AssistantHeader omits the detach button in panel windows
+  instead of relying on `hidden`, shortcut help/terminal help drop the removed suggestion
+  popup copy, LoadTab hides horizontal scroll, quote comment input widened to 250px, delete
+  confirmations use danger styling, and the Live Operator width handle supports keyboard
+  arrows + ignores non-drag clicks.

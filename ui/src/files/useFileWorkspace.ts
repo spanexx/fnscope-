@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createScopeFile,
+  createScopeFolder,
   deleteScopeFile,
   fetchScopeFiles,
   renameScopeFile,
@@ -30,6 +31,7 @@ interface UseFileWorkspaceOptions {
 /** Owns the file list, open path, dirty guard and external-change ticks. */
 export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorkspaceOptions) {
   const [files, setFiles] = useState<ScopeFileEntry[]>([]);
+  const [directories, setDirectories] = useState<string[]>([]);
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [openFile, setOpenFile] = useState<string | null>(null);
   const [editorReveal, setEditorReveal] = useState<EditorReveal | null>(null);
@@ -50,6 +52,7 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
     const target = scopeIdRef.current;
     if (!target) {
       setFiles([]);
+      setDirectories([]);
       return;
     }
     const request = ++requestRef.current;
@@ -57,11 +60,13 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
       .then((result) => {
         if (scopeIdRef.current !== target || request !== requestRef.current) return;
         setFiles(result.files);
+        setDirectories(result.directories);
         setFilesTruncated(result.truncated);
       })
       .catch(() => {
         if (request !== requestRef.current) return;
         setFiles([]);
+        setDirectories([]);
         setFilesTruncated(false);
       });
   }, []);
@@ -93,6 +98,7 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
     setOpenFile(null);
     setEditorReveal(null);
     setFiles([]);
+    setDirectories([]);
     setFilesTruncated(false);
     refreshFiles();
   }, [scopeId, refreshFiles]);
@@ -227,6 +233,23 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
     [notifyFileChange, openFileAt]
   );
 
+  const createFolder = useCallback(
+    async (path: string) => {
+      const target = scopeIdRef.current;
+      if (!target) return false;
+      try {
+        const created = await createScopeFolder(target, path);
+        refreshFiles();
+        onNotifyRef.current?.(`Created folder ${created.path}`, 'success');
+        return true;
+      } catch (caught) {
+        onNotifyRef.current?.(errorMessage(caught), 'error');
+        return false;
+      }
+    },
+    [refreshFiles]
+  );
+
   const renameFile = useCallback(
     async (path: string, newPath: string) => {
       const target = scopeIdRef.current;
@@ -302,6 +325,7 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
 
   return {
     files,
+    directories,
     filesTruncated,
     openFile,
     editorReveal,
@@ -314,6 +338,7 @@ export function useFileWorkspace({ scopeId, onOpenFile, onNotify }: UseFileWorks
     setFileDirty,
     notifyWorkspacePaths,
     createFile,
+    createFolder,
     renameFile,
     deleteFile,
   };

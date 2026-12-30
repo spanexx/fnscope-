@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { clampHudPanelWidth } from './hud';
+import { HUD_PANEL_MAX_RESIZE, HUD_PANEL_MIN_RESIZE, clampHudPanelWidth } from './hud';
 
 export const HUD_WIDTH_STORAGE_KEY = 'fnscope.liveOperatorPanelWidth';
 
@@ -25,6 +25,7 @@ function persistWidth(width: number): void {
 export function useHudWidthResize(autoWidth: number): {
   width: number;
   begin: (event: React.PointerEvent<HTMLElement>, startWidth: number, alignRight: boolean) => void;
+  adjust: (delta: number) => void;
   reset: () => void;
 } {
   const [savedWidth, setSavedWidth] = useState(readSavedWidth);
@@ -43,12 +44,15 @@ export function useHudWidthResize(autoWidth: number): {
     event.stopPropagation();
     cleanupRef.current?.();
     const startX = event.clientX;
-    let next = clampHudPanelWidth(startWidth);
+    let next = 0;
+    let moved = false;
     const move = (moveEvent: PointerEvent) => {
       const wanted = alignRight
         ? startWidth + (startX - moveEvent.clientX)
         : startWidth + (moveEvent.clientX - startX);
+      if (Math.abs(moveEvent.clientX - startX) === 0) return;
       next = clampHudPanelWidth(wanted);
+      moved = true;
       setResizingWidth(next);
     };
     const cleanup = () => {
@@ -60,6 +64,7 @@ export function useHudWidthResize(autoWidth: number): {
     const finish = () => {
       cleanup();
       setResizingWidth(null);
+      if (!moved) return;
       setSavedWidth(next);
       persistWidth(next);
     };
@@ -73,33 +78,60 @@ export function useHudWidthResize(autoWidth: number): {
     window.addEventListener('pointercancel', cancel);
   };
 
+  const adjust = (delta: number) => {
+    const next = clampHudPanelWidth(width + delta);
+    setSavedWidth(next);
+    persistWidth(next);
+  };
+
   const reset = () => {
     setResizingWidth(null);
     setSavedWidth(0);
     persistWidth(0);
   };
 
-  return { width, begin, reset };
+  return { width, begin, adjust, reset };
 }
 
 interface HudWidthHandleProps {
   alignRight: boolean;
+  value: number;
+  onKeyAdjust: (delta: number) => void;
   onPointerDown: React.PointerEventHandler<HTMLDivElement>;
   onDoubleClick: React.MouseEventHandler<HTMLDivElement>;
 }
 
-/** Draggable vertical edge handle; double-click returns to automatic width. */
-export function HudWidthHandle({ alignRight, onPointerDown, onDoubleClick }: HudWidthHandleProps) {
+/** Draggable vertical edge handle; keyboard arrows and double-click reset supported. */
+export function HudWidthHandle({
+  alignRight,
+  value,
+  onKeyAdjust,
+  onPointerDown,
+  onDoubleClick,
+}: HudWidthHandleProps) {
   return (
     <div
       role="separator"
+      tabIndex={0}
       aria-orientation="vertical"
       aria-label="Resize Live Operator width"
-      title="Drag to resize width; double-click for automatic width"
+      aria-valuemin={HUD_PANEL_MIN_RESIZE}
+      aria-valuemax={HUD_PANEL_MAX_RESIZE}
+      aria-valuenow={Math.round(value)}
+      title="Drag or use arrow keys to resize width; double-click for automatic width"
       data-live-operator-width-handle
       onPointerDown={onPointerDown}
       onDoubleClick={onDoubleClick}
-      className={`absolute top-1/2 h-10 w-1.5 -translate-y-1/2 cursor-ew-resize touch-none rounded-full bg-line-strong/70 opacity-50 transition-colors hover:bg-accent hover:opacity-100 ${
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          onKeyAdjust(-20);
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          onKeyAdjust(20);
+        }
+      }}
+      className={`absolute top-1/2 h-10 w-2 -translate-y-1/2 cursor-ew-resize touch-none rounded-full bg-line-strong/80 opacity-70 transition-colors hover:bg-accent hover:opacity-100 focus-visible:bg-accent focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
         alignRight ? '-left-2' : '-right-2'
       }`}
     />
