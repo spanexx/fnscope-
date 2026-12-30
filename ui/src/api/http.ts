@@ -83,3 +83,20 @@ export async function requestJsonDetailed(url: string, init?: RequestInit): Prom
   }
   return raw;
 }
+
+/** Fetch wrapper for 204 routes; keeps the server's JSON error text. */
+export async function requestNoContent(url: string, init?: RequestInit): Promise<void> {
+  const response = await fetch(url, {
+    ...init,
+    headers: { Accept: 'application/json', ...(init?.headers || {}) },
+  });
+  if (response.ok) return;
+  let raw: unknown = null;
+  try {
+    raw = await response.json();
+  } catch {
+    // A non-JSON error still carries its status.
+  }
+  const message = isRecord(raw) ? asString(raw.error, `${url} returned HTTP ${response.status}`) : `${url} returned HTTP ${response.status}`;
+  throw new ApiError(message, response.status, raw);
+}

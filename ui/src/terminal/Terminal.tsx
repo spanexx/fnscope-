@@ -23,15 +23,10 @@ import {
   ApiError,
   createTerminalSession,
   deleteTerminalSession,
+  fetchTerminalScopeCwd,
 } from '../api';
 import { desktopInvoke, isDesktopShell } from '../platform/desktop';
-import {
-  pathCompletionContext,
-  promptFor,
-  quoteCompletion,
-  shortCwd,
-  suggestCommands,
-} from './terminalInput';
+import { promptFor, shortCwd } from './terminalInput';
 import {
   getUiState,
   setUiState,
@@ -109,24 +104,13 @@ interface NoticeEntry {
 
 type TerminalEntry = CommandEntry | NoticeEntry;
 
-/** One row in the prompt completion list. */
-interface Suggestion {
-  value: string;
-  label: string;
-  detail?: string;
-}
-
-/** One filesystem completion returned by Rust. */
-interface PathCompletion {
-  value: string;
-  isDir: boolean;
-}
-
 export interface TerminalProps {
   open: boolean;
   height: number;
-  /** Absolute directory chosen by Open folder; null lets the shell use its cwd. */
+  /** Explicit directory override; null lets the active scope root decide. */
   cwd: string | null;
+  /** Active project scope; undefined waits for workspace boot, null means none. */
+  scopeId?: string | null;
   onClose: () => void;
   onHeightChange: (height: number) => void;
   /** Float the terminal over the canvas instead of docking it to the bottom. */
@@ -152,39 +136,16 @@ const NOTICE_BORDER: Record<TerminalTone, string> = {
   accent: 'border-l-accent',
 };
 
-/** Cross-platform starters plus fnscope's own commands. */
-const COMMON_COMMANDS = [
-  'clear',
-  'cls',
-  'help',
-  'ls',
-  'dir',
-  'pwd',
-  'cd',
-  'git status',
-  'git diff',
-  'git log --oneline -10',
-  'cargo test',
-  'cargo build',
-  'cargo fmt --all -- --check',
-  'npm test',
-  'node --version',
-  'fnscope scan .',
-  'fnscope open .',
-  'fnscope projects',
-  'fnscope forget .',
-];
-
 /**
- * Floating command dock. The panel itself never changes the canvas layout; the
- * typing line sits at the top and formatted output scrolls underneath. One
- * command runs per Enter through the platform shell. Autocomplete uses history
- * first, then a small cross-platform starter list.
+ * Floating terminal dock. PTY tabs are the default interactive terminal and
+ * start in the active scope root; the compact Commands tab keeps one-shot
+ * formatted output without an overlaid suggestion popup.
  */
 export default function Terminal({
   open,
   height,
   cwd,
+  scopeId,
   onClose,
   onHeightChange,
   onFloat,
@@ -217,9 +178,7 @@ export default function Terminal({
   const [busy, setBusy] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [pathSuggestions, setPathSuggestions] = useState<PathCompletion[]>([]);
-  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const [suggestionIndex, setSuggestionIndex] = useState(0);
+  const [scopeCwd, setScopeCwd] = useState<string | null>(null);
   const [jumpTarget, setJumpTarget] = useState<number | null>(null);
   const [copiedLog, setCopiedLog] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
@@ -235,10 +194,33 @@ export default function Terminal({
   const creatingShell = useRef(false);
   const terminalCwdRef = useRef(cwd);
   terminalCwdRef.current = cwd;
+  const scopeIdRef = useRef(scopeId);
+  scopeIdRef.current = scopeId;
 
   useEffect(() => {
-    if (cwd) setSessionCwd(cwd);
-  }, [cwd]);
+    if (cwd) {
+      setSessionCwd(cwd);
+      return;
+    }
+    if (!scopeId) {
+      setScopeCwd(null);
+      return undefined;
+    }
+    let cancelled = false;
+    setScopeCwd(null);
+    void fetchTerminalScopeCwd(scopeId)
+      .then((resolved) => {
+        if (cancelled) return;
+        setScopeCwd(resolved);
+        setSessionCwd(resolved);
+      })
+      .catch(() => {
+        if (!cancelled) setScopeCwd(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cwd, scopeId]);
 
   /** Creates one user shell and selects it; failure keeps Cards with a notice. */
   const createShell = useCallback(async (): Promise<TerminalSessionView | null> => {
@@ -249,6 +231,7 @@ export default function Terminal({
       const created = await createTerminalSession({
         owner: 'user',
         cwd: terminalCwdRef.current ?? undefined,
+        scopeId: scopeIdRef.current ?? undefined,
         rows: 24,
         cols: 80,
       });
@@ -271,6 +254,7 @@ export default function Terminal({
     open,
     tab: terminalTab,
     sessionId: terminalSessionId,
+    scopeId,
     sessions: ptySessions,
     setSessions: setPtySessions,
     setNotice: setPtyNotice,
@@ -418,68 +402,6 @@ export default function Terminal({
     setJumpTarget(null);
   }, [jumpTarget, historyOpen]);
 
-  useEffect(() => {
-    setSuggestionIndex(0);
-  }, [value]);
-
-  const pathContext = useMemo(() => pathCompletionContext(value), [value]);
-
-  useEffect(() => {
-    if (!pathContext || !isDesktopShell() || busy || historyOpen) {
-      setPathSuggestions([]);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void desktopInvoke<PathCompletion[]>('terminal_complete', {
-        prefix: pathContext.prefix,
-        cwd: sessionCwd,
-      })
-        .then((entries) => {
-          if (cancelled) return;
-          setPathSuggestions(
-            pathContext.directoriesOnly ? entries.filter((entry) => entry.isDir) : entries
-          );
-        })
-        .catch(() => {
-          if (!cancelled) setPathSuggestions([]);
-        });
-    }, 120);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [pathContext, sessionCwd, busy, historyOpen]);
-
-  const suggestions = useMemo<Suggestion[]>(() => {
-    if (!value.trim() || busy || historyOpen) return [];
-    const commands: Suggestion[] = suggestCommands(value, history, COMMON_COMMANDS).map(
-      (command) => ({ value: command, label: command, detail: 'command' })
-    );
-    const paths: Suggestion[] = [];
-    if (pathContext) {
-      const head = value.slice(0, value.length - pathContext.prefix.length);
-      for (const entry of pathSuggestions) {
-        const suffix = pathContext.directoriesOnly && entry.isDir ? '/' : '';
-        const completed = `${head}${quoteCompletion(entry.value + suffix)}`;
-        paths.push({
-          value: completed,
-          label: completed,
-          detail: entry.isDir ? 'folder' : 'file',
-        });
-      }
-    }
-    const seen = new Set<string>();
-    return [...paths, ...commands]
-      .filter((suggestion) => {
-        if (seen.has(suggestion.value)) return false;
-        seen.add(suggestion.value);
-        return true;
-      })
-      .slice(0, 10);
-  }, [busy, history, historyOpen, pathContext, pathSuggestions, value]);
-  const suggestionsVisible = suggestions.length > 0 && suggestionsOpen;
-
   const commandEntries = useMemo(
     () => entries.filter((entry): entry is CommandEntry => entry.kind === 'command'),
     [entries]
@@ -625,7 +547,6 @@ export default function Terminal({
     async (override?: string) => {
       const command = (override ?? value).trim();
       if (!command || busy) return;
-      setSuggestionsOpen(false);
       setHistoryOpen(false);
       setValue('');
       setUiState({
@@ -731,12 +652,6 @@ export default function Terminal({
     ]
   );
 
-  const acceptSuggestion = (suggestion: Suggestion) => {
-    setValue('');
-    setSuggestionsOpen(false);
-    void run(suggestion.value);
-  };
-
   const jumpToEntry = (id: number) => {
     suppressAutoScroll.current = true;
     setHistoryOpen(false);
@@ -757,33 +672,6 @@ export default function Terminal({
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (suggestionsVisible) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        setSuggestionIndex((current) => (current + 1) % suggestions.length);
-        return;
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        setSuggestionIndex((current) =>
-          current <= 0 ? suggestions.length - 1 : current - 1
-        );
-        return;
-      }
-      if (event.key === 'Tab') {
-        event.preventDefault();
-        setValue(suggestions[suggestionIndex].value);
-        setSuggestionsOpen(false);
-        return;
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setSuggestionsOpen(false);
-        return;
-      }
-    }
-
     if (event.key === 'Enter') {
       event.preventDefault();
       void run();
@@ -791,7 +679,6 @@ export default function Terminal({
     }
     if (event.key === 'ArrowUp' && history.length) {
       event.preventDefault();
-      setSuggestionsOpen(false);
       const next = historyIndex < 0 ? history.length - 1 : Math.max(0, historyIndex - 1);
       setHistoryIndex(next);
       setValue(history[next]);
@@ -799,7 +686,6 @@ export default function Terminal({
     }
     if (event.key === 'ArrowDown' && history.length) {
       event.preventDefault();
-      setSuggestionsOpen(false);
       const next = historyIndex < 0 ? -1 : Math.min(history.length - 1, historyIndex + 1);
       setHistoryIndex(next);
       setValue(next < 0 ? '' : history[next]);
@@ -869,32 +755,22 @@ export default function Terminal({
         />
       ) : null}
 
-      <div className="shrink-0 border-b border-line/70">
-        <div className="flex items-center justify-between px-2.5 py-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <TerminalIcon className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
-          <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-faint">
-            Terminal
-          </span>
-          <span className="truncate font-mono text-[10.5px] text-faint" title={sessionCwd ?? cwd ?? undefined}>
-            {sessionCwd || cwd ? shortCwd(sessionCwd ?? cwd ?? '') : 'workspace'}
-          </span>
-          {terminalTab === 'cards' && busy ? (
-            <span className="flex items-center gap-1">
-              <span className="text-[10.5px] text-accent">running…</span>
-              <button
-                type="button"
-                onClick={stopRun}
-                title="Stop the running command"
-                aria-label="Stop command"
-                className="grid h-5 w-5 place-items-center text-muted transition-colors hover:bg-raised hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-              >
-                <Square className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </span>
-          ) : null}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-bg/35 px-2 py-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <TerminalIcon className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+          <TerminalTabs
+            tab={terminalTab}
+            sessions={ptySessions}
+            sessionId={terminalSessionId}
+            notice={ptyNotice}
+            busy={ptyLoading}
+            onSelectCards={selectCards}
+            onSelectSession={selectSession}
+            onCreate={() => void createShell()}
+            onClose={(sessionId) => void closeSession(sessionId)}
+          />
         </div>
-        <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             aria-pressed={maximized}
@@ -909,43 +785,6 @@ export default function Terminal({
               <Maximize2 className="h-3 w-3" aria-hidden="true" />
             )}
           </button>
-          {terminalTab === 'cards' ? (
-            <>
-          <button
-            type="button"
-            aria-pressed={historyOpen}
-            onClick={() => setHistoryOpen((current) => !current)}
-            title="View all commands"
-            className={`flex h-6 items-center gap-1 px-1.5 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-              historyOpen ? 'bg-active text-ink' : 'text-muted hover:bg-raised hover:text-ink'
-            }`}
-          >
-            <History className="h-3 w-3" aria-hidden="true" />
-            History
-          </button>
-          <button
-            type="button"
-            aria-pressed={showRaw}
-            onClick={() => setShowRaw((current) => !current)}
-            title={showRaw ? 'Show formatted output' : 'Show raw output'}
-            className={`flex h-6 items-center gap-1 px-1.5 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-              showRaw ? 'bg-active text-ink' : 'text-muted hover:bg-raised hover:text-ink'
-            }`}
-          >
-            <Eye className="h-3 w-3" aria-hidden="true" />
-            Raw
-          </button>
-          <button
-            type="button"
-            onClick={() => setEntries([])}
-            title="Clear terminal (or type clear)"
-            aria-label="Clear terminal"
-            className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <Trash2 className="h-3 w-3" aria-hidden="true" />
-          </button>
-            </>
-          ) : null}
           {onFloat ? (
             <button
               type="button"
@@ -980,18 +819,6 @@ export default function Terminal({
             <X className="h-3 w-3" aria-hidden="true" />
           </button>
         </div>
-        </div>
-        <TerminalTabs
-          tab={terminalTab}
-          sessions={ptySessions}
-          sessionId={terminalSessionId}
-          notice={ptyNotice}
-          busy={ptyLoading}
-          onSelectCards={selectCards}
-          onSelectSession={selectSession}
-          onCreate={() => void createShell()}
-          onClose={(sessionId) => void closeSession(sessionId)}
-        />
       </div>
 
       <div
@@ -1002,65 +829,85 @@ export default function Terminal({
           terminalTab === 'cards' ? '' : 'hidden'
         }`}
       >
-      <div className="relative order-2 flex shrink-0 items-center gap-1.5 border-t border-line/70 bg-bg/40 px-2.5 py-1.5">
-        <span className="shrink-0 font-mono text-[12px] text-accent">{promptFor(sessionCwd)}</span>
+      <div className="order-0 flex shrink-0 items-center justify-between gap-2 border-b border-line/60 px-2.5 py-1">
+        <span
+          className="min-w-0 truncate font-mono text-[10.5px] text-faint"
+          title={sessionCwd ?? cwd ?? scopeCwd ?? undefined}
+        >
+          {sessionCwd || cwd || scopeCwd
+            ? shortCwd(sessionCwd ?? cwd ?? scopeCwd ?? '')
+            : 'workspace'}
+        </span>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {busy ? (
+            <span className="flex items-center gap-1">
+              <span className="text-[10.5px] text-accent">running…</span>
+              <button
+                type="button"
+                onClick={stopRun}
+                title="Stop the running command"
+                aria-label="Stop command"
+                className="grid h-5 w-5 place-items-center text-muted transition-colors hover:bg-raised hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                <Square className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </span>
+          ) : null}
+          <button
+            type="button"
+            aria-pressed={historyOpen}
+            onClick={() => setHistoryOpen((current) => !current)}
+            title="View all commands"
+            className={`flex h-5 items-center gap-1 px-1.5 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+              historyOpen ? 'bg-active text-ink' : 'text-muted hover:bg-raised hover:text-ink'
+            }`}
+          >
+            <History className="h-3 w-3" aria-hidden="true" />
+            History
+          </button>
+          <button
+            type="button"
+            aria-pressed={showRaw}
+            onClick={() => setShowRaw((current) => !current)}
+            title={showRaw ? 'Show formatted output' : 'Show raw output'}
+            className={`flex h-5 items-center gap-1 px-1.5 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+              showRaw ? 'bg-active text-ink' : 'text-muted hover:bg-raised hover:text-ink'
+            }`}
+          >
+            <Eye className="h-3 w-3" aria-hidden="true" />
+            Raw
+          </button>
+          <button
+            type="button"
+            onClick={() => setEntries([])}
+            title="Clear output (or type clear)"
+            aria-label="Clear output"
+            className="grid h-5 w-5 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <Trash2 className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div className="order-2 flex shrink-0 items-center gap-1.5 border-t border-line/70 bg-bg/40 px-2.5 py-1.5">
+        <span className="shrink-0 font-mono text-[12px] text-accent">
+          {promptFor(sessionCwd ?? cwd ?? scopeCwd)}
+        </span>
         <input
           ref={inputRef}
           value={value}
           onChange={(event) => {
             setValue(event.target.value);
-            setSuggestionsOpen(true);
             setHistoryIndex(-1);
           }}
           onKeyDown={onKeyDown}
-          onFocus={() => setSuggestionsOpen(true)}
-          onBlur={() => {
-            window.setTimeout(() => setSuggestionsOpen(false), 120);
-          }}
           aria-busy={busy}
           spellCheck={false}
           autoComplete="off"
-          role="combobox"
-          aria-expanded={suggestionsVisible}
-          aria-controls="terminal-suggestions"
-          aria-autocomplete="list"
-          aria-activedescendant={
-            suggestionsVisible ? `terminal-suggestion-${suggestionIndex}` : undefined
-          }
           aria-label="Terminal command"
           className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-faint"
-          placeholder="Type a command, then Enter"
+          placeholder="Command, then Enter"
         />
-
-        {suggestionsVisible ? (
-          <div
-            id="terminal-suggestions"
-            role="listbox"
-            aria-label="Command suggestions"
-            className="absolute bottom-full left-2.5 right-2.5 z-30 mb-1 max-h-56 overflow-y-auto border border-line-strong bg-panel shadow-xl"
-          >
-            {suggestions.map((suggestion, index) => (
-              <button
-                key={suggestion.value}
-                id={`terminal-suggestion-${index}`}
-                type="button"
-                role="option"
-                aria-selected={index === suggestionIndex}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => acceptSuggestion(suggestion)}
-                onMouseEnter={() => setSuggestionIndex(index)}
-                className={`flex w-full items-center justify-between gap-2 px-2 py-1 text-left font-mono text-[11.5px] transition-colors ${
-                  index === suggestionIndex ? 'bg-active text-ink' : 'text-muted hover:bg-raised hover:text-ink'
-                }`}
-              >
-                <span className="truncate">{suggestion.label}</span>
-                <span className="shrink-0 text-[9px] uppercase tracking-[0.1em] text-faint">
-                  {index === suggestionIndex ? 'Tab' : suggestion.detail}
-                </span>
-              </button>
-            ))}
-          </div>
-        ) : null}
       </div>
 
       <div

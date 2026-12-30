@@ -92,6 +92,7 @@ async fn terminal_routes_are_forbidden_on_a_non_loopback_listener() {
 
     let cases = [
         ("GET", "/api/terminal/sessions", None),
+        ("GET", "/api/terminal/scope-cwd?scopeId=demo", None),
         (
             "POST",
             "/api/terminal/sessions",

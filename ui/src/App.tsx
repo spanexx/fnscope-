@@ -210,7 +210,7 @@ function WorkspaceApp() {
     if (typeof window === 'undefined') return true;
     return getUiState().sidebarOpen ?? window.innerWidth >= 980;
   });
-  const [terminalCwd, setTerminalCwd] = useState<string | null>(null);
+  const [terminalCwd, setTerminalCwd] = useState<{ path: string; scopeId: string | null } | null>(null);
   const [openingFolder, setOpeningFolder] = useState(false);
   const [scanActivity, setScanActivity] = useState<ActivityState | null>(null);
   const [terminalActivity, setTerminalActivity] = useState<ActivityState | null>(null);
@@ -810,7 +810,7 @@ function WorkspaceApp() {
         rememberScopeId(newScopeId);
         setUiState({ scopeId: newScopeId, selectedFnId: null });
       }
-      setTerminalCwd(path);
+      setTerminalCwd({ path, scopeId: newScopeId });
       push(`Scanned ${path}`, 'info');
       requestReload();
     } catch (error) {
@@ -2888,7 +2888,7 @@ function WorkspaceApp() {
     <Terminal
       open={ui.terminalOpen || panels.terminal.mode === 'floating' || PANEL_WINDOW === 'terminal'}
       height={ui.terminalHeight}
-      cwd={terminalCwd}
+      cwd={terminalCwd?.scopeId === scopeId ? terminalCwd.path : null} scopeId={boot.status === 'ready' ? scope?.id ?? null : undefined}
       onClose={() => {
         if (PANEL_WINDOW === 'terminal') { void closePanelWindow(); return; }
         setUiState({ terminalOpen: false, terminalMaximized: false });

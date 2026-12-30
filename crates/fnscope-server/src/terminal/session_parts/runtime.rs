@@ -99,6 +99,7 @@ mod tests {
             title: None,
             command: Some(command.to_owned()),
             cwd,
+            scope_id: None,
             rows: Some(24),
             cols: Some(80),
         }
@@ -159,6 +160,7 @@ mod tests {
                 title: None,
                 command: None,
                 cwd: None,
+                scope_id: None,
                 rows: Some(24),
                 cols: Some(80),
             },

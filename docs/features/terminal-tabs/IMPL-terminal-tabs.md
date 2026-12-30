@@ -66,3 +66,16 @@
 - `Terminal.tsx` cancels a Cards run only on explicit close or `pagehide` (detach unmount keeps it
   alive) and handles `Ctrl+C` in the Cards input by cancelling the active run; the help document
   moved to `terminal/helpDocument.ts` to stay under the line cap.
+
+## Delivery note — 2026-12-30 scope cwd and UX simplification (D-123)
+
+- `routes/terminal_routes.rs` adds `scopeId` on create, `SessionView.scopeId`, and
+  `GET /api/terminal/scope-cwd?scopeId=` (`terminal/session_parts/core.rs`/`helpers.rs`/
+  `runtime.rs` propagate the bound scope); explicit `cwd` still overrides. `ui/src/api/terminal.ts`
+  fetches the scoped cwd; `useTerminalSessions`/`TerminalTabs` create/select a scope-bound shell
+  when the active project changes. `Terminal.tsx` drops the Cards suggestion popup and relabels
+  Cards as Commands with a single-row header. Module manifest tightened after the split.
+- Verification: `npm --prefix ui test` → 264 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (311 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK`;
+  `cargo fmt --all -- --check`; `cargo test -p fnscope-server terminal_ -- --test-threads=1` →
+  8 passed including `terminal_scope_cwd_starts_a_session_in_the_canonical_scope_root`.

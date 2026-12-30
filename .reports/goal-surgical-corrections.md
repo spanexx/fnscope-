@@ -114,3 +114,9 @@
 - Action: added `GET /api/scopes/{id}/search?q=&limit=` (`routes/repo_search.rs`, case-insensitive bounded line search, Rust unit test), `files/repoSearchApi.ts`, focus-trapped `files/RepoSearchModal.tsx` (debounce/grouping/keyboard nav/open-at-line), Explorer `Search in repository…` trigger + `fnscope:open-repo-search` listener, and Edit > Search in repository/`Mod+Shift+F` + shortcut catalog entry. PRD-TRD/IMPL/VERIFY and drift D-120 updated. Branch started from item 9 and will rebase onto item 11.
 - Verification: `npm --prefix ui test` -> 261 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (308 source files)`; `bash ui/build.sh`; `MODULARITY_OK` (788 files, 59 debt entries); Rust `cargo fmt` + `repo_search` test recorded in VERIFY.
 - Verdict: pass. Next: rebase onto item 11, push/PR; then item 13.
+
+### 13 — 2026-12-30 — terminal scope cwd and UX simplification (branch `fix/terminal-behavior-cwd`)
+
+- Action: additive `CreateRequest.scopeId` / `SessionView.scopeId` and loopback-only `GET /api/terminal/scope-cwd?scopeId=`; omitted `cwd` now starts in the canonical active scope root (explicit `cwd` still overrides); scope switching selects/creates a scoped shell; terminal header simplified to one compact row, Cards relabeled Commands, suggestion popup removed; modularity manifest tightened. `terminal-tabs` PRD-TRD/IMPL/VERIFY and drift D-123 updated; Rust `part25.rs` test merged with item 10's `part25.rs` tests. Implementation delegated to same-model General subagent.
+- Verification: `npm --prefix ui test` -> 264 pass, 0 fail; `npm --prefix ui run check` -> `UI_CHECK_OK (311 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK` (794 files, 59 debt entries); `cargo fmt --all -- --check`; `cargo test -p fnscope-server terminal_ -- --test-threads=1` -> 8 pass.
+- Verdict: pass. Next: push/PR base `fix/repo-search-modal`; then item 14.

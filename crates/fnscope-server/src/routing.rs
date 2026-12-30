@@ -399,6 +399,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/terminal/sessions",
             get(terminal_sessions_list).post(terminal_sessions_create),
         )
+        .route("/api/terminal/scope-cwd", get(terminal_scope_cwd))
         .route(
             "/api/terminal/sessions/{id}",
             delete(terminal_session_delete),

@@ -41,6 +41,17 @@ capability only allowed `terminal_run` and `terminal_complete`, while the Cards 
   `#[tauri::command]` list and the allowlist; CI runs it in the Desktop check job.
 - `node scripts/check-desktop-acl.mjs` -> `DESKTOP_ACL_OK (7 invoked, 8 registered)`.
 
+## 2026-12-30 — scope cwd and terminal UX simplification
+
+- UI tests cover `scope-cwd` API normalization, scoped session reuse/create on project switch,
+  native PTY behavior and the simplified single-row header/Commands label with no suggestion
+  popup: `npm --prefix ui test` → 264 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (311 source files)`; `bash ui/build.sh`; `CULTURE_OK`; `MODULARITY_OK`.
+- Server tests: `cargo fmt --all -- --check`; `cargo test -p fnscope-server terminal_ --
+  --test-threads=1` → 8 passed, including
+  `terminal_scope_cwd_starts_a_session_in_the_canonical_scope_root` (canonical scope root returned
+  by `/scope-cwd`, session starts there, explicit `cwd` overrides, bad/missing scope returns 400).
+
 ## Risks
 
 - SSE is live-only; the tail seed can straddle output produced between the fetch and connect.

@@ -115,6 +115,7 @@ fn a_targeted_run_writes_into_an_existing_session() {
             title: None,
             command: None,
             cwd: Some(root.to_string_lossy().into_owned()),
+            scope_id: None,
             rows: Some(24),
             cols: Some(80),
         })
@@ -204,6 +205,7 @@ fn targeted_run_rejects_unknown_and_exited_sessions() {
             title: None,
             command: Some("echo exited-ok".to_owned()),
             cwd: Some(root.to_string_lossy().into_owned()),
+            scope_id: None,
             rows: Some(24),
             cols: Some(80),
         })

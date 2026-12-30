@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use super::file_paths::scope_scan_root;
 use crate::*;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
@@ -69,6 +70,47 @@ pub(crate) struct TerminalReadQuery {
     pub(crate) lines: Option<usize>,
 }
 
+/// Query of `GET /api/terminal/scope-cwd`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TerminalScopeQuery {
+    pub(crate) scope_id: Option<String>,
+}
+
+/// Canonical root of one registered scope, used as the terminal working directory.
+pub(crate) fn resolve_scope_cwd(state: &AppState, scope_id: &str) -> Result<String, String> {
+    let scope = state
+        .registry
+        .scope(scope_id)
+        .ok_or_else(|| format!("unknown scope: {scope_id}"))?;
+    let root = scope_scan_root(&scope);
+    if root.as_os_str().is_empty() {
+        return Err(format!("scope has no workspace root: {scope_id}"));
+    }
+    Ok(
+        fnscope_store::canonical_root(&root)
+            .unwrap_or_else(|_| root.to_string_lossy().into_owned()),
+    )
+}
+
+/// Resolves the active scope's canonical root for the terminal UI.
+pub(crate) async fn terminal_scope_cwd(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TerminalScopeQuery>,
+) -> Response {
+    if let Err(response) = terminal_loopback_only(&state) {
+        return response;
+    }
+    let scope_id = query.scope_id.as_deref().unwrap_or_default().trim();
+    if scope_id.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "scopeId is required".to_owned());
+    }
+    match resolve_scope_cwd(&state, scope_id) {
+        Ok(cwd) => Json(json!({ "scopeId": scope_id, "cwd": cwd })).into_response(),
+        Err(message) => error_response(StatusCode::BAD_REQUEST, message),
+    }
+}
+
 /// Lists every live PTY session.
 pub(crate) async fn terminal_sessions_list(State(state): State<Arc<AppState>>) -> Response {
     if let Err(response) = terminal_loopback_only(&state) {
@@ -77,13 +119,31 @@ pub(crate) async fn terminal_sessions_list(State(state): State<Arc<AppState>>) -
     Json(json!({ "sessions": state.terminal.list() })).into_response()
 }
 
-/// Spawns one user shell or agent command session.
+/// Spawns one user shell or agent command session in the active scope root.
 pub(crate) async fn terminal_sessions_create(
     State(state): State<Arc<AppState>>,
-    Json(request): Json<terminal::session::CreateRequest>,
+    Json(mut request): Json<terminal::session::CreateRequest>,
 ) -> Response {
     if let Err(response) = terminal_loopback_only(&state) {
         return response;
+    }
+    let scope_id = request
+        .scope_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    request.scope_id = scope_id.clone();
+    if let Some(scope_id) = scope_id.as_deref() {
+        match resolve_scope_cwd(&state, scope_id) {
+            Ok(root) => {
+                // Explicit cwd keeps override precedence over the scope root.
+                if request.cwd.is_none() {
+                    request.cwd = Some(root);
+                }
+            }
+            Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+        }
     }
     match state.terminal.create(request) {
         Ok(view) => Json(view).into_response(),

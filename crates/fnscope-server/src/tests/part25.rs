@@ -255,3 +255,142 @@ async fn file_routes_create_rename_delete_refresh_inventory_graph_and_guard_esca
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Polls one session's stripped tail until it contains the expected marker.
+async fn wait_for_terminal_output(app: Router, id: &str, expected: &str) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let body = body_json(
+            call(
+                app.clone(),
+                terminal_request("GET", &format!("/api/terminal/sessions/{id}/output"), None),
+            )
+            .await,
+        )
+        .await;
+        let output = body["text"].as_str().unwrap_or_default().replace('\\', "/");
+        if output.contains(expected) {
+            return output;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected {expected} in output: {output:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn terminal_scope_cwd_starts_a_session_in_the_canonical_scope_root() {
+    let dir = std::env::temp_dir().join(format!(
+        "fnscope-terminal-scope-cwd-{}-{}",
+        std::process::id(),
+        stamp()
+    ));
+    let other = std::env::temp_dir().join(format!(
+        "fnscope-terminal-scope-other-{}-{}",
+        std::process::id(),
+        stamp()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp scope dir");
+    std::fs::create_dir_all(&other).expect("temp override dir");
+    let config = workspace::WorkspaceConfig {
+        scopes: vec![workspace::ScopeConfig::new(
+            "demo",
+            &dir,
+            dir.join("fn-graph.json"),
+        )],
+        default_scope: "demo".to_owned(),
+        bind: "127.0.0.1:0".parse().expect("valid socket address"),
+        invoke_mode: InvokeMode::Simulate,
+        watch: false,
+        db_path: None,
+    };
+    let app = build_router(Arc::new(AppState::new(config)));
+    let expected = fnscope_store::canonical_root(&dir).expect("canonical scope root");
+
+    let resolved = call(
+        app.clone(),
+        terminal_request("GET", "/api/terminal/scope-cwd?scopeId=demo", None),
+    )
+    .await;
+    assert_eq!(resolved.status(), StatusCode::OK);
+    assert_eq!(body_json(resolved).await["cwd"], expected.as_str());
+
+    for uri in [
+        "/api/terminal/scope-cwd",
+        "/api/terminal/scope-cwd?scopeId=missing",
+    ] {
+        let rejected = call(app.clone(), terminal_request("GET", uri, None)).await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{uri}");
+    }
+
+    let command = if cfg!(windows) {
+        "(Get-Location).Path"
+    } else {
+        "pwd"
+    };
+    let created = call(
+        app.clone(),
+        terminal_request(
+            "POST",
+            "/api/terminal/sessions",
+            Some(json!({
+                "owner": "agent",
+                "command": command,
+                "scopeId": "demo",
+                "rows": 24,
+                "cols": 200,
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let view = body_json(created).await;
+    assert_eq!(view["scopeId"], "demo");
+    let id = view["id"].as_str().expect("session id").to_owned();
+    let _ = wait_for_terminal_output(app.clone(), &id, &expected).await;
+    let _ = call(
+        app.clone(),
+        terminal_request("DELETE", &format!("/api/terminal/sessions/{id}"), None),
+    )
+    .await;
+
+    // An explicit cwd still wins over the active scope root.
+    let expected_other = fnscope_store::canonical_root(&other).expect("canonical override root");
+    let overridden = call(
+        app.clone(),
+        terminal_request(
+            "POST",
+            "/api/terminal/sessions",
+            Some(json!({
+                "owner": "agent",
+                "command": command,
+                "cwd": other.to_string_lossy(),
+                "scopeId": "demo",
+                "rows": 24,
+                "cols": 200,
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(overridden.status(), StatusCode::OK);
+    let override_view = body_json(overridden).await;
+    let override_id = override_view["id"]
+        .as_str()
+        .expect("override session id")
+        .to_owned();
+    let _ = wait_for_terminal_output(app.clone(), &override_id, &expected_other).await;
+    let _ = call(
+        app,
+        terminal_request(
+            "DELETE",
+            &format!("/api/terminal/sessions/{override_id}"),
+            None,
+        ),
+    )
+    .await;
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}
