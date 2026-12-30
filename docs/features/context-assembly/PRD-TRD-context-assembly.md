@@ -123,8 +123,11 @@ prompt) receive this one context.
 ## UI
 
 - `quotedRanges.ts`: add `toQuotedRanges()` returning `{id, path, startLine,
-  endLine, text}` for the request; `quotedRangesPrompt` stays for compatibility
-  but the provider no longer embeds quote text in `focus`.
+  endLine, text, comment?}` for the request; `quotedRangesPrompt` stays for compatibility
+  but the provider no longer embeds quote text in `focus`. `FileEditorQuoteAction` includes
+  an optional comment input (Enter or Quote to Assistant submits it); the comment is
+  normalized to 500 chars, shown on the composer quote chip, and emitted as
+  `User comment: ...` in that quote's prompt section.
 - `AssistantProvider.tsx`: asks send `quotedRanges`; `focus` keeps mentions and
   (when the snapshot does not already name the same target) the agentFocus line
   with the honest wording "Current working focus (set by the assistant's

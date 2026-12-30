@@ -41,6 +41,11 @@ pub(super) fn build_quote_sections(
             range_text(start, end)
         );
         let mut body = header;
+        let comment = quote.comment.trim();
+        if !comment.is_empty() {
+            body.push_str("\nUser comment: ");
+            body.push_str(comment);
+        }
         if quote.text.trim().is_empty() {
             body.push_str("\n(text not provided)");
         } else {

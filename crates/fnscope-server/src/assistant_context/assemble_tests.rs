@@ -10,6 +10,7 @@ fn quote(path: &str, start_line: usize, end_line: usize, text: &str) -> QuotedFi
         start_line,
         end_line,
         text: text.to_owned(),
+        comment: String::new(),
     }
 }
 

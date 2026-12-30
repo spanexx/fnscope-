@@ -7,6 +7,8 @@ export interface QuotedFileRange {
   startLine: number;
   endLine: number;
   text: string;
+  /** Optional user comment passed with the quoted lines as context. */
+  comment?: string;
 }
 
 /** Cap on simultaneous quoted ranges, mirroring the explicit context limit. */
@@ -32,7 +34,15 @@ export function normalizeQuotedRange(value: unknown): QuotedFileRange | null {
     typeof record.id === 'string' && record.id.trim()
       ? record.id.trim()
       : quoteRangeId(path, start, end);
-  return { id, path, startLine: start, endLine: end, text };
+  const comment = typeof record.comment === 'string' ? record.comment.trim().slice(0, 500) : '';
+  return {
+    id,
+    path,
+    startLine: start,
+    endLine: end,
+    text,
+    ...(comment ? { comment } : {}),
+  };
 }
 
 /** Adds or replaces one range while keeping the newest few chips. */
@@ -69,16 +79,19 @@ export function toQuotedRanges(ranges: readonly QuotedFileRange[]): QuotedFileRa
     startLine: range.startLine,
     endLine: range.endLine,
     text: range.text,
+    ...(range.comment?.trim() ? { comment: range.comment.trim() } : {}),
   }));
 }
 
 /** Builds the hidden prompt tail for every attached range; never archived. */
 export function quotedRangesPrompt(ranges: readonly QuotedFileRange[]): string {
   if (!ranges.length) return '';
-  const blocks = ranges.map(
-    (range) =>
-      `${range.path} lines ${range.startLine}-${range.endLine}:\n${range.text}`
-  );
+  const blocks = ranges.map((range) => {
+    const comment = range.comment?.trim();
+    return `${range.path} lines ${range.startLine}-${range.endLine}:${
+      comment ? `\nUser comment: ${comment}` : ''
+    }\n${range.text}`;
+  });
   return ['Quoted file ranges attached by the user:', ...blocks].join('\n\n');
 }
 

@@ -3967,8 +3967,10 @@ supersedes Â§47's `CONTEXT_REF_BUDGET = 12_000` clip and the `composer-context
 ### Request and summary
 
 - `AssistantRequest.quotedRanges?: QuotedFileRange[]` (camelCase, `#[serde(default)]`, empty
-  when absent) with `QuotedFileRange { id (default empty), path, startLine, endLine, text }`
-  (1-based inclusive lines). Prompt-only; never archived.
+  when absent) with `QuotedFileRange { id (default empty), path, startLine, endLine, text,
+  comment (default empty, omitted when empty) }` (1-based inclusive lines). The optional
+  `comment` is trimmed to 500 chars and emitted as a `User comment:` line in that quote's
+  prompt section. Prompt-only; never archived.
 - `AssistantContextSummary` gains `deduped: Vec<String>`, `omittedInline: Vec<String>` and
   `spilled: Option<ContextSpill>` (camelCase; arrays always present, `spilled` omitted when
   absent; `ContextSpill { path, chars, lines }`). `AssistantContextSummary` derives
