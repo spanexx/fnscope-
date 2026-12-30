@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-agent"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "schemars",
  "serde",
@@ -993,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-core"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-desktop"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "anyhow",
  "fnscope-server",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-model"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-parser"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "fnscope-model",
  "serde",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-server"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-store"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3074,9 +3074,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "foldhash",
  "indexmap 2.15.0",
