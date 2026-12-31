@@ -25,6 +25,7 @@ pub mod mcp;
 pub mod mcp_bridge;
 pub(crate) mod mode;
 pub mod model;
+mod model_prompt;
 pub mod opencode;
 mod opencode_tasks;
 pub mod orchestrator_tools;

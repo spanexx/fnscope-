@@ -3,6 +3,11 @@
 //! Providers receive the native tool list from the one registry; prose is final
 //! and is never parsed for a fenced action block.
 
+use crate::agent::model_prompt::{
+    clip_keep_head, clip_keep_tail, render_transcript, MAX_TRANSCRIPT_CHARS,
+};
+#[cfg(test)]
+use crate::agent::model_prompt::{CONTEXT_OMIT_MARKER, TRANSCRIPT_OMIT_MARKER};
 use crate::assistant::{
     AssistantBackend, AssistantMessage, BackendReply, TurnUsage, NATIVE_MESSAGES_UNSUPPORTED,
 };
@@ -14,14 +19,8 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Longest rendered transcript kept in the model prompt; oldest text is trimmed first.
-const MAX_TRANSCRIPT_CHARS: usize = 240_000;
 /// Longest workspace context block kept in the model prompt (shared assembler budget).
 const MAX_CONTEXT_CHARS: usize = crate::assistant_context::MAX_INLINE_CONTEXT_CHARS;
-/// Explicit marker prepended when the oldest transcript characters are omitted.
-const TRANSCRIPT_OMIT_MARKER: &str = "[... earlier transcript omitted ...]\n";
-/// Explicit marker appended when the tail of the workspace context is omitted.
-const CONTEXT_OMIT_MARKER: &str = "\n[... remainder of workspace context omitted ...]";
 
 /// Builds the next model reply through the existing assistant backend.
 pub struct FenceModel {
@@ -527,7 +526,10 @@ impl FenceModel {
                     })
                     .collect::<Vec<_>>();
                 if calls.is_empty() {
-                    Ok(ModelReply::Final(text))
+                    // A malformed tool-call reply is not a final answer; the
+                    // controller retries it as an empty reply and then errors.
+                    Err("assistant returned an empty answer (finish_reason: tool_calls; no tool calls)"
+                        .to_owned())
                 } else {
                     Ok(ModelReply::ToolCalls { text, calls })
                 }
@@ -552,14 +554,6 @@ fn canonical_reply(mut reply: BackendReply, advertised: &[ToolSpec]) -> BackendR
 /// True when this turn advertises the single Code Mode tool.
 fn is_code_mode(advertised: &[ToolSpec]) -> bool {
     advertised.len() == 1 && advertised[0].name == "code.run"
-}
-
-fn render_transcript(transcript: &[TranscriptMessage]) -> String {
-    let mut out = String::new();
-    for message in transcript {
-        out.push_str(&format!("{}: {}\n", message.role, message.content));
-    }
-    out
 }
 
 /// True when the opt-in native message replay is enabled for this call.
@@ -593,40 +587,8 @@ fn image_data_url(mime: &str, data: &str) -> Option<String> {
     Some(format!("data:{mime};base64,{data}"))
 }
 
-/// Keeps the newest tail of the transcript on a character boundary so the
-/// latest user prompt and tool observations are never dropped.
-fn clip_keep_tail(text: &str, limit: usize) -> String {
-    let count = text.chars().count();
-    if count <= limit {
-        return text.to_owned();
-    }
-    let marker_len = TRANSCRIPT_OMIT_MARKER.chars().count();
-    if limit <= marker_len {
-        return TRANSCRIPT_OMIT_MARKER.chars().take(limit).collect();
-    }
-    let keep = limit - marker_len;
-    let skip = count - keep;
-    let mut out = String::with_capacity(text.len().min(limit.saturating_mul(4)));
-    out.push_str(TRANSCRIPT_OMIT_MARKER);
-    out.extend(text.chars().skip(skip));
-    out
-}
-
-/// Keeps the beginning of a huge workspace context and marks the omitted tail.
-fn clip_keep_head(text: &str, limit: usize) -> String {
-    let count = text.chars().count();
-    if count <= limit {
-        return text.to_owned();
-    }
-    let marker_len = CONTEXT_OMIT_MARKER.chars().count();
-    if limit <= marker_len {
-        return text.chars().take(limit).collect();
-    }
-    let keep = limit - marker_len;
-    let mut out: String = text.chars().take(keep).collect();
-    out.push_str(CONTEXT_OMIT_MARKER);
-    out
-}
+#[cfg(test)]
+mod loop_tests;
 
 #[cfg(test)]
 mod tests {

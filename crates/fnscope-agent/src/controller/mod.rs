@@ -14,6 +14,8 @@ mod tasks;
 mod ui_actions;
 
 #[cfg(test)]
+mod recovery_tests;
+#[cfg(test)]
 mod tests;
 
 pub use contract::{
@@ -27,7 +29,7 @@ use crate::diagnostics::Diagnostics;
 use crate::events::{args_preview, AgentEvent, TaskItem};
 use crate::flow::{run_flow, FlowRunArgs, FLOW_TOOL_NAME};
 use crate::permission::PermissionGate;
-use crate::tool::{DispatchObserver, ToolDispatcher, ToolObservation};
+use crate::tool::{ToolDispatcher, ToolObservation};
 use crate::tools::{ToolCall, ToolRegistry};
 use discovery::{core_tools, discover_schemas};
 use guard::{alternating, call_signature, trailing_repeat};
@@ -95,7 +97,10 @@ fn execute_flow_call<S: EventSink>(
 }
 
 pub use outcome::looks_like_raw_tool_trace;
-use outcome::{cancelled, finish};
+use outcome::{
+    cancelled, finish, nudge_announced_intent, nudge_open_tasks, seal_final_error,
+    MAX_EMPTY_REPLY_RETRIES, MAX_RAW_TOOL_TRACE_RETRIES,
+};
 
 pub fn run<M: AgentModel, S: EventSink>(
     scope_id: &str,
@@ -127,6 +132,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut empty_reply_retries = 0u32;
     let mut raw_trace_retries = 0u32;
     let mut pending_task_nudges = 0u32;
+    let mut announced_intent_nudges = 0u32;
     for step in 1..=config.max_steps.max(1) {
         // A cancel between steps must stop before another model call is paid for.
         if config.cancel.is_cancelled() {
@@ -167,11 +173,9 @@ pub fn run<M: AgentModel, S: EventSink>(
                 // retry it a bounded number of times. A length cutoff is different:
                 // the provider stopped at the output ceiling, so the same prompt
                 // would truncate again and the retry only burns tokens.
+                let empty = error.contains("empty answer");
                 let truncated = error.contains("finish_reason: length");
-                if empty_reply_retries < MAX_EMPTY_REPLY_RETRIES
-                    && error.contains("empty answer")
-                    && !truncated
-                {
+                if empty && !truncated && empty_reply_retries < MAX_EMPTY_REPLY_RETRIES {
                     empty_reply_retries += 1;
                     eprintln!(
                         "assistant empty reply retry: attempt={} step={} error={}",
@@ -190,18 +194,25 @@ pub fn run<M: AgentModel, S: EventSink>(
                     ));
                     continue;
                 }
-                if truncated {
-                    eprintln!(
-                        "assistant empty reply not retried: step={} error={}",
-                        step, error
-                    );
-                }
                 sink.emit(AgentEvent::ThoughtCompleted {
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
                     summary: error.clone(),
                     full_text: Some(error.clone()),
                 });
+                if empty {
+                    eprintln!(
+                        "assistant empty reply sealed: step={} error={}",
+                        step, error
+                    );
+                    return seal_final_error(sink, transcript, step, &error);
+                }
+                if truncated {
+                    eprintln!(
+                        "assistant empty reply not retried: step={} error={}",
+                        step, error
+                    );
+                }
                 sink.emit(AgentEvent::ActionFailed {
                     call_id: format!("model-step-{step}"),
                     error: error.clone(),
@@ -263,22 +274,19 @@ pub fn run<M: AgentModel, S: EventSink>(
                         ));
                         continue;
                     }
-                    let fallback = if last_text.trim().is_empty() {
-                        "The assistant did not produce a final answer after retrying. Check the tool output above and try again.".to_owned()
-                    } else {
-                        last_text.clone()
-                    };
-                    sink.emit(AgentEvent::FinalReply {
-                        content: fallback.clone(),
+                    sink.emit(AgentEvent::ThoughtCompleted {
+                        step,
+                        duration_ms: thought_started.elapsed().as_millis() as u64,
+                        summary: "The assistant produced no final answer after retrying."
+                            .to_owned(),
+                        full_text: Some(streamed_thought.clone()),
                     });
-                    return finish(
+                    eprintln!("assistant empty final sealed: step={step}");
+                    return seal_final_error(
                         sink,
-                        ControllerOutcome {
-                            answer: fallback,
-                            reason: SealingReason::Final,
-                            steps: step,
-                            transcript,
-                        },
+                        transcript,
+                        step,
+                        "The assistant returned an empty final reply after retrying.",
                     );
                 }
                 if looks_like_raw_tool_trace(&text) {
@@ -336,6 +344,14 @@ pub fn run<M: AgentModel, S: EventSink>(
                 ) {
                     continue;
                 }
+                if nudge_announced_intent(
+                    sink,
+                    &mut transcript,
+                    &mut announced_intent_nudges,
+                    &text,
+                ) {
+                    continue;
+                }
                 sink.emit(AgentEvent::FinalReply {
                     content: text.clone(),
                 });
@@ -347,6 +363,36 @@ pub fn run<M: AgentModel, S: EventSink>(
                         steps: step,
                         transcript,
                     },
+                );
+            }
+            ModelReply::ToolCalls { calls, .. } if calls.is_empty() => {
+                if empty_reply_retries < MAX_EMPTY_REPLY_RETRIES {
+                    empty_reply_retries += 1;
+                    sink.emit(AgentEvent::ThoughtCompleted {
+                        step,
+                        duration_ms: thought_started.elapsed().as_millis() as u64,
+                        summary:
+                            "The assistant returned tool calls with no calls; asking it to retry."
+                                .to_owned(),
+                        full_text: Some(streamed_thought.clone()),
+                    });
+                    transcript.push(TranscriptMessage::system(
+                        "Your previous reply requested tools but included no tool call. Call a tool natively or write a concise final answer.",
+                    ));
+                    continue;
+                }
+                sink.emit(AgentEvent::ThoughtCompleted {
+                    step,
+                    duration_ms: thought_started.elapsed().as_millis() as u64,
+                    summary: "The assistant returned tool calls with no calls after retrying."
+                        .to_owned(),
+                    full_text: Some(streamed_thought.clone()),
+                });
+                return seal_final_error(
+                    sink,
+                    transcript,
+                    step,
+                    "The assistant returned a tool-call reply with no calls after retrying.",
                 );
             }
             ModelReply::ToolCalls { text, calls } => {
@@ -375,37 +421,12 @@ pub fn run<M: AgentModel, S: EventSink>(
             });
         }
         last_text = text.clone();
-        if calls.is_empty()
-            && nudge_open_tasks(
-                sink,
-                &mut transcript,
-                &tasks,
-                &mut pending_task_nudges,
-                &text,
-            )
-        {
-            continue;
-        }
         // One assistant message per tool-call step, even with empty prose:
         // native replay needs the call ids before their tool results.
         transcript.push(TranscriptMessage::assistant_with_calls(
             text.clone(),
             calls.clone(),
         ));
-        if calls.is_empty() {
-            sink.emit(AgentEvent::FinalReply {
-                content: text.clone(),
-            });
-            return finish(
-                sink,
-                ControllerOutcome {
-                    answer: text,
-                    reason: SealingReason::Final,
-                    steps: step,
-                    transcript,
-                },
-            );
-        }
         if parallel::can_run_parallel(&calls, registry, &advertised, gate) {
             parallel::run_batch(
                 registry,
@@ -779,62 +800,6 @@ pub fn run<M: AgentModel, S: EventSink>(
             transcript,
         },
     )
-}
-
-/// Maximum continuation nudges before a text-only reply with open tasks seals.
-const MAX_PENDING_TASK_NUDGES: u32 = 2;
-
-/// Empty provider replies retried before the turn seals an error.
-const MAX_EMPTY_REPLY_RETRIES: u32 = 3;
-
-/// Raw tool-syntax final replies retried before the turn seals an error.
-const MAX_RAW_TOOL_TRACE_RETRIES: u32 = 2;
-
-/// Titles of the tasks that are not completed yet, in list order.
-fn open_task_titles(tasks: &[TaskItem]) -> Vec<String> {
-    tasks
-        .iter()
-        .filter(|task| task.status != "completed")
-        .map(|task| task.title.clone())
-        .collect()
-}
-
-/// Asks the model to keep working when it tried to finish with open tasks.
-///
-/// Returns true when the turn must continue instead of sealing. The nudge is
-/// bounded so a model that insists on finishing cannot loop forever, and it
-/// never rewrites the model's answer: the final text stays exactly what the
-/// model said once the nudges are spent.
-fn nudge_open_tasks<S: EventSink>(
-    sink: &mut S,
-    transcript: &mut Vec<TranscriptMessage>,
-    tasks: &[TaskItem],
-    nudges: &mut u32,
-    text: &str,
-) -> bool {
-    if *nudges >= MAX_PENDING_TASK_NUDGES {
-        return false;
-    }
-    let pending = open_task_titles(tasks);
-    if pending.is_empty() {
-        return false;
-    }
-    *nudges += 1;
-    sink.emit(AgentEvent::ThoughtSummary {
-        summary: format!(
-            "Still unfinished: {}. Finish them or update the task list.",
-            pending.join(", ")
-        ),
-    });
-    if !text.trim().is_empty() {
-        transcript.push(TranscriptMessage::assistant(text));
-    }
-    transcript.push(TranscriptMessage::system(format!(
-        "You still have {} incomplete task(s): {}. Do not finish yet: complete them, or update todo_write so it matches reality, then reply.",
-        pending.len(),
-        pending.join(", ")
-    )));
-    true
 }
 
 /// Picks the complete reasoning for one step without collapsing whitespace.
