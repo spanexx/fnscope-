@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { isDesktopShell } from '../platform/desktop';
 import { isTypingTarget, shortcutLabel } from '../state/shortcuts';
+import { blockBrowserChromeShortcut, isEditableTarget } from '../state/webviewGuards';
 import type { ViewId } from '../types/index';
 
 interface AppMenuBarProps {
@@ -107,12 +108,13 @@ export default function AppMenuBar({
 
   useEffect(() => {
     const onContextMenu = (event: MouseEvent) => {
-      if (isDesktopShell()) event.preventDefault();
+      if (isDesktopShell() || !isEditableTarget(event.target)) event.preventDefault();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       const command = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       const desktopShell = isDesktopShell();
+      if (blockBrowserChromeShortcut(event, { allowCtrlJ: true, allowAltHistory: true })) return;
       if (
         desktopShell &&
         (event.key === 'F5' ||
