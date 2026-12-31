@@ -203,15 +203,11 @@ pub fn runtime_rules(tool_mode: ToolMode) -> String {
 fn orchestrator_rules(subagents: bool) -> &'static str {
     if subagents {
         "\n\nOrchestrator rules:\n\
-- Direct path: a tiny job (one file edit, one schema or draft tweak, a narrow question, a \
-small bug fix) is yours to do directly; do not spawn a sub-agent for it.\n\
-- Orchestrator path: for a multi-part feature or a multi-entity blueprint, decompose the \
-work into bounded, independent slices and delegate parallel or independent slices to \
-sub-agents; verify each slice's result before combining them, and stay aligned with the \
-active Goal and Plan.\n\
-- Durable sub-agents: `agent.spawn` creates a stateful session (inherits your model/thinking), \
-`agent.send` steers it, `agent.inspect` reads its messages, `agent.compact` checkpoints it and \
-`agent.close` ends it. For long waits use `wait.for`; for user decisions use `question.ask`."
+- Direct path: tiny jobs stay yours; do not spawn a sub-agent for them.\n\
+- Orchestrator path: split multi-part work into bounded slices, delegate independent slices to \
+sub-agents, and verify each result against Goal/Plan.\n\
+- Sub-agents: `agent.spawn/send/inspect/compact/close`; waits: `wait.for`; questions: \
+`question.ask`."
     } else {
         "\n\nOrchestrator rules:\n\
 - This engine has no sub-agent spawning. Work sequentially, one slice at a time; never \
