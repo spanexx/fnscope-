@@ -7606,6 +7606,39 @@ test('detached assistant merges hydration and live SSE turns instead of replacin
   assert.deepEqual(merged[1].events.map((entry) => entry.seq || entry.kind), [3, 4, 'ThoughtDelta', 'ThoughtDelta']);
   assert.deepEqual(merged[1].events.slice(-2).map((entry) => entry.payload.text), ['a ', 'b']);
 
+  // Hydration finished first, then an in-flight main-window snapshot arrives with
+  // the still-unsequenced optimistic prompt + its assistant scope: pair it with
+  // the archived prompt instead of appending a duplicate bubble below the work.
+  const archivedUser = { id: 1, role: 'user', content: 'do you see the goal?', seq: 1, status: 'complete' };
+  const archivedAssistant = { id: 2, role: 'assistant', content: 'Yes.', seq: 2, status: 'complete', events: [] };
+  const paired = mergeTurnsByIdentity(
+    [archivedUser, archivedAssistant],
+    [
+      { id: 12, role: 'user', content: 'do you see the goal?' },
+      { id: 13, role: 'assistant', content: 'Yes.', seq: 2, status: 'complete', events: [] },
+    ],
+    () => ++nextId
+  );
+  assert.deepEqual(paired.map((turn) => [turn.role, turn.seq, turn.id]), [
+    ['user', 1, 1],
+    ['assistant', 2, 2],
+  ]);
+
+  // A genuinely repeated identical prompt without a following assistant seq is a
+  // new turn and must stay visible (not collapsed into the archived one).
+  const repeated = mergeTurnsByIdentity(
+    [archivedUser, archivedAssistant],
+    [
+      { ...archivedUser },
+      { ...archivedAssistant },
+      { id: 14, role: 'user', content: 'do you see the goal?' },
+    ],
+    () => ++nextId
+  );
+  assert.equal(repeated.length, 3);
+  assert.equal(repeated[2].role, 'user');
+  assert.equal(repeated[2].seq, undefined);
+
   // A live-only SSE turn survives a later hydration add and inserts in seq order.
   const liveOnly = [{ id: 5, role: 'assistant', content: '', status: 'streaming', seq: 5, events: [event(5)] }];
   const hydrated = mergeTurnsByIdentity(

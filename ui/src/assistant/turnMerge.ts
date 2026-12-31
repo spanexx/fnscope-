@@ -125,12 +125,47 @@ export function insertOptimisticUserTurn(previous: readonly Turn[], userTurn: Tu
   return orderTurns(next);
 }
 
+/** Visible text used to pair an optimistic prompt with its archived counterpart. */
+function turnText(turn: Turn): string {
+  return (turn.role === 'user' ? stripActiveContext(turn.content) : turn.content).trim();
+}
+
 /** True when a local optimistic row matches the archived/broadcast turn text. */
 function sameLocalTurn(left: Turn, right: Turn): boolean {
   if (left.role !== right.role || typeof left.seq === 'number') return false;
-  const text = (turn: Turn) =>
-    (turn.role === 'user' ? stripActiveContext(turn.content) : turn.content).trim();
-  return text(left) === text(right);
+  return turnText(left) === turnText(right);
+}
+
+/**
+ * Finds the archived user prompt an incoming optimistic snapshot turn belongs
+ * to. Main-window snapshots can still carry the unsequenced optimistic user row
+ * while a detached window has already hydrated the archived user + assistant
+ * pair; pairing by the following assistant seq prevents inserting a duplicate
+ * user bubble at the bottom.
+ */
+function pairedArchivedPrompt(
+  incoming: readonly Turn[],
+  index: number,
+  previous: readonly Turn[]
+): Turn | null {
+  const turn = incoming[index];
+  if (!turn || turn.role !== 'user' || typeof turn.seq === 'number') return null;
+  const nextAssistant = incoming.slice(index + 1).find(
+    (entry) => entry.role === 'assistant' && typeof entry.seq === 'number'
+  );
+  if (!nextAssistant || typeof nextAssistant.seq !== 'number') return null;
+  const assistantIndex = previous.findIndex(
+    (entry) => entry.role === 'assistant' && entry.seq === nextAssistant.seq
+  );
+  if (assistantIndex < 0) return null;
+  for (let cursor = assistantIndex - 1; cursor >= 0; cursor -= 1) {
+    const candidate = previous[cursor];
+    if (candidate.role !== 'user') continue;
+    return typeof candidate.seq === 'number' && turnText(candidate) === turnText(turn)
+      ? candidate
+      : null;
+  }
+  return null;
 }
 
 /** Applies one incoming turn snapshot onto an existing turn without losing local ids. */
@@ -197,12 +232,27 @@ export function mergeTurnsByIdentity(
   if (!incoming.length) return orderTurns(previous);
   const result = [...previous];
   const matched = new Set<Turn>();
+  const paired = new Map<Turn, Turn>();
+  incoming.forEach((turn, index) => {
+    const counterpart = pairedArchivedPrompt(incoming, index, previous);
+    if (counterpart) paired.set(turn, counterpart);
+  });
   const ordered = [...incoming].sort((left, right) => {
     const leftSeq = typeof left.seq === 'number' ? left.seq : Number.MAX_SAFE_INTEGER;
     const rightSeq = typeof right.seq === 'number' ? right.seq : Number.MAX_SAFE_INTEGER;
     return leftSeq - rightSeq;
   });
   for (const turn of ordered) {
+    const counterpart = paired.get(turn);
+    if (counterpart) {
+      const current = result.find((entry) => entry.seq === counterpart.seq && entry.role === counterpart.role);
+      if (current) {
+        matched.add(current);
+        const merged = mergeTurn(current, turn);
+        if (merged !== current) result[result.indexOf(current)] = merged;
+        continue;
+      }
+    }
     const existing = result.find(
       (entry) =>
         !matched.has(entry) &&

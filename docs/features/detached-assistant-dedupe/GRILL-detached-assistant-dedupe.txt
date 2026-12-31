@@ -1,0 +1,38 @@
+Status: Locked
+Pack: detached-assistant-dedupe
+Date: 2027-01-01
+
+# GRILL - detached assistant prompt dedupe
+
+Source: user report with screenshot: "look what happens when i send a prompt and
+then opens the detatched assistance the prompt doubles and goes below the work,
+stack fix". The screenshot shows the archived user prompt (#1) and assistant
+reply (#2), followed by the same prompt again at the bottom without a seq badge.
+
+## Root cause
+
+A detached assistant opened while the main window's ask is in flight can finish
+hydrating the archived user/assistant pair first (seq 1/assistant seq 2). A
+main-window BroadcastChannel snapshot may then still carry the optimistic
+unsequenced user turn plus assistant seq 2. `mergeTurnsByIdentity` only matched
+unsequenced existing turns to archived incoming turns; it had no reverse
+pairing, so the unsequenced snapshot prompt was appended after the assistant
+work as a duplicate bubble.
+
+## Locked decisions
+
+[agent decision] Pair an incoming unsequenced optimistic user turn with the
+previous archived user prompt immediately preceding the matching assistant seq
+when both texts agree; merge into that archived user turn instead of appending.
+WHY: The assistant seq identifies which user prompt produced it, so the pair is
+unambiguous while preserving legitimate repeated identical prompts that have no
+following assistant seq yet.
+SOURCE: `ui/src/assistant/turnMerge.ts` `mergeTurnsByIdentity`;
+`AssistantProvider.tsx` `applyWindowSnapshot` and ask optimistic insertion;
+screenshot of duplicate prompt below work.
+
+[agent decision] Keep hydration-first and snapshot-first paths symmetric and
+add regression tests for duplicate snapshot pairing and genuine repeated prompt.
+WHY: Either window can win the race; dedupe must not collapse a new repeated
+prompt into an older archived one.
+SOURCE: `ui/scripts/test-lib.mjs` detached assistant merge tests.
