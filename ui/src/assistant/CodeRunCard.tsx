@@ -46,7 +46,7 @@ export default function CodeRunCard({
       data-event-state={step.state}
       className="my-1 rounded-lg border border-line/80 bg-panel/60 px-2 py-1.5"
     >
-      <details open className="group">
+      <details data-code-run-details className="group">
         <summary className="flex cursor-pointer list-none select-none items-start gap-1.5 [&::-webkit-details-marker]:hidden">
           <ChevronRight
             className="mt-0.5 h-3 w-3 shrink-0 text-faint transition-transform group-open:rotate-90"

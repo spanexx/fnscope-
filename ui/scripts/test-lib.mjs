@@ -391,6 +391,17 @@ const {
   queuedCompaction,
 } = await bundle('src/assistant/compactionFormat.ts', 'compaction-format');
 const {
+  ANSWERED_QUESTIONS_EVENT,
+  answeredQuestionAnswerText,
+  answeredQuestionEntries,
+} = await bundle('src/assistant/answeredQuestionHistory.ts', 'answered-questions');
+const {
+  SUBAGENT_RAIL_MAX_HEIGHT_PX,
+  SUBAGENT_RAIL_MAX_ROWS,
+  activeSubagentRows,
+  subagentRailSummary,
+} = await bundle('src/assistant/subagentRail.ts', 'subagent-rail');
+const {
   appendLiveEvent,
   insertOptimisticUserTurn,
   mergePendingInputs,
@@ -11823,7 +11834,8 @@ test('code.run keeps the script input, nested calls and result visible', () => {
   assert.match(card, /data-code-run-input/);
   assert.match(card, /data-code-run-calls/);
   assert.match(card, /data-code-run-result/);
-  assert.match(card, /<details open/);
+  assert.match(card, /data-code-run-details/);
+  assert.equal(/<details\s+open\b/.test(card), false, 'code run cards collapse by default');
   const stream = read('src/assistant/AssistantStream.tsx');
   assert.match(stream, /step\.tool\.startsWith\('code\.'\)/);
   assert.match(stream, /step\.tool === 'code_run'/);
@@ -12333,6 +12345,12 @@ test('compaction divider renders queued, running, collapsed/expanded summary and
   assert.match(divider, /onClick=\{\(\) => setOpen/);
   assert.match(divider, /aria-expanded=\{open\}/);
   assert.match(divider, /ReactMarkdown remarkPlugins=\{\[remarkGfm\]\}/);
+
+  const stream = readFileSync(join(root, 'src/assistant/AssistantStream.tsx'), 'utf8');
+  assert.match(
+    stream,
+    /if \(step\.compaction\) \{[\s\S]*?<CompactionDivider compaction=\{step\.compaction\} \/>/
+  );
 });
 
 test('assistant stop errors propagate instead of the generic no-answer copy', () => {
@@ -12616,4 +12634,383 @@ test('settings saves broadcast, refresh assistant runtime state and clear stale 
   assert.match(dialog, /selectedThinking=\{thinking\} selectedSource=\{modelSource\}/);
   assert.match(dialog, /<AgentsTab/);
   assert.match(read('src/assistant/useComposerDraft.ts'), /loadAgentMode\(projectKey\)/);
+});
+
+test('code run cards stay collapsed by default and keep summary and failures visible', async () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const card = read('src/assistant/CodeRunCard.tsx');
+  assert.equal(/<details\s+open\b/.test(card), false, 'no default-open code run details');
+  assert.match(card, /<details data-code-run-details className="group">/);
+  assert.match(card, /data-code-run-summary/);
+  assert.match(card, /failed \? 'text-err' : 'text-faint'/);
+  assert.match(card, /group-open:rotate-90/);
+
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import CodeRunCard from './src/assistant/CodeRunCard';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement('ul', null, React.createElement(CodeRunCard, props)));
+    }
+  `;
+  const outfile = join(outDir, 'code-run-card-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+  const step = {
+    id: 'event-2',
+    kind: 'Observation',
+    label: 'ran code',
+    state: 'done',
+    input: 'const total = 40 + 2;\nreturn { total };',
+    output: '{"calls":[]}',
+    durationMs: 140,
+  };
+  const ok = render({
+    step,
+    parsed: { calls: [], callsTotal: 0, elapsedMs: 140, result: { total: 42 } },
+  });
+  const okTag = ok.match(/<details[^>]*>/)?.[0] ?? '';
+  assert.match(okTag, /data-code-run-details/);
+  assert.equal(/\bopen\b/.test(okTag), false, 'successful code run renders collapsed');
+  assert.match(ok, /data-code-run-summary/);
+  assert.match(ok, /0 calls/);
+  assert.match(ok, /140ms/);
+  assert.match(ok, /const total = 40 \+ 2/);
+  assert.match(ok, /data-code-run-result/);
+
+  const failed = render({
+    step: { ...step, state: 'failed', detail: 'boom' },
+    parsed: { calls: [], error: { message: 'boom' }, elapsedMs: 10 },
+  });
+  const failedTag = failed.match(/<details[^>]*>/)?.[0] ?? '';
+  assert.equal(/\bopen\b/.test(failedTag), false, 'failed code run also starts collapsed');
+  assert.match(failed, /text-err/);
+  assert.match(failed, /data-code-run-summary[^>]*>boom/);
+});
+
+test('answered questions project into a quiet transcript history and refresh after settle', async () => {
+  const rows = [
+    {
+      id: 'q_pending',
+      turnId: 'trn_1',
+      status: 'pending',
+      questions: [{ header: 'Pending', question: 'Still waiting?', options: [], multiple: false, custom: true }],
+      answers: [],
+    },
+    {
+      id: 'q_answered',
+      turnId: 'trn_1',
+      status: 'answered',
+      questions: [
+        { header: 'HTTP LAYER DELIVERABLE', question: 'Ship the HTTP layer?', options: [], multiple: false, custom: true },
+        { header: 'STARTUP SEED', question: 'Which seed sources?', options: [], multiple: true, custom: true },
+      ],
+      answers: [['Yes'], ['Users', 'custom seed']],
+    },
+    {
+      id: 'q_rejected',
+      turnId: 'trn_2',
+      status: 'rejected',
+      questions: [{ header: 'Extra', question: 'Dismissed?', options: [], multiple: false, custom: true }],
+      answers: [],
+    },
+    {
+      id: 'q_free',
+      turnId: 'trn_3',
+      status: 'answered',
+      questions: [
+        {
+          header: '',
+          question: 'A very long question label that should be shortened for the quiet timeline output',
+          options: [],
+          multiple: false,
+          custom: true,
+        },
+      ],
+      answers: [['my typed answer']],
+    },
+    { id: 'q_bad', turnId: 'trn_4', status: 'answered', questions: [], answers: [] },
+  ];
+  const entries = answeredQuestionEntries(rows);
+  assert.deepEqual(entries.map((entry) => entry.id), ['q_answered', 'q_rejected', 'q_free']);
+  assert.equal(entries[0].status, 'answered');
+  assert.equal(entries[0].outcome, 'Answered');
+  assert.equal(entries[0].label, 'HTTP LAYER DELIVERABLE');
+  assert.deepEqual(entries[0].items.map((item) => item.header), ['HTTP LAYER DELIVERABLE', 'STARTUP SEED']);
+  assert.deepEqual(entries[0].items.map((item) => item.answers), [['Yes'], ['Users', 'custom seed']]);
+  assert.equal(entries[1].status, 'rejected');
+  assert.equal(entries[1].outcome, 'Dismissed');
+  assert.equal(entries[2].label.endsWith('\u2026'), true);
+  assert.equal(entries[2].label.length <= 48, true);
+  assert.equal(answeredQuestionAnswerText(['Users', 'custom seed']), 'Users, custom seed');
+  assert.equal(answeredQuestionAnswerText([]), 'No answer recorded');
+  assert.equal(ANSWERED_QUESTIONS_EVENT, 'fnscope:questions-updated');
+
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import { AnsweredQuestionList } from './src/assistant/AnsweredQuestions';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(AnsweredQuestionList, props));
+    }
+  `;
+  const outfile = join(outDir, 'answered-questions-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+  const html = render({ entries });
+  assert.match(html, /data-answered-questions/);
+  assert.match(html, /data-answered-question="q_answered"/);
+  assert.match(html, /data-question-status="answered"/);
+  assert.match(html, /Answered/);
+  assert.match(html, /HTTP LAYER DELIVERABLE/);
+  assert.match(html, /STARTUP SEED/);
+  assert.match(html, /Yes/);
+  assert.match(html, /Users, custom seed/);
+  assert.match(html, /data-answered-question="q_rejected"/);
+  assert.match(html, /Dismissed/);
+  assert.match(html, /No answer recorded/);
+  assert.match(html, /my typed answer/);
+  assert.equal(html.includes('q_pending'), false);
+  assert.equal(html.includes('text-err'), false, 'answered history stays muted, never error red');
+  assert.match(html, /text-muted/);
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  const dock = read('src/assistant/QuestionDock.tsx');
+  const history = read('src/assistant/AnsweredQuestions.tsx');
+  const helper = read('src/assistant/answeredQuestionHistory.ts');
+  assert.match(panel, /orderedTurns\.map[\s\S]*<AnsweredQuestions scope=\{scope\} \/>/);
+  assert.match(dock, /window\.dispatchEvent\(new Event\(ANSWERED_QUESTIONS_EVENT\)\)/);
+  assert.match(dock, /setRequests\(\[\]\);[\s\S]*setRefreshTick\(\(tick\) => tick \+ 1\);[\s\S]*ANSWERED_QUESTIONS_EVENT/);
+  assert.match(history, /fetchOrchestratorQuestions\(scope, controller\.signal\)/);
+  assert.match(history, /window\.addEventListener\(ANSWERED_QUESTIONS_EVENT, load\)/);
+  assert.match(history, /answeredQuestionEntries\(rows\)/);
+  assert.match(helper, /row\.status === 'pending'/);
+  assert.match(helper, /export function answeredQuestionEntries/);
+});
+
+test('subagent rail projection keeps only active rows, sorts and bounds them', async () => {
+  const sessions = [
+    { id: 'main_1', sessionKind: 'main', status: 'running', label: 'Orchestrator', eventScopeId: 's1' },
+    { id: 'wat_1', sessionKind: 'watcher', status: 'running', label: 'Watcher', eventScopeId: 's9' },
+    {
+      id: 'sub_a',
+      sessionKind: 'subagent',
+      status: 'queued',
+      label: 'Plan tests',
+      eventScopeId: 's1.200',
+      updatedAt: '2026-12-31T10:05:00Z',
+    },
+    {
+      id: 'sub_b',
+      sessionKind: 'subagent',
+      status: 'running',
+      label: 'Explore code',
+      eventScopeId: 's1.100',
+      updatedAt: '2026-12-31T10:02:00Z',
+    },
+    {
+      id: 'sub_c',
+      sessionKind: 'subagent',
+      status: 'running',
+      label: 'Recent build',
+      eventScopeId: 's1.300',
+      updatedAt: '2026-12-31T10:09:00Z',
+    },
+    { id: 'sub_idle', sessionKind: 'subagent', status: 'idle', label: 'Idle worker' },
+    { id: 'sub_suspended', sessionKind: 'subagent', status: 'suspended', label: 'Suspended worker' },
+  ];
+  const turns = [
+    {
+      childScopes: {
+        's1.100': [
+          { kind: 'Observation', payload: { summary: 'Read src/a.ts' } },
+          { kind: 'ActionStarted', payload: { label: 'Running tests' } },
+        ],
+      },
+      events: [
+        { kind: 'Observation', payload: { childScopeId: 's1.200', summary: 'Delegated scope task' } },
+      ],
+    },
+  ];
+  assert.equal(SUBAGENT_RAIL_MAX_HEIGHT_PX, 184);
+  assert.equal(SUBAGENT_RAIL_MAX_ROWS, 8);
+
+  const rows = activeSubagentRows(sessions, turns);
+  assert.deepEqual(rows.map((row) => row.id), ['sub_c', 'sub_b', 'sub_a']);
+  assert.equal(rows[1].detail, 'Running tests');
+  assert.equal(rows[2].detail, 'Delegated scope task');
+  assert.equal(rows[0].scopeId, 's1.300');
+
+  const summary = subagentRailSummary(sessions, turns);
+  assert.equal(summary.visible.length, 3);
+  assert.equal(summary.activeCount, 3);
+  assert.equal(summary.hiddenCount, 0);
+  assert.equal(summary.totalCount, 5);
+  assert.equal(summary.inactiveCount, 2);
+  assert.equal(summary.hasSubagents, true);
+  assert.equal(summary.maxHeightPx, 184);
+  assert.equal(summary.maxRows, 8);
+
+  const bounded = subagentRailSummary(sessions, turns, 2);
+  assert.deepEqual(bounded.visible.map((row) => row.id), ['sub_c', 'sub_b']);
+  assert.equal(bounded.activeCount, 3);
+  assert.equal(bounded.hiddenCount, 1);
+  assert.equal(bounded.maxRows, 2);
+
+  const noSubagents = subagentRailSummary([sessions[0], sessions[1]], turns);
+  assert.equal(noSubagents.hasSubagents, false);
+  assert.deepEqual(noSubagents.visible, []);
+  assert.equal(noSubagents.totalCount, 0);
+  const dormant = subagentRailSummary([sessions[5], sessions[6]], turns);
+  assert.equal(dormant.hasSubagents, true);
+  assert.equal(dormant.activeCount, 0);
+  assert.equal(dormant.inactiveCount, 2);
+  assert.deepEqual(dormant.visible, []);
+
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import ActiveSubagents from './src/assistant/ActiveSubagents';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(ActiveSubagents, props));
+    }
+  `;
+  const outfile = join(outDir, 'active-subagents-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+  const html = render({ summary });
+  assert.match(html, /data-active-subagents/);
+  assert.match(html, /data-subagent-row="sub_c"/);
+  assert.match(html, /data-subagent-status="running"/);
+  assert.match(html, /Recent build/);
+  assert.match(html, /data-subagent-row="sub_b"/);
+  assert.match(html, /Running tests/);
+  assert.match(html, /data-subagent-row="sub_a"/);
+  assert.match(html, /Delegated scope task/);
+  assert.match(html, /animate-pulse/);
+  assert.equal(html.includes('sub_idle'), false);
+  assert.equal(html.includes('sub_suspended'), false);
+  const emptyHtml = render({ summary: dormant });
+  assert.match(emptyHtml, /data-active-subagents-empty/);
+  assert.match(emptyHtml, /No active subagents\./);
+  const overflowHtml = render({ summary: bounded });
+  assert.match(overflowHtml, /data-subagent-overflow/);
+  assert.match(overflowHtml, /\+1 more active/);
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const rail = read('src/assistant/AssistantSideRail.tsx');
+  const helper = read('src/assistant/subagentRail.ts');
+  assert.match(rail, /fetchAgentSessions\(scope, controller\.signal\)/);
+  assert.match(rail, /subagentRailSummary\(sessions, turns\)/);
+  assert.match(rail, /subagentSummary\.hasSubagents \?/);
+  assert.match(rail, /data-rail-subagents/);
+  assert.match(
+    rail,
+    /data-rail-subagents[\s\S]*max-h-\[184px\] min-h-0 shrink-0 flex-col rounded-xl border border-line bg-panel\/70 p-3/
+  );
+  assert.match(rail, /<RailScroll className="flex-1">[\s\S]*<ActiveSubagents summary=\{subagentSummary\} \/>/);
+  assert.match(helper, /export function activeSubagentRows/);
+  assert.match(helper, /export function subagentRailSummary/);
+  assert.match(helper, /export const SUBAGENT_RAIL_MAX_HEIGHT_PX = 184/);
+  assert.match(helper, /export const SUBAGENT_RAIL_MAX_ROWS = 8/);
+  const doc = readFileSync(join(root, '..', 'docs/concepts/assistant-sidebar-subagents.md'), 'utf8');
+  assert.match(doc, /^# /);
+  assert.match(doc, /subagentRail\.ts/);
+  assert.match(doc, /ActiveSubagents\.tsx/);
+  assert.match(doc, /non-goals/i);
+});
+
+test('compaction divider is reachable from the timeline stream and renders collapsed', async () => {
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import { ToastProvider } from './src/components/Toast';
+    import AssistantScopeStream from './src/assistant/AssistantStream';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(ToastProvider, null, React.createElement(AssistantScopeStream, props)));
+    }
+  `;
+  const outfile = join(outDir, 'compaction-timeline-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+  const html = render({
+    turn: {
+      id: 1,
+      role: 'assistant',
+      content: '',
+      events: [
+        {
+          seq: 1,
+          kind: 'CompactionCompleted',
+          payload: {
+            reason: 'auto',
+            summary: '## Objective\n\n- Keep orders',
+            throughSeq: 1,
+            tokensBefore: 120000,
+            tokensAfter: 9000,
+          },
+          createdAt: '2026-12-31T01:00:00Z',
+        },
+      ],
+    },
+    meta: {
+      id: 's1',
+      state: 'sealed',
+      phase: 'complete',
+      summary: 'Compacted',
+      title: 'Execution Scope',
+      footer: 'Scope sealed',
+      tasksDone: 0,
+      tasksTotal: 0,
+    },
+    nowMs: 0,
+    onReplyPermission: async () => {},
+    onShowTerminal: () => {},
+  });
+  assert.match(html, /data-compaction-divider="completed"/);
+  assert.match(html, /Compacted/);
+  assert.match(html, /aria-expanded="false"/);
+  assert.equal(html.includes('data-compaction-summary'), false);
+  assert.equal(html.includes('Keep orders'), false);
 });

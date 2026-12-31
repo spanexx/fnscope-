@@ -9,12 +9,15 @@ import {
   Loader2,
   ShieldAlert,
   Sparkles,
+  Users,
 } from 'lucide-react';
-import { fetchScopeWatchers } from '../api';
-import type { DraftFnRecord, WatcherScopeView } from '../types/index';
+import { fetchAgentSessions, fetchScopeWatchers } from '../api';
+import type { AgentSessionView, DraftFnRecord, WatcherScopeView } from '../types/index';
+import ActiveSubagents from './ActiveSubagents';
 import { useAssistant } from './AssistantProvider';
 import { latestTasks } from './scopes';
 import { scrollEdges, watcherRailSummary } from './sideRail';
+import { subagentRailSummary } from './subagentRail';
 
 export interface AssistantSideRailProps {
   steps: number;
@@ -135,8 +138,37 @@ export default function AssistantSideRail({
   const tasks = useMemo(() => latestTasks(turns), [turns]);
   const [watchers, setWatchers] = useState<WatcherScopeView[]>([]);
   const watcherSummary = useMemo(() => watcherRailSummary(watchers), [watchers]);
+  const [sessions, setSessions] = useState<AgentSessionView[]>([]);
+  const subagentSummary = useMemo(
+    () => subagentRailSummary(sessions, turns),
+    [sessions, turns]
+  );
   const scopeId = scope?.id ?? null;
   const compatibility = scope?.compatibility === true;
+
+  useEffect(() => {
+    setSessions([]);
+    if (!scope || compatibility) return undefined;
+    const controller = new AbortController();
+    const load = () => {
+      fetchAgentSessions(scope, controller.signal)
+        .then((rows) => {
+          if (!controller.signal.aborted) setSessions(rows);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setSessions([]);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 2000);
+    window.addEventListener('fnscope:watcher-run', load);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('fnscope:watcher-run', load);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeId, compatibility]);
 
   useEffect(() => {
     setWatchers([]);
@@ -220,6 +252,29 @@ export default function AssistantSideRail({
           )}
         </RailScroll>
       </section>
+
+      {subagentSummary.hasSubagents ? (
+        <section
+          data-rail-subagents
+          className="flex max-h-[184px] min-h-0 shrink-0 flex-col rounded-xl border border-line bg-panel/70 p-3"
+        >
+          <div className="mb-2 flex shrink-0 items-center gap-1.5">
+            <Users className="h-3 w-3 text-accent" aria-hidden="true" />
+            <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
+              Active subagents
+            </span>
+            <span
+              data-rail-subagents-count
+              className="ml-auto font-mono text-[10px] tabular-nums text-faint"
+            >
+              {subagentSummary.activeCount}
+            </span>
+          </div>
+          <RailScroll className="flex-1">
+            <ActiveSubagents summary={subagentSummary} />
+          </RailScroll>
+        </section>
+      ) : null}
 
       <section
         data-rail-watchers
