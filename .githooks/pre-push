@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Blocks git push until scripts/verify-local.sh has passed for this exact HEAD tree.
+set -euo pipefail
+
+git_dir="$(git rev-parse --absolute-git-dir)"
+stamp="$git_dir/fnscope-local-verify"
+head_tree="$(git rev-parse 'HEAD^{tree}')"
+
+if [[ ! -f "$stamp" ]]; then
+  echo "PUSH BLOCKED: no local verification stamp for this worktree." >&2
+  echo "Commit first, run 'bash scripts/verify-local.sh', wait for LOCAL_VERIFY_OK, then push." >&2
+  exit 1
+fi
+
+verified_tree="$(awk '$1 == "tree" { print $2; exit }' "$stamp")"
+if [[ "$verified_tree" != "$head_tree" ]]; then
+  echo "PUSH BLOCKED: local verification stamp is for tree ${verified_tree:-<missing>}, but HEAD is $head_tree." >&2
+  echo "Run 'bash scripts/verify-local.sh' after your latest commit or amend." >&2
+  exit 1
+fi
+
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  echo "PUSH BLOCKED: tracked worktree changes differ from the verified HEAD." >&2
+  echo "Commit or discard them, then re-run 'bash scripts/verify-local.sh'." >&2
+  exit 1
+fi
+
+echo "LOCAL_VERIFY_STAMP_OK tree=$head_tree"

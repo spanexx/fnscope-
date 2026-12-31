@@ -47,6 +47,13 @@ The original product spec lives in `fnscope_architecture_agent_build_spec.md`; t
 - **Release tags require notes.** A `vX.Y.Z` tag is invalid without a committed
   `docs/releases/vX.Y.Z.md` written from the template. `scripts/release.sh`, CI and both
   publish workflows enforce this; never bypass it.
+- **Local verification before every push.** Commit first, then run `bash scripts/verify-local.sh`
+  from the pushing worktree and wait for `LOCAL_VERIFY_OK`. It runs the full CI Verify job locally
+  (UI rebuild + clean `ui/dist` diff, UI checks/tests, rustfmt, workspace tests, culture,
+  modularity, release/changelog, desktop ACL) and stamps the exact `HEAD^{tree}`.
+  `.githooks/pre-push` blocks any push without a matching stamp or with tracked changes; never
+  bypass it with `git push --no-verify`. Re-run it after any commit, amend, or rebuild. See
+  `docs/workflows/local-verification.md`.
 - **A failed gate is recorded, not hidden.** Append the real command and output to
   `.reports/goal-build-fnscope.md` before changing approach.
 - **Three surfaces, one change.** The browser server, the WSL CLI and the installed Tauri desktop

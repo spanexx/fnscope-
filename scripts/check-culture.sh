@@ -274,6 +274,31 @@ check_ui_assets() {
   record_pass "UI_ASSET: four embedded assets present and referenced"
 }
 
+check_local_verify_gate() {
+  local hook='.githooks/pre-push' script='scripts/verify-local.sh' installer='scripts/install-git-hooks.sh'
+  local -a missing=()
+  [[ -x "$hook" ]] || missing+=("$hook (executable)")
+  [[ -x "$script" ]] || missing+=("$script (executable)")
+  [[ -x "$installer" ]] || missing+=("$installer (executable)")
+  if (( ${#missing[@]} > 0 )); then
+    record_fail "LOCAL_VERIFY: missing ${missing[*]}"
+    return
+  fi
+  if ! grep -qF 'fnscope-local-verify' "$hook" || ! grep -qF 'PUSH BLOCKED' "$hook"; then
+    record_fail "LOCAL_VERIFY: pre-push hook does not enforce the verification stamp"
+    return
+  fi
+  if ! grep -qF 'LOCAL_VERIFY_OK' "$script" || ! grep -qF 'cargo test --workspace' "$script"; then
+    record_fail "LOCAL_VERIFY: verify-local.sh does not run the full local CI replica"
+    return
+  fi
+  if ! grep -qF 'Local verification before every push' AGENTS.md; then
+    record_fail "LOCAL_VERIFY: AGENTS.md is missing the local verification rule"
+    return
+  fi
+  record_pass "LOCAL_VERIFY: pre-push hook blocks pushes without a matching HEAD verification stamp"
+}
+
 check_scratch_files() {
   local -a offenders=()
   local f rel
@@ -568,6 +593,7 @@ check_drift
 check_doc_headings
 check_contract_symbols
 check_ui_assets
+check_local_verify_gate
 check_scratch_files
 check_origin_gate
 check_decision_record
