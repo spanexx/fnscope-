@@ -1,0 +1,37 @@
+Status: Locked
+Pack: empty-project-files
+Date: 2027-01-01
+
+# GRILL - create files and folders in a new empty project
+
+Source: user report with screenshot of a new project explorer showing
+`0 functions · 0 files · 0 entry candidates` / "No functions in this scope":
+"for new project i am not able to create files and folders which means i cannot
+create goals and skills".
+
+## Root cause
+
+`App.tsx` marked a graph with zero functions as `status = 'empty'` unless a
+schema or draft existed. `Explorer.tsx` rendered that branch as a static
+`EmptyState` without the inline `FileInlineInput`, so File-menu/shortcut
+`fnscope:explorer-new-file` / `fnscope:explorer-new-folder` and right-click
+`New File` / `New Folder` set inline state that was never rendered. The empty
+project also exposed no visible create buttons.
+
+## Locked decisions
+
+[agent decision] Treat any workspace file or directory as ready explorer
+content, and render the empty-project branch with `New file` / `New folder`
+buttons plus the reusable inline input.
+WHY: A new project starts with no manifest files or schemas/drafts; file
+creation must be reachable before any function/schema exists so goals and
+skills (files) can be created.
+SOURCE: `App.tsx` status derivation and `Explorer.tsx` empty branch;
+screenshot 1.
+
+[agent decision] Keep the existing File menu, shortcuts, right-click context
+menu and inline input flow; only fix the empty-state projection and extract the
+inline input node so both empty and tree branches render it.
+WHY: One creation mechanism avoids duplicate routes; right-click and File menu
+already target `openCreate`/inline state.
+SOURCE: `AppMenuBar.tsx`, `Explorer.tsx` `openCreate`, `FileInlineInput.tsx`.

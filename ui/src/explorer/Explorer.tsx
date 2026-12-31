@@ -177,6 +177,21 @@ export default function Explorer({
     return accepted;
   };
 
+  const inlineNode = inline ? (
+    <FileInlineInput
+      key={`${inline.mode}:${inline.folder}:${inline.renameFrom ?? ''}`}
+      mode={inline.mode}
+      folder={inline.folder}
+      initial={inline.initial}
+      renameFrom={inline.renameFrom}
+      existingPaths={existingPaths}
+      existingDirectories={directories}
+      onCancel={() => setInline(null)}
+      onSubmit={submitInline}
+      embedded
+    />
+  ) : null;
+
   return (
     <div className="flex h-full min-h-0 flex-col" onContextMenu={openContextMenu}>
       <div className="border-b border-line/70 p-3">
@@ -268,12 +283,31 @@ export default function Explorer({
             onRetry={onRetry}
           />
         ) : status === 'empty' ? (
-          <EmptyState
-            compact
-            icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-            title="No functions in this scope"
-            description="The manifest loaded but contains no function records."
-          />
+          <div>
+            {inlineNode ? (
+              <div className="px-3 pb-1 pl-6 pt-2">{inlineNode}</div>
+            ) : null}
+            <EmptyState
+              compact
+              icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
+              title="No files yet"
+              description="Create a file or folder to start building this project. Goals and skills live as files in this workspace."
+              action={
+                canManageFiles ? (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => openCreate('file')}>
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      New file
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => openCreate('folder')}>
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      New folder
+                    </Button>
+                  </div>
+                ) : undefined
+              }
+            />
+          </div>
         ) : !scope ? (
           <EmptyState
             compact
@@ -324,22 +358,7 @@ export default function Explorer({
             onDeleteFile={onDeleteFile ? (path) => setDeleteTarget(path) : undefined}
             treeAction={treeAction}
             inlineFolder={inline?.folder ?? null}
-            inlineInput={
-              inline ? (
-                <FileInlineInput
-                  key={`${inline.mode}:${inline.folder}:${inline.renameFrom ?? ''}`}
-                  mode={inline.mode}
-                  folder={inline.folder}
-                  initial={inline.initial}
-                  renameFrom={inline.renameFrom}
-                  existingPaths={existingPaths}
-                  existingDirectories={directories}
-                  onCancel={() => setInline(null)}
-                  onSubmit={submitInline}
-                  embedded
-                />
-              ) : null
-            }
+            inlineInput={inlineNode}
           />
         ) : (
           <FunctionList
