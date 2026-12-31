@@ -31,6 +31,9 @@ fn fixture(label: &str) -> Fixture {
         .get_or_create_assistant_session(&root.to_string_lossy())
         .expect("session");
     store
+        .append_assistant_message(&session.id, "assistant", "", "streaming", None, None)
+        .expect("assistant placeholder");
+    store
         .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
         .expect("scope");
     let emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());

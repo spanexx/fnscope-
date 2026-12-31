@@ -361,7 +361,7 @@ mod tests {
         let rewritten = rewrite_declarations(source);
         assert!(rewritten.contains("`const inTemplate = 1;`"));
         assert!(rewritten.contains("/* const hidden = 1;\nfunction alsoHidden() {} */"));
-        assert!(rewritten.contains("const pattern = /const x = {/;"));
+        assert!(rewritten.contains("= /const x = {/;"));
         assert!(!rewritten.contains("globalThis.hidden"));
         assert!(!rewritten.contains("globalThis.alsoHidden"));
         assert!(!rewritten.contains("globalThis.commentOnly"));

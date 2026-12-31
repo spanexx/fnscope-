@@ -25,9 +25,13 @@ pub(crate) fn checkpoint_request(
     request: &AssistantRequest,
 ) {
     if let Ok(value) = serde_json::to_value(request) {
+        let origin = request
+            .origin
+            .clone()
+            .or_else(|| lease.origin().map(str::to_owned));
         lease.checkpoint(
             REQUEST_CHECKPOINT_KIND,
-            &serde_json::json!({ "request": value, "origin": lease.origin() }),
+            &serde_json::json!({ "request": value, "origin": origin }),
         );
     }
 }

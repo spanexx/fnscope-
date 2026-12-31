@@ -22,7 +22,12 @@ pub(super) fn build_system_with_checkpoint(
     text.push_str(assistant::system_prompt());
     let total_remaining = max_tokens.saturating_sub(estimate_tokens(&text));
     let checkpoint_text = checkpoint
-        .map(|checkpoint| render_checkpoint(&checkpoint.summary, total_remaining))
+        .map(|checkpoint| {
+            render_checkpoint(
+                &checkpoint.summary,
+                total_remaining.min(CHECKPOINT_TOKEN_CAP),
+            )
+        })
         .unwrap_or_default();
     let checkpoint_cost = if checkpoint_text.is_empty() {
         0

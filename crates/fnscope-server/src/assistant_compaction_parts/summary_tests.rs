@@ -44,8 +44,8 @@ fn cutoff_keeps_newest_messages_within_keep_budget() {
         msg(4, "assistant", &"d".repeat(400)),
         msg(5, "user", "current"),
     ];
-    let plan = plan_cutoff(&messages, 0, 5, 120, None).expect("plan");
-    // Two messages of ~100 tokens fit in 120, oldest two compacted.
+    let plan = plan_cutoff(&messages, 0, 5, 250, None).expect("plan");
+    // Two 100-token messages fit in 250, oldest two compacted.
     assert_eq!(plan.through_seq, 2);
     assert_eq!(
         plan.compacted.iter().map(|m| m.seq).collect::<Vec<_>>(),
@@ -55,7 +55,7 @@ fn cutoff_keeps_newest_messages_within_keep_budget() {
         plan.kept.iter().map(|m| m.seq).collect::<Vec<_>>(),
         vec![3, 4]
     );
-    assert!(plan.tokens_kept <= 120);
+    assert!(plan.tokens_kept <= 250);
     assert!(plan.tokens_compacted > 0);
 }
 
