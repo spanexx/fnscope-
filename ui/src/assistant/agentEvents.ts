@@ -12,6 +12,7 @@ import {
   parseCompactionEvent,
   type CompactionView,
 } from './compactionFormat';
+import { providerRetryNotice, type ProviderRetryView } from './providerRetry';
 import {
   eventRecord as record,
   eventStartedAt as startedAt,
@@ -82,7 +83,7 @@ export interface ScopeEventStep {
   tool?: string;
   /** Short 800-char header shown for a completed thought row. */
   summary?: string;
-  compaction?: CompactionView; stop?: boolean; stepLimit?: StepLimitView; // CompactionDivider payload / engine stop error / watcher state
+  compaction?: CompactionView; stop?: boolean; stepLimit?: StepLimitView; retry?: ProviderRetryView; // CompactionDivider payload / engine stop error / watcher state / live retry status
 }
 /** Converts one event to a row, or null when it belongs elsewhere. */
 export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
@@ -239,6 +240,11 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       if (!stepLimit) return null;
       return { id: 'step-limit-watcher', kind: event.kind, label: stepLimit.label, state: 'info', stepLimit };
     }
+    case 'ProviderRetrying':
+    case 'ProviderRetryResolved': {
+      const retry = providerRetryNotice(event.kind, payload);
+      return retry ? { id: 'provider-retry', kind: event.kind, label: retry.label, state: retry.phase === 'waiting' ? 'working' : 'info', retry } : null;
+    }
     case 'CompactionQueued':
     case 'CompactionStarted':
     case 'CompactionCompleted':
@@ -302,8 +308,8 @@ export function scopeEventSteps(
     }
     if (index !== undefined) {
       const previous = steps[index];
-      // Step-limit watcher states collapse into one row: paused -> continued.
-      if (step.stepLimit) {
+      // Step-limit watcher and retry states collapse into one transient row.
+      if (step.stepLimit || step.retry) {
         steps[index] = step;
         continue;
       }

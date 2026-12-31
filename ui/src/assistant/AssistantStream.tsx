@@ -41,6 +41,7 @@ import { terminalChipData, type ActionChipStatus } from './actions';
 import { OrchestratorToolCard } from './OrchestratorCards';
 import { StopBanner } from './StopBanner';
 import { StepLimitNotice } from './StepLimitNotice';
+import ProviderRetryNotice from './ProviderRetryNotice';
 import type { ExecutionScopeMeta } from './scopes';
 import type { Turn } from './AssistantProvider';
 export interface AssistantScopeStreamProps {
@@ -703,6 +704,7 @@ function StepRow({
   projectScopeId?: string;
 }) {
   if (step.stepLimit) return <StepLimitNotice step={step} projectScopeId={projectScopeId} />;
+  if (step.retry) return <ProviderRetryNotice step={step} />;
   if (step.compaction) {
     return (
       <li data-agent-event={step.kind} data-event-state={step.state} className="py-1">
@@ -1061,5 +1063,3 @@ export default function AssistantScopeStream({
     </section>
   );
 }
-
-
