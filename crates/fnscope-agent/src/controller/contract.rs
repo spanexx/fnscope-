@@ -1,6 +1,6 @@
 //! Controller contracts: transcript, model adapter, sink, config and outcome.
 
-use crate::events::{AgentEvent, TaskItem};
+use crate::events::{AgentEvent, ProviderRetryUpdate, TaskItem};
 use crate::tool::ToolContent;
 use crate::tools::{ToolCall, ToolSpec};
 use std::fmt;
@@ -152,12 +152,16 @@ pub trait AgentModel {
     ) -> Result<ModelReply, String>;
 
     /// Produces the next reply and forwards live reasoning fragments as they arrive.
+    ///
+    /// Backends that retry transient provider failures report each wait and the
+    /// final resolution through `_on_retry`; backends without retries ignore it.
     fn complete_streaming(
         &mut self,
         transcript: &[TranscriptMessage],
         capabilities: &[ToolSpec],
         advertised: &[ToolSpec],
         _on_delta: &mut dyn FnMut(&str),
+        _on_retry: &mut dyn FnMut(ProviderRetryUpdate),
     ) -> Result<ModelReply, String> {
         self.complete(transcript, capabilities, advertised)
     }

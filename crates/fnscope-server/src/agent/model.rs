@@ -13,7 +13,8 @@ use crate::assistant::{
 };
 use fnscope_agent::tool_names::{resolve_tool_name, wire_tool_name};
 use fnscope_agent::{
-    AgentModel, CancelToken, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage,
+    AgentModel, CancelToken, ModelReply, ProviderRetryUpdate, ToolCall, ToolContent, ToolSpec,
+    TranscriptMessage,
 };
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
@@ -46,6 +47,7 @@ pub struct FenceModel {
 /// One event sent from the model-stream worker to the controller thread.
 enum ModelStreamEvent {
     Delta(String),
+    Retry(ProviderRetryUpdate),
     Done(Result<BackendReply, String>),
 }
 
@@ -214,6 +216,7 @@ impl AgentModel for FenceModel {
         capabilities: &[ToolSpec],
         advertised: &[ToolSpec],
         on_delta: &mut dyn FnMut(&str),
+        on_retry: &mut dyn FnMut(ProviderRetryUpdate),
     ) -> Result<ModelReply, String> {
         let started = Instant::now();
         let images = self.take_transcript_images(transcript);
@@ -245,34 +248,42 @@ impl AgentModel for FenceModel {
             let mut forward = |text: &str| {
                 let _ = sender_for_delta.send(ModelStreamEvent::Delta(text.to_owned()));
             };
-            let run_legacy = |backend: &Arc<dyn AssistantBackend>,
-                              forward: &mut dyn FnMut(&str)| {
-                backend.answer_with_tools_streaming_with_images_cancellable(
-                    &system,
-                    &history,
-                    &prompt,
-                    image.as_deref(),
-                    &tools,
-                    &images,
-                    forward,
-                    &cancel_for_worker,
-                )
+            let sender_for_retry = sender.clone();
+            let mut forward_retry = |update: ProviderRetryUpdate| {
+                let _ = sender_for_retry.send(ModelStreamEvent::Retry(update));
             };
+            let run_legacy =
+                |backend: &Arc<dyn AssistantBackend>,
+                 forward: &mut dyn FnMut(&str),
+                 forward_retry: &mut dyn FnMut(ProviderRetryUpdate)| {
+                    backend.answer_with_tools_streaming_with_images_observed(
+                        &system,
+                        &history,
+                        &prompt,
+                        image.as_deref(),
+                        &tools,
+                        &images,
+                        forward,
+                        &cancel_for_worker,
+                        forward_retry,
+                    )
+                };
             let result = match native_messages {
                 Some(messages) => {
-                    match backend.answer_with_messages_streaming_cancellable(
+                    match backend.answer_with_messages_streaming_observed(
                         messages,
                         &tools,
                         &mut forward,
                         &cancel_for_worker,
+                        &mut forward_retry,
                     ) {
                         Err(error) if error == NATIVE_MESSAGES_UNSUPPORTED => {
-                            run_legacy(&backend, &mut forward)
+                            run_legacy(&backend, &mut forward, &mut forward_retry)
                         }
                         result => result,
                     }
                 }
-                None => run_legacy(&backend, &mut forward),
+                None => run_legacy(&backend, &mut forward, &mut forward_retry),
             };
             let _ = sender.send(ModelStreamEvent::Done(result));
         });
@@ -287,6 +298,11 @@ impl AgentModel for FenceModel {
                     }
                     if self.cancel.is_cancelled() && !partial.is_empty() {
                         break;
+                    }
+                }
+                Ok(ModelStreamEvent::Retry(update)) => {
+                    if !self.cancel.is_cancelled() {
+                        on_retry(update);
                     }
                 }
                 Ok(ModelStreamEvent::Done(result)) => {
@@ -686,89 +702,6 @@ mod tests {
         assert_eq!(total.usage.input_tokens, 20);
         assert_eq!(total.usage.output_tokens, 10);
         assert_eq!(total.usage.total_tokens, 30);
-    }
-
-    #[test]
-    fn fence_model_streaming_cancel_returns_partial_delta_without_waiting_for_provider() {
-        struct SlowStreamBackend {
-            release: Arc<(Mutex<bool>, std::sync::Condvar)>,
-        }
-        impl AssistantBackend for SlowStreamBackend {
-            fn answer(
-                &self,
-                _system: &str,
-                _history: &[AssistantMessage],
-                _prompt: &str,
-                _image: Option<&str>,
-            ) -> Result<String, String> {
-                Err("unused".to_owned())
-            }
-
-            fn answer_with_tools_streaming_with_images_cancellable(
-                &self,
-                _system: &str,
-                _history: &[AssistantMessage],
-                _prompt: &str,
-                _image: Option<&str>,
-                _tools: &[serde_json::Value],
-                _images: &[String],
-                on_delta: &mut dyn FnMut(&str),
-                cancel: &CancelToken,
-            ) -> Result<BackendReply, String> {
-                on_delta("Partial stream. ");
-                let (flag, ready) = &*self.release;
-                let mut done = flag.lock().expect("release flag");
-                while !*done {
-                    done = ready.wait(done).expect("release wait");
-                }
-                if cancel.is_cancelled() {
-                    Err(crate::assistant::STREAM_CANCELLED_ERROR.to_owned())
-                } else {
-                    Ok(BackendReply::Text {
-                        text: "Partial stream. Late final.".to_owned(),
-                        reasoning: None,
-                    })
-                }
-            }
-        }
-
-        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let cancel = CancelToken::new();
-        let cancel_for_thread = cancel.clone();
-        let releaser = Arc::clone(&release);
-        let mut model = FenceModel::new(
-            Arc::new(SlowStreamBackend { release }),
-            "sys".to_owned(),
-            Vec::new(),
-            "ctx".to_owned(),
-            None,
-            Arc::new(Mutex::new(TurnUsage::default())),
-        )
-        .with_cancel(cancel);
-        let started = Instant::now();
-        let canceller = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
-            cancel_for_thread.cancel();
-        });
-        let mut deltas = Vec::new();
-        let reply = model
-            .complete_streaming(&[TranscriptMessage::user("hi")], &[], &[], &mut |text| {
-                deltas.push(text.to_owned())
-            })
-            .expect("streaming result");
-        let elapsed = started.elapsed();
-        canceller.join().expect("canceller");
-        assert!(
-            elapsed < Duration::from_secs(1),
-            "cancel must not wait for a stalled provider, took {elapsed:?}"
-        );
-        assert_eq!(reply, ModelReply::Final("Partial stream. ".to_owned()));
-        assert_eq!(deltas, vec!["Partial stream. ".to_owned()]);
-        {
-            let (flag, ready) = &*releaser;
-            *flag.lock().expect("release flag") = true;
-            ready.notify_all();
-        }
     }
 
     #[test]

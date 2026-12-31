@@ -39,6 +39,31 @@ impl TaskItem {
     }
 }
 
+/// One retry lifecycle update from a model backend for one logical call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderRetryUpdate {
+    /// The provider request failed and a retry wait is being scheduled.
+    ///
+    /// `attempt` is the 1-based retry ordinal (the failed request number), and
+    /// `max_attempts` is the total request budget including the first request,
+    /// so `attempt` ranges from 1 to `max_attempts - 1`.
+    Retrying {
+        /// 1-based retry ordinal scheduled by this wait.
+        attempt: u32,
+        /// Total requests allowed for this logical provider request.
+        max_attempts: u32,
+        /// Wait before the next request, in milliseconds.
+        delay_ms: u64,
+        /// Concise sanitized failure reason, e.g. `HTTP 503` or `connection refused`.
+        reason: String,
+    },
+    /// A later request succeeded after one or more earlier retries.
+    Resolved {
+        /// Number of retry waits that preceded the successful request.
+        retries: u32,
+    },
+}
+
 /// One event the controller emits. The server persists it and then broadcasts it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind")]
@@ -197,6 +222,17 @@ pub enum AgentEvent {
     },
     /// Conversation compaction failed; normal answers continue with full history.
     CompactionFailed { reason: String, error: String },
+    /// A provider request hit a transient failure and a retry is scheduled; live only.
+    ProviderRetrying {
+        attempt: u32,
+        #[serde(rename = "maxAttempts")]
+        max_attempts: u32,
+        #[serde(rename = "delayMs")]
+        delay_ms: u64,
+        reason: String,
+    },
+    /// A provider request succeeded after one or more retries; live only.
+    ProviderRetryResolved { retries: u32 },
     /// The assistant's human-readable reply, outside the scope.
     FinalReply { content: String },
     /// A soft step boundary was reached and the watcher is reviewing progress.
@@ -276,6 +312,8 @@ impl AgentEvent {
             Self::CompactionStarted { .. } => "CompactionStarted",
             Self::CompactionCompleted { .. } => "CompactionCompleted",
             Self::CompactionFailed { .. } => "CompactionFailed",
+            Self::ProviderRetrying { .. } => "ProviderRetrying",
+            Self::ProviderRetryResolved { .. } => "ProviderRetryResolved",
             Self::FinalReply { .. } => "FinalReply",
             Self::StepLimitReached { .. } => "StepLimitReached",
             Self::StepLimitContinued { .. } => "StepLimitContinued",
@@ -402,6 +440,35 @@ mod tests {
         };
         assert_eq!(queued.kind(), "CompactionQueued");
         assert_eq!(queued.payload()["reason"], "manual");
+    }
+
+    #[test]
+    fn provider_retry_events_serialize_camel_case_payloads() {
+        let retrying = AgentEvent::ProviderRetrying {
+            attempt: 2,
+            max_attempts: 8,
+            delay_ms: 4_000,
+            reason: "HTTP 503".to_owned(),
+        };
+        assert_eq!(retrying.kind(), "ProviderRetrying");
+        assert_eq!(retrying.call_id(), None);
+        let payload = retrying.payload();
+        assert_eq!(payload["attempt"], 2);
+        assert_eq!(payload["maxAttempts"], 8);
+        assert_eq!(payload["delayMs"], 4_000);
+        assert_eq!(payload["reason"], "HTTP 503");
+        assert!(payload.get("kind").is_none());
+        let wire = serde_json::to_value(&retrying).expect("wire");
+        assert_eq!(wire["kind"], "ProviderRetrying");
+        assert_eq!(wire["maxAttempts"], 8);
+        assert_eq!(wire["delayMs"], 4_000);
+
+        let resolved = AgentEvent::ProviderRetryResolved { retries: 2 };
+        assert_eq!(resolved.kind(), "ProviderRetryResolved");
+        assert_eq!(resolved.call_id(), None);
+        let payload = resolved.payload();
+        assert_eq!(payload["retries"], 2);
+        assert!(payload.get("kind").is_none());
     }
 
     #[test]

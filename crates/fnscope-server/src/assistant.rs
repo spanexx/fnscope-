@@ -21,6 +21,8 @@ pub use crate::assistant_context::{
 #[path = "assistant_question.rs"]
 mod assistant_question;
 pub use assistant_question::{compose_tail_question, normalize_question};
+mod retry;
+mod retry_stream;
 
 /// Most prior chat messages forwarded.
 pub const MAX_HISTORY: usize = 12;
@@ -847,6 +849,42 @@ pub trait AssistantBackend: Send + Sync {
     ) -> Result<BackendReply, String> {
         self.answer_with_messages_streaming(messages, tools, on_delta)
     }
+
+    /// Cancellable, retry-observed streaming variant for the legacy prompt path.
+    ///
+    /// The default ignores the retry observer and delegates so existing fakes
+    /// keep their current behavior.
+    fn answer_with_tools_streaming_with_images_observed(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        images: &[String],
+        on_delta: &mut dyn FnMut(&str),
+        cancel: &fnscope_agent::CancelToken,
+        _on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
+    ) -> Result<BackendReply, String> {
+        self.answer_with_tools_streaming_with_images_cancellable(
+            system, history, prompt, image, tools, images, on_delta, cancel,
+        )
+    }
+
+    /// Cancellable, retry-observed streaming variant for the native message path.
+    ///
+    /// The default ignores the retry observer and delegates so existing fakes
+    /// keep their current behavior.
+    fn answer_with_messages_streaming_observed(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+        cancel: &fnscope_agent::CancelToken,
+        _on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
+    ) -> Result<BackendReply, String> {
+        self.answer_with_messages_streaming_cancellable(messages, tools, on_delta, cancel)
+    }
 }
 
 /// OpenAI-compatible chat completions backend.
@@ -1051,10 +1089,12 @@ impl OpenAiAssistant {
         &self,
         messages: Vec<serde_json::Value>,
         tools: &[serde_json::Value],
+        cancel: &fnscope_agent::CancelToken,
+        on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
     ) -> Result<BackendReply, String> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let body = self.chat_body(messages, tools);
-        let response = self.post_chat(&url, &body, None)?;
+        let response = self.post_chat(&url, &body, None, cancel, on_retry)?;
         let text = response
             .into_body()
             .read_to_string()
@@ -1208,7 +1248,8 @@ impl AssistantBackend for OpenAiAssistant {
         let messages = build_messages(system, history, prompt, image);
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let body = self.chat_body(messages, &[]);
-        let response = self.post_chat(&url, &body, None)?;
+        let cancel = fnscope_agent::CancelToken::new();
+        let response = self.post_chat(&url, &body, None, &cancel, &mut |_| {})?;
         let text = response
             .into_body()
             .read_to_string()
@@ -1285,7 +1326,8 @@ impl AssistantBackend for OpenAiAssistant {
         let mut all_images: Vec<&str> = image.into_iter().collect();
         all_images.extend(images.iter().map(String::as_str));
         let messages = build_messages_with_images(system, history, prompt, &all_images);
-        self.answer_with_messages_body(messages, tools)
+        let cancel = fnscope_agent::CancelToken::new();
+        self.answer_with_messages_body(messages, tools, &cancel, &mut |_| {})
     }
 
     fn answer_with_messages_with_tools(
@@ -1293,7 +1335,8 @@ impl AssistantBackend for OpenAiAssistant {
         messages: Vec<serde_json::Value>,
         tools: &[serde_json::Value],
     ) -> Result<BackendReply, String> {
-        self.answer_with_messages_body(messages, tools)
+        let cancel = fnscope_agent::CancelToken::new();
+        self.answer_with_messages_body(messages, tools, &cancel, &mut |_| {})
     }
 
     fn answer_with_tools_streaming(
@@ -1343,57 +1386,34 @@ impl AssistantBackend for OpenAiAssistant {
         on_delta: &mut dyn FnMut(&str),
         cancel: &fnscope_agent::CancelToken,
     ) -> Result<BackendReply, String> {
-        // Count streamed fragments: an empty stream must be retried, not re-sent.
-        // Falling back to a second full request after a completed stream doubles
-        // cost and latency without visibility.
-        let deltas = std::cell::Cell::new(0usize);
-        let mut counted = |text: &str| {
-            // An empty fragment is not output: counting it would suppress the
-            // non-streaming fallback for a stream that showed the user nothing.
-            if !text.is_empty() {
-                deltas.set(deltas.get() + 1);
-            }
-            on_delta(text);
-        };
-        match self.stream_with_tools(
+        self.answer_with_tools_streaming_with_images_observed(
             system,
             history,
             prompt,
             image,
             tools,
             images,
-            &mut counted,
+            on_delta,
             cancel,
-        ) {
-            Ok(reply) => Ok(reply),
-            // A gateway that rejects `stream` still answers normally; the
-            // fallback forwards its whole reasoning as one delta. Only when the
-            // stream produced nothing at all, and the turn was not cancelled.
-            Err(error)
-                if !cancel.is_cancelled()
-                    && deltas.get() == 0
-                    && !error.contains("empty answer") =>
-            {
-                eprintln!(
-                    "assistant stream failed before any output ({error}); retrying without streaming"
-                );
-                let reply = self
-                    .answer_with_tools_with_images(system, history, prompt, image, tools, images)?;
-                let text = match &reply {
-                    BackendReply::Text { text, reasoning } => reasoning.as_deref().unwrap_or(text),
-                    BackendReply::ToolCalls {
-                        text, reasoning, ..
-                    } => reasoning.as_deref().unwrap_or(text),
-                };
-                if !text.trim().is_empty() {
-                    on_delta(text);
-                }
-                Ok(reply)
-            }
-            // Anything else is already visible to the user and must not be
-            // re-sent as a second full request.
-            Err(error) => Err(error),
-        }
+            &mut |_| {},
+        )
+    }
+
+    fn answer_with_tools_streaming_with_images_observed(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        images: &[String],
+        on_delta: &mut dyn FnMut(&str),
+        cancel: &fnscope_agent::CancelToken,
+        on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
+    ) -> Result<BackendReply, String> {
+        self.observed_tools_stream(
+            system, history, prompt, image, tools, images, on_delta, cancel, on_retry,
+        )
     }
 
     fn answer_with_messages_streaming(
@@ -1413,44 +1433,23 @@ impl AssistantBackend for OpenAiAssistant {
         on_delta: &mut dyn FnMut(&str),
         cancel: &fnscope_agent::CancelToken,
     ) -> Result<BackendReply, String> {
-        // Same guard as the legacy wrapper: only retry a stream that produced
-        // no output at all, so a rejected `stream` flag still answers once.
-        let deltas = std::cell::Cell::new(0usize);
-        let mut counted = |text: &str| {
-            if !text.is_empty() {
-                deltas.set(deltas.get() + 1);
-            }
-            on_delta(text);
-        };
-        match self.stream_with_messages(messages.clone(), tools, &mut counted, cancel) {
-            Ok(reply) => Ok(reply),
-            Err(error)
-                if !cancel.is_cancelled()
-                    && deltas.get() == 0
-                    && !error.contains("empty answer") =>
-            {
-                eprintln!(
-                    "assistant stream failed before any output ({error}); retrying without streaming"
-                );
-                let reply = self.answer_with_messages_with_tools(messages, tools)?;
-                let text = match &reply {
-                    BackendReply::Text { text, reasoning } => reasoning.as_deref().unwrap_or(text),
-                    BackendReply::ToolCalls {
-                        text, reasoning, ..
-                    } => reasoning.as_deref().unwrap_or(text),
-                };
-                if !text.trim().is_empty() {
-                    on_delta(text);
-                }
-                Ok(reply)
-            }
-            Err(error) => Err(error),
-        }
+        self.answer_with_messages_streaming_observed(messages, tools, on_delta, cancel, &mut |_| {})
+    }
+
+    fn answer_with_messages_streaming_observed(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+        cancel: &fnscope_agent::CancelToken,
+        on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
+    ) -> Result<BackendReply, String> {
+        self.observed_messages_stream(messages, tools, on_delta, cancel, on_retry)
     }
 }
 
 impl OpenAiAssistant {
-    /// Posts one chat request, retrying rate limits, overloads and transport errors.
+    /// Posts one chat request, retrying transient failures through the retry runner.
     ///
     /// The request is rebuilt per attempt because it is single-use. With
     /// `http_status_as_error(false)` a non-2xx response comes back `Ok`; only a
@@ -1461,10 +1460,10 @@ impl OpenAiAssistant {
         url: &str,
         body: &serde_json::Value,
         accept: Option<&str>,
+        cancel: &fnscope_agent::CancelToken,
+        on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
     ) -> Result<ureq::http::Response<ureq::Body>, String> {
-        let mut attempt = 0u32;
-        loop {
-            attempt += 1;
+        retry::send_with_retry(retry::RetryPolicy::default(), cancel, on_retry, || {
             let mut request = self
                 .agent
                 .post(url)
@@ -1477,38 +1476,8 @@ impl OpenAiAssistant {
             if let Some(accept) = accept {
                 request = request.header("Accept", accept);
             }
-            match request.send_json(body) {
-                Ok(response)
-                    if attempt < PROVIDER_ATTEMPTS
-                        && !response.status().is_success()
-                        && retryable_status(response.status().as_u16()) =>
-                {
-                    let status = response.status().as_u16();
-                    let delay = retry_delay(attempt - 1, retry_after_secs(&response));
-                    // Drain the body so the connection can be reused.
-                    let _ = response.into_body().read_to_string();
-                    // Retries are logged so the retained server log can count them.
-                    eprintln!(
-                        "assistant retry: attempt={attempt} status={status} delay_ms={}",
-                        delay.as_millis()
-                    );
-                    std::thread::sleep(delay);
-                }
-                Ok(response) => return Ok(response),
-                Err(error) => {
-                    if attempt < PROVIDER_ATTEMPTS {
-                        let delay = retry_delay(attempt - 1, None);
-                        eprintln!(
-                            "assistant retry: attempt={attempt} transport {error} delay_ms={}",
-                            delay.as_millis()
-                        );
-                        std::thread::sleep(delay);
-                        continue;
-                    }
-                    return Err(format!("assistant request failed: {error}"));
-                }
-            }
-        }
+            retry::classify_response(request.send_json(body), provider_detail)
+        })
     }
 
     /// Posts one chat request and adapts the output limit when the provider rejects it.
@@ -1521,14 +1490,16 @@ impl OpenAiAssistant {
         url: &str,
         body: &serde_json::Value,
         accept: Option<&str>,
+        cancel: &fnscope_agent::CancelToken,
+        on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
     ) -> Result<ureq::http::Response<ureq::Body>, String> {
         let mut body = body.clone();
         let mut adaptations = 0u32;
         loop {
-            let response = match self.send_chat(url, &body, accept) {
+            let response = match self.send_chat(url, &body, accept, cancel, on_retry) {
                 Ok(response) => response,
                 Err(error) => {
-                    eprintln!("assistant call failed: transport {error}");
+                    eprintln!("assistant call failed: {error}");
                     return Err(error);
                 }
             };
@@ -1588,11 +1559,12 @@ impl OpenAiAssistant {
         images: &[String],
         on_delta: &mut dyn FnMut(&str),
         cancel: &fnscope_agent::CancelToken,
+        on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
     ) -> Result<BackendReply, String> {
         let mut all_images: Vec<&str> = image.into_iter().collect();
         all_images.extend(images.iter().map(String::as_str));
         let messages = build_messages_with_images(system, history, prompt, &all_images);
-        self.stream_with_messages(messages, tools, on_delta, cancel)
+        self.stream_with_messages(messages, tools, on_delta, cancel, on_retry)
     }
 
     /// Streams one prepared message list through the SSE chat path.
@@ -1605,12 +1577,13 @@ impl OpenAiAssistant {
         tools: &[serde_json::Value],
         on_delta: &mut dyn FnMut(&str),
         cancel: &fnscope_agent::CancelToken,
+        on_retry: &mut dyn FnMut(fnscope_agent::ProviderRetryUpdate),
     ) -> Result<BackendReply, String> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut body = chat_stream_body(&self.model, messages, tools);
         self.apply_model_options(&mut body);
         self.apply_output_limit(&mut body);
-        let response = self.post_chat(&url, &body, Some("text/event-stream"))?;
+        let response = self.post_chat(&url, &body, Some("text/event-stream"), cancel, on_retry)?;
         let reader = std::io::BufReader::new(response.into_body().into_reader());
         let mut usage = None;
         let reply = read_chat_stream_with_cancel(reader, on_delta, &mut usage, Some(cancel))?;
@@ -1712,42 +1685,9 @@ fn parse_chat_body(text: &str) -> Result<BackendReply, String> {
     })
 }
 
-/// Attempts for one provider request before the failure is returned.
-const PROVIDER_ATTEMPTS: u32 = 4;
 /// Most retries after a provider rejected the output limit: one initial send
 /// plus this many adapted sends, so a stubborn provider cannot loop forever.
 const OUTPUT_LIMIT_RETRIES: u32 = 2;
-/// First backoff for a retryable provider failure; doubles per attempt.
-const PROVIDER_BASE_DELAY_MS: u64 = 750;
-/// Longest single backoff, so one turn never stalls for long.
-const PROVIDER_MAX_DELAY_MS: u64 = 8_000;
-
-/// True for provider statuses worth retrying: rate limit, overload, timeout.
-fn retryable_status(status: u16) -> bool {
-    matches!(status, 408 | 409 | 425 | 429 | 500 | 502 | 503 | 504 | 524)
-}
-
-/// Backoff for one retry.
-///
-/// A short provider `Retry-After` wins; otherwise the delay doubles from
-/// `PROVIDER_BASE_DELAY_MS` and stops at `PROVIDER_MAX_DELAY_MS`. Delays stay
-/// deterministic so tests can assert them.
-fn retry_delay(attempt: u32, retry_after_secs: Option<u64>) -> std::time::Duration {
-    if let Some(secs) = retry_after_secs {
-        return std::time::Duration::from_secs(secs.min(PROVIDER_MAX_DELAY_MS / 1000));
-    }
-    let doubled = PROVIDER_BASE_DELAY_MS.saturating_mul(1u64 << attempt.min(6));
-    std::time::Duration::from_millis(doubled.min(PROVIDER_MAX_DELAY_MS))
-}
-
-/// Parses a `Retry-After` header in seconds (HTTP dates are ignored).
-fn retry_after_secs(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
-    response
-        .headers()
-        .get("retry-after")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-}
 
 /// Provider finish reason of the first choice, when non-empty.
 fn finish_reason_of(value: &serde_json::Value) -> Option<&str> {
@@ -2801,21 +2741,6 @@ mod tests {
         assert!(error.contains("empty answer"), "{error}");
         assert!(error.contains("finish_reason: length"), "{error}");
         assert!(error.contains("reasoning_tokens 4000"), "{error}");
-    }
-
-    #[test]
-    fn provider_retry_classification_and_backoff_are_bounded() {
-        assert!(retryable_status(429));
-        assert!(retryable_status(503));
-        assert!(!retryable_status(400));
-        assert_eq!(retry_delay(0, None), std::time::Duration::from_millis(750));
-        assert_eq!(retry_delay(1, None), std::time::Duration::from_millis(1500));
-        assert_eq!(
-            retry_delay(9, None),
-            std::time::Duration::from_millis(8_000)
-        );
-        assert_eq!(retry_delay(0, Some(2)), std::time::Duration::from_secs(2));
-        assert_eq!(retry_delay(0, Some(60)), std::time::Duration::from_secs(8));
     }
 
     #[test]
