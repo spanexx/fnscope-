@@ -7,6 +7,9 @@ mod contract;
 mod discovery;
 mod guard;
 mod labels;
+mod observers;
+mod outcome;
+mod parallel;
 mod tasks;
 mod ui_actions;
 
@@ -28,74 +31,12 @@ use crate::tool::{DispatchObserver, ToolDispatcher, ToolObservation};
 use crate::tools::{ToolCall, ToolRegistry};
 use discovery::{core_tools, discover_schemas};
 use guard::{alternating, call_signature, trailing_repeat};
-use labels::{
-    describe_permission, invalidated_paths, is_workspace_mutation, permission_resources,
-    thought_summary,
-};
+use labels::{invalidated_paths, is_workspace_mutation, thought_summary};
+use observers::{ControllerObserver, FlowControllerObserver};
 use serde_json::{json, Value};
 use std::time::Instant;
 use tasks::with_tasks;
 use ui_actions::{normalize_ui_call, validate_ui_call};
-
-/// Bridges dispatcher lifecycle hooks into the existing agent event stream.
-struct ControllerObserver<'a, S: EventSink> {
-    sink: &'a mut S,
-    args_preview_chars: usize,
-}
-
-impl<S: EventSink> DispatchObserver for ControllerObserver<'_, S> {
-    fn permission_asked(&mut self, call: &ToolCall) {
-        self.sink.emit(AgentEvent::PermissionAsked {
-            call_id: call.id.clone(),
-            action: call.name.clone(),
-            resources: permission_resources(call),
-            preview: describe_permission(call, self.args_preview_chars.max(400)),
-        });
-    }
-
-    fn permission_replied(&mut self, call: &ToolCall, reply: &str, feedback: Option<&str>) {
-        self.sink.emit(AgentEvent::PermissionReplied {
-            call_id: call.id.clone(),
-            reply: reply.to_owned(),
-            feedback: feedback.map(str::to_owned),
-        });
-    }
-
-    fn action_started(&mut self, call: &ToolCall) {
-        self.sink.emit(AgentEvent::ActionStarted {
-            call_id: call.id.clone(),
-            label: describe_action(call),
-        });
-    }
-}
-
-/// Observer for nested flow steps: permission prompts stay visible, while the
-/// flow's own trace row is the single readable record of each step.
-struct FlowControllerObserver<'a, S: EventSink> {
-    sink: &'a mut S,
-    args_preview_chars: usize,
-}
-
-impl<S: EventSink> DispatchObserver for FlowControllerObserver<'_, S> {
-    fn permission_asked(&mut self, call: &ToolCall) {
-        self.sink.emit(AgentEvent::PermissionAsked {
-            call_id: call.id.clone(),
-            action: call.name.clone(),
-            resources: permission_resources(call),
-            preview: describe_permission(call, self.args_preview_chars.max(400)),
-        });
-    }
-
-    fn permission_replied(&mut self, call: &ToolCall, reply: &str, feedback: Option<&str>) {
-        self.sink.emit(AgentEvent::PermissionReplied {
-            call_id: call.id.clone(),
-            reply: reply.to_owned(),
-            feedback: feedback.map(str::to_owned),
-        });
-    }
-
-    fn action_started(&mut self, _call: &ToolCall) {}
-}
 
 /// Runs the special `flow.run` control tool through the same validation,
 /// permission gate and nested dispatcher as every other tool step.
@@ -150,6 +91,9 @@ fn execute_flow_call<S: EventSink>(
         scope_id,
     )
 }
+
+pub use outcome::looks_like_raw_tool_trace;
+use outcome::{cancelled, finish};
 
 pub fn run<M: AgentModel, S: EventSink>(
     scope_id: &str,
@@ -302,6 +246,40 @@ pub fn run<M: AgentModel, S: EventSink>(
         }
         let (text, calls) = match reply {
             ModelReply::Final(text) => {
+                if text.trim().is_empty() {
+                    if empty_reply_retries < MAX_EMPTY_REPLY_RETRIES {
+                        empty_reply_retries += 1;
+                        sink.emit(AgentEvent::ThoughtCompleted {
+                            step,
+                            duration_ms: thought_started.elapsed().as_millis() as u64,
+                            summary:
+                                "The assistant produced no final answer; asking it to summarize."
+                                    .to_owned(),
+                            full_text: Some(streamed_thought.clone()),
+                        });
+                        transcript.push(TranscriptMessage::system(
+                            "Your previous message was empty. Summarize what happened, what you verified and any remaining work in a concise final answer. If a tool failed, report the failure and what remains.",
+                        ));
+                        continue;
+                    }
+                    let fallback = if last_text.trim().is_empty() {
+                        "The assistant did not produce a final answer after retrying. Check the tool output above and try again.".to_owned()
+                    } else {
+                        last_text.clone()
+                    };
+                    sink.emit(AgentEvent::FinalReply {
+                        content: fallback.clone(),
+                    });
+                    return finish(
+                        sink,
+                        ControllerOutcome {
+                            answer: fallback,
+                            reason: SealingReason::Final,
+                            steps: step,
+                            transcript,
+                        },
+                    );
+                }
                 if looks_like_raw_tool_trace(&text) {
                     let summary = "The model wrote a tool call as plain text instead of calling the tool; retrying.".to_owned();
                     let full_text = reasoning
@@ -426,6 +404,19 @@ pub fn run<M: AgentModel, S: EventSink>(
                     transcript,
                 },
             );
+        }
+
+        if parallel::can_run_parallel(&calls, registry, &advertised, gate) {
+            parallel::run_batch(
+                registry,
+                calls,
+                scope_id,
+                sink,
+                &mut transcript,
+                &mut signatures,
+                config.args_preview_chars,
+            );
+            continue;
         }
 
         for mut call in calls {
@@ -793,30 +784,6 @@ pub fn run<M: AgentModel, S: EventSink>(
 /// Maximum continuation nudges before a text-only reply with open tasks seals.
 const MAX_PENDING_TASK_NUDGES: u32 = 2;
 
-/// True when a final reply contains raw tool-call trace lines such as
-/// `instrument: todo_write` instead of a native tool call or plain answer.
-pub fn looks_like_raw_tool_trace(text: &str) -> bool {
-    text.lines().any(|line| {
-        let trimmed = line.trim_start();
-        let rest = trimmed
-            .strip_prefix("instrument:")
-            .or_else(|| trimmed.strip_prefix("Instrument:"));
-        let Some(rest) = rest else {
-            return false;
-        };
-        let name = rest
-            .trim_start()
-            .split(|c: char| c.is_whitespace() || matches!(c, '{' | '(' | '['))
-            .next()
-            .unwrap_or("");
-        !name.is_empty()
-            && (name.contains('.') || name.contains('_'))
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
-    })
-}
-
 /// Empty provider replies retried before the turn seals an error.
 const MAX_EMPTY_REPLY_RETRIES: u32 = 3;
 
@@ -881,25 +848,4 @@ fn complete_thought(reasoning: Option<&str>, streamed: &str, text: &str, fallbac
         .or_else(|| (!streamed.trim().is_empty()).then(|| streamed.to_owned()))
         .or_else(|| (!text.trim().is_empty()).then(|| text.to_owned()))
         .unwrap_or_else(|| fallback.to_owned())
-}
-
-fn finish<S: EventSink>(sink: &mut S, outcome: ControllerOutcome) -> ControllerOutcome {
-    sink.emit(AgentEvent::ScopeSealed {
-        reason: outcome.reason.as_str().to_owned(),
-    });
-    outcome
-}
-
-/// Seals the turn as cancelled with any prose already produced, without a late FinalReply.
-fn cancelled(
-    transcript: Vec<TranscriptMessage>,
-    steps: usize,
-    partial: String,
-) -> ControllerOutcome {
-    ControllerOutcome {
-        answer: partial,
-        reason: SealingReason::Cancelled,
-        steps,
-        transcript,
-    }
 }

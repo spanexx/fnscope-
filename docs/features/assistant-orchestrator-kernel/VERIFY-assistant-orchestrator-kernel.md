@@ -52,3 +52,21 @@ must be recorded here; a passing unit test alone is not enough for UI/runtime cl
 - `bash ui/build.sh` → rebuilt `ui/dist` (2,785,118 bytes total); `npm --prefix ui run check` →
   `UI_CHECK_OK (324 source files)`.
 - `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 821 files, 58 debt entries`.
+
+### Surgical correction 1 — detached file editor loading (PR #152, `656d192`)
+
+- `npm --prefix ui test` → **270 passed, 0 failed**; `UI_CHECK_OK (324 source files)`;
+  `CULTURE_OK`; `MODULARITY_OK` (`App.tsx` debt tightened 3470 → 3466).
+- Browser reproduction before fix: detached panel opening `app/reconciliation/run-daily-reconciliation.py`
+  issued no `/file/content` request while duplicate panel SSE streams held the connection pool.
+
+### Surgical correction 2 — Code run, Read/Grep, parallel tools, empty answer (branch `fix/code-run-tools`)
+
+- `cargo fmt --all -- --check` clean; `cargo check -p fnscope-agent -p fnscope-server` finished clean.
+- `cargo test -p fnscope-server read_file_accepts_start_and_end_line_ranges -- --nocapture` →
+  **1 passed, 0 failed**.
+- `npm --prefix ui test` → **271 passed, 0 failed** (detached SSE guard, Code run input/nested
+  calls/result, small Grep preview default-open, Read range catalog/source assertions).
+- `bash ui/build.sh` → rebuilt `ui/dist`; `npm --prefix ui run check` → `UI_CHECK_OK (328 source files)`.
+- Modularity debt tightened: `controller/mod.rs` 905 → 851, `agentEvents.ts` 719 → 662,
+  `streamFormat.ts` 852 → 791, `catalog.rs` 1043 → 1032; new sibling modules remain under 450 lines.

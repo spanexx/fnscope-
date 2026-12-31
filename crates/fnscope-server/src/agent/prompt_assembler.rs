@@ -127,12 +127,13 @@ fn environment_block(workspace_root: Option<&Path>) -> String {
 }
 
 fn git_summary(root: &Path) -> Option<String> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(root)
-        .args(["status", "--short", "--branch"])
-        .output()
-        .ok()?;
+        .args(["status", "--short", "--branch"]);
+    crate::agent::process::hide_console(&mut command);
+    let output = command.output().ok()?;
     if !output.status.success() {
         return None;
     }

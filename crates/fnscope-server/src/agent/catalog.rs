@@ -7,6 +7,8 @@ use fnscope_agent::{
 };
 use serde_json::{json, Value};
 
+use super::catalog_shapes::object_with_target;
+
 pub(super) fn def(name: &str, description: &str, parameters: Value) -> ToolSpec {
     ToolSpec {
         name: name.to_owned(),
@@ -20,21 +22,6 @@ pub(super) fn object(properties: Value, required: &[&str]) -> Value {
         "type": "object",
         "properties": properties,
         "required": required,
-        "additionalProperties": false,
-    })
-}
-
-/// Edge-wire arguments accept either legacy target fields or `{ targetKind, targetId }`.
-fn object_with_target(properties: Value, _name: &str) -> Value {
-    json!({
-        "type": "object",
-        "properties": properties,
-        "required": ["fnId", "kind"],
-        "anyOf": [
-            { "required": ["targetSchemaId"] },
-            { "required": ["targetDraftId"] },
-            { "required": ["targetKind", "targetId"] }
-        ],
         "additionalProperties": false,
     })
 }
@@ -601,12 +588,14 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "workspace.read_file",
-            "Read a UTF-8 text file inside the project or the fnscope-spill temp folder, with line numbers. Use offset and limit to page through large or spilled files.",
+            "Read a targeted range of a UTF-8 text file with line numbers. Prefer startLine/endLine (or offset/limit) and read only the lines you need instead of dumping a whole file.",
             object(
                 json!({
                     "path": { "type": "string" },
                     "offset": { "type": "number" },
-                    "limit": { "type": "number" }
+                    "limit": { "type": "number" },
+                    "startLine": { "type": "number" },
+                    "endLine": { "type": "number" }
                 }),
                 &["path"],
             ),

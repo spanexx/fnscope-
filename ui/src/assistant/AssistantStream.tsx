@@ -214,7 +214,7 @@ function SearchRow({
   run: SearchRun;
   nowMs: number;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(run.matches.length > 0 && run.matches.length <= 8);
   const elapsed = elapsedRowLabel(step, nowMs);
   const duration = step.state === 'working' ? 'Running…' : elapsed;
   const scope = run.scope && run.scope !== '.' ? run.scope : '';
@@ -818,7 +818,7 @@ function ToolRow({
       ) : null}
       {showOutputToggle ? (
         <details
-          open={step.state === 'failed'}
+          open={step.state === 'failed' || (parts.verb === 'Read' && outputLines <= 24)}
           className="group mt-0.5 pl-5"
         >
           <summary className="flex cursor-pointer list-none select-none items-center gap-1 text-[10.5px] text-faint transition-colors hover:text-muted [&::-webkit-details-marker]:hidden">
@@ -982,7 +982,7 @@ function StepRow({
       </li>
     );
   }
-  if (step.tool && (step.tool.startsWith('wait.') || step.tool.startsWith('agent.') || step.tool === 'question.ask')) return <OrchestratorToolCard step={step} />;
+  if (step.tool && (step.tool.startsWith('wait.') || step.tool.startsWith('agent.') || step.tool.startsWith('code.') || step.tool === 'code_run' || step.tool === 'question.ask')) return <OrchestratorToolCard step={step} />;
   return (
     <ToolRow
       step={step}

@@ -43,7 +43,9 @@ struct Session {
 impl StdioMcpClient {
     /// Spawns one server; `None` when the command cannot be started.
     pub fn spawn(config: &McpServerConfig) -> Option<Self> {
-        let mut process = Command::new(&config.command)
+        let mut process = Command::new(&config.command);
+        super::process::hide_console(&mut process);
+        let mut process = process
             .args(&config.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

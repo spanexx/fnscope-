@@ -48,11 +48,13 @@ impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
             "workspace.read_file",
-            "Read a UTF-8 text file inside the project or the fnscope-spill temp folder, with line numbers. Use offset and limit to page through large or spilled files.",
+            "Read a targeted range of a UTF-8 text file with line numbers. Prefer startLine/endLine (or offset/limit) and read only the lines you need instead of dumping a whole file.",
             &[
                 ("path", "string", true),
                 ("offset", "number", false),
                 ("limit", "number", false),
+                ("startLine", "number", false),
+                ("endLine", "number", false),
             ],
         )
     }
@@ -65,18 +67,43 @@ impl Tool for ReadFileTool {
         if path.is_empty() {
             return ToolResult::failed("path is required");
         }
-        let offset = call
+        let start_alias = call
             .args
-            .get("offset")
+            .get("startLine")
+            .or_else(|| call.args.get("start"))
             .and_then(Value::as_u64)
-            .map(|value| (value.max(1)) as usize)
+            .map(|value| value.max(1) as usize);
+        let end_alias = call
+            .args
+            .get("endLine")
+            .or_else(|| call.args.get("end"))
+            .and_then(Value::as_u64)
+            .map(|value| value.max(1) as usize);
+        if let (Some(start), Some(end)) = (start_alias, end_alias) {
+            if end < start {
+                return ToolResult::failed("endLine must be greater than or equal to startLine");
+            }
+        }
+        let offset = start_alias
+            .or_else(|| {
+                call.args
+                    .get("offset")
+                    .and_then(Value::as_u64)
+                    .map(|value| (value.max(1)) as usize)
+            })
             .unwrap_or(1);
-        let paged = call.args.get("offset").is_some() || call.args.get("limit").is_some();
-        let limit = call
-            .args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .map(|value| value.max(1) as usize)
+        let paged = call.args.get("offset").is_some()
+            || call.args.get("limit").is_some()
+            || start_alias.is_some()
+            || end_alias.is_some();
+        let limit = end_alias
+            .map(|end| end.saturating_sub(offset) + 1)
+            .or_else(|| {
+                call.args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|value| value.max(1) as usize)
+            })
             .unwrap_or(DEFAULT_READ_LINES)
             .min(MAX_READ_LINES);
         let (target, root) = match resolve_file_target(&self.root, self.store.as_ref(), path) {

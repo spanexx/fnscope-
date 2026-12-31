@@ -3,7 +3,8 @@
  * rows. Kept DOM-free so the trace, the task bar and the header summary are all
  * testable without React.
  */
-import type { AgentEventView, AgentFocus, AgentFocusKind } from '../types/index';
+import type { AgentEventView } from '../types/index';
+export { pendingPermissions, scopeFocus, type PendingPermission } from './eventQueries';
 
 /** Visual state of one timeline row. */
 export type ScopeEventStepState = 'queued' | 'working' | 'done' | 'failed' | 'approval' | 'info';
@@ -50,6 +51,8 @@ export interface ScopeEventStep {
   childScopeId?: string;
   /** Full structured tool result, rendered in an expandable drawer. */
   output?: string;
+  /** Tool input preview (for code.run this is the actual script). */
+  input?: string;
   /** Frozen elapsed milliseconds once the row finished. */
   durationMs?: number;
   /** Arrival time in milliseconds, used for a live timer while running. */
@@ -197,12 +200,16 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
     }
     case 'ActionProposed': {
       const tool = text(payload.tool) || 'action';
+      const args = record(payload.args);
+      const codeInput = text(args.code).trim() || text(args.command).trim();
+      const input = codeInput || text(payload.argsPreview);
       return {
         id,
         kind: event.kind,
         label: tool,
         state: 'queued',
         tool,
+        ...(input ? { input } : {}),
         ...(startedAt(event) ? { startedAt: startedAt(event) } : {}),
       };
     }
@@ -344,6 +351,7 @@ export function scopeEventSteps(
           callId: undefined,
           resources: undefined,
           detail: undefined,
+          ...(step.input ? { input: step.input } : previous.input ? { input: previous.input } : {}),
           ...(previous.startedAt ? {} : step.startedAt ? { startedAt: step.startedAt } : {}),
         };
         if (callId) byCall.set(callId, index);
@@ -610,71 +618,6 @@ export function toolCategory(tool: string): string {
   if (tool === 'task') return 'Task';
   if (tool.startsWith('ui.') || tool.startsWith('app.')) return 'UI';
   return 'Tool';
-}
-
-/** One unresolved approval request from a turn's durable events. */
-export interface PendingPermission {
-  /** Provider request id used by the reply route. */
-  callId: string;
-  /** Canonical fnscope action, e.g. `workspace.generateCode`. */
-  action: string;
-  /** Human-readable preview shown on the approval card. */
-  preview: string;
-  /** Files/commands named by the request, when any. */
-  resources?: string[];
-}
-
-/** Returns approvals still waiting for a reply, in event order. */
-export function pendingPermissions(
-  events: readonly AgentEventView[] | undefined
-): PendingPermission[] {
-  if (!Array.isArray(events) || !events.length) return [];
-  const asked = new Map<string, PendingPermission>();
-  const replied = new Set<string>();
-  for (const event of events) {
-    if (event.kind === 'PermissionAsked' && event.callId) {
-      const payload = record(event.payload);
-      const resources = Array.isArray(payload.resources)
-        ? payload.resources.map((entry) => text(entry)).filter(Boolean)
-        : [];
-      asked.set(event.callId, {
-        callId: event.callId,
-        action: text(payload.action) || 'Action',
-        preview: text(payload.preview),
-        ...(resources.length ? { resources } : {}),
-      });
-    }
-    if (event.kind === 'PermissionReplied' && event.callId) {
-      replied.add(event.callId);
-    }
-  }
-  return [...asked.values()].filter((entry) => !replied.has(entry.callId));
-}
-
-/** The last resolved focus across one event list; `none` clears it. */
-export function scopeFocus(
-  events: readonly AgentEventView[] | undefined
-): AgentFocus | null {
-  if (!Array.isArray(events) || !events.length) return null;
-  let focus: AgentFocus | null = null;
-  for (const event of events) {
-    if (event.kind !== 'FocusChanged') continue;
-    const payload = record(event.payload);
-    const kind = text(payload.targetKind);
-    const id = text(payload.id);
-    if (kind === 'none' || !id) {
-      focus = null;
-      continue;
-    }
-    if (!['function', 'class', 'file', 'module', 'project', 'draft', 'schema'].includes(kind)) continue;
-    focus = {
-      kind: kind as AgentFocusKind,
-      id,
-      name: text(payload.name) || id,
-      ...(text(payload.file) ? { file: text(payload.file) } : {}),
-    };
-  }
-  return focus;
 }
 
 /** Header text: `Used 4 Discover, Blueprint, Search`. */

@@ -55,3 +55,13 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
   `assistant/orchestratorApi.ts` render durable questions (options + free text), active waits,
   restart-suspended turns (Resume/Discard) and collapsible wait/agent/question tool cards.
   `AssistantPanel` is wired without growing its debt ceiling; `ui/dist` rebuilt.
+- 2026-12-31 (surgical correction 2, `fix/code-run-tools`): `AgentEvent::ActionProposed.args`
+  is preserved as `ScopeEventStep.input`; new `assistant/CodeRunCard.tsx` shows the script,
+  nested calls, result, logs and raw JSON for `code.run`; Read output opens by default through
+  24 lines and dismissed Grep previews open for 1–8 matches; `workspace.read_file` accepts
+  `startLine`/`endLine` (plus `offset`/`limit`) with runtime + catalog tests; the controller
+  runs independent allow-listed read-only tool batches concurrently (`controller/parallel.rs`),
+  retries empty final replies with a nudge then falls back to an explicit non-error summary
+  (`controller/outcome.rs`); shared runner, MCP and prompt git children hide console windows;
+  observers/outcome/parallel and catalog schema shapes were split to keep capped files under
+  their debt ceilings and tighten the manifest; `ui/dist` rebuilt.

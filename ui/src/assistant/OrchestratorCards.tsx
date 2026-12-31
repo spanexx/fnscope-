@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Clock, HelpCircle, Loader2, RotateCcw, Trash2, Users } from 'lucide-react';
 import type { ScopeDescriptor } from '../api';
 import type { ScopeEventStep } from './agentEvents';
+import CodeRunCard from './CodeRunCard';
 import {
   answerOrchestratorQuestion,
   cancelOrchestratorWait,
@@ -181,7 +182,7 @@ export function WaitStrip({ scope }: { scope: ScopeDescriptor | null }) {
         <span
           key={wait.waitId}
           data-wait-chip={wait.kind}
-          title={`${wait.waitId}${wait.dueAt ? ` · due ${wait.dueAt}` : ''}`}
+          title={`${wait.waitId}${wait.dueAt ? ` Â· due ${wait.dueAt}` : ''}`}
           className="inline-flex items-center gap-1 rounded-full border border-line bg-panel px-1.5 py-0.5 font-mono text-[10px] text-muted"
         >
           {wait.kind}
@@ -294,7 +295,9 @@ export function SuspendedTurnsCard({ scope }: { scope: ScopeDescriptor | null })
 /** Dedicated card for wait/question/sub-agent tool observations. */
 export function OrchestratorToolCard({ step }: { step: ScopeEventStep }) {
   const tool = step.tool ?? '';
+  const isCode = tool === 'code.run' || tool === 'code_run';
   if (
+    !isCode &&
     !tool.startsWith('wait.') &&
     !tool.startsWith('agent.') &&
     tool !== 'question.ask'
@@ -307,6 +310,7 @@ export function OrchestratorToolCard({ step }: { step: ScopeEventStep }) {
   } catch {
     parsed = {};
   }
+  if (isCode) return <CodeRunCard step={step} parsed={parsed} />;
   const question = safeRecord(parsed.question);
   const session = safeRecord(parsed.session);
   const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
@@ -316,7 +320,7 @@ export function OrchestratorToolCard({ step }: { step: ScopeEventStep }) {
   const detail =
     safeText(parsed.summary) ||
     (isAgent
-      ? `${safeText(session.label) || safeText(parsed.sessionId) || safeText(parsed.sessionId)} · ${safeText(parsed.status) || safeText(session.status) || 'running'}`
+      ? `${safeText(session.label) || safeText(parsed.sessionId) || safeText(parsed.sessionId)} Â· ${safeText(parsed.status) || safeText(session.status) || 'running'}`
       : safeText(parsed.kind) || safeText(parsed.waitId) || step.detail || '');
   return (
     <li
@@ -341,8 +345,8 @@ export function OrchestratorToolCard({ step }: { step: ScopeEventStep }) {
             <span className="block text-[12px] font-medium text-ink">{title}</span>
             <span className="block font-mono text-[10px] text-faint">
               {tool}
-              {detail ? ` · ${detail}` : ''}
-              {isAgent && messages.length ? ` · ${messages.length} messages` : ''}
+              {detail ? ` Â· ${detail}` : ''}
+              {isAgent && messages.length ? ` Â· ${messages.length} messages` : ''}
             </span>
             {question.options && Array.isArray(question.options) && question.options.length ? (
               <span className="mt-1 flex flex-wrap gap-1">

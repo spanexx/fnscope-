@@ -10716,8 +10716,9 @@ test('assistant stream renders grouped file cards, token diffs, search, shell fa
   assert.match(html, /data-search-row/);
   assert.match(html, /2 matches/);
   assert.match(html, /src · \*\.ts/);
-  // Hits render transiently only after the row is expanded; the pill and scope are SSR-visible.
-  assert.equal(html.includes('data-search-hits'), false);
+  // Small Grep hit lists open by default so previews are visible without a click.
+  assert.match(html, /data-search-hits="true"/);
+  assert.match(html, /title="src\/tenancy\.ts"/);
   assert.match(html, /data-shell-exit/);
   assert.match(html, /Exit 1/);
   assert.match(html, /Invalid regex syntax near column 14/);
@@ -11243,4 +11244,56 @@ test('detached panel windows keep SSE streams off the shared HTTP connection poo
     /\(PANEL_WINDOW && PANEL_WINDOW !== 'assistant'\)/,
     'non-assistant panel windows do not open the assistant SSE feed'
   );
+});
+
+test('code.run keeps the script input, nested calls and result visible', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const events = [
+    {
+      seq: 1,
+      kind: 'ActionProposed',
+      callId: 'c1',
+      payload: {
+        tool: 'code.run',
+        args: { code: 'const total = 40 + 2;\nreturn { total };' },
+        argsPreview: '{"code":"const total = 40 + 2; return { total };"}',
+      },
+      createdAt: '2026-12-31T01:00:00Z',
+    },
+    {
+      seq: 2,
+      kind: 'Observation',
+      callId: 'c1',
+      payload: {
+        ok: true,
+        summary: 'ran code: 2 call(s) in 140ms',
+        durationMs: 140,
+        output: JSON.stringify({
+          calls: [
+            { tool: 'workspace.read_file', ok: true, summary: 'read a.py (10 lines)' },
+            { tool: 'workspace.search_file', ok: true, summary: '2 match(es)' },
+          ],
+          callsTotal: 2,
+          elapsedMs: 140,
+          result: { total: 42 },
+        }),
+      },
+      createdAt: '2026-12-31T01:00:01Z',
+    },
+  ];
+  const steps = scopeEventSteps(events, true);
+  const step = steps.find((entry) => entry.tool === 'code.run');
+  assert.ok(step);
+  assert.match(step.input ?? '', /const total = 40 \+ 2/);
+  assert.match(step.output ?? '', /workspace\.read_file/);
+  const card = read('src/assistant/CodeRunCard.tsx');
+  assert.match(card, /data-code-run-input/);
+  assert.match(card, /data-code-run-calls/);
+  assert.match(card, /data-code-run-result/);
+  assert.match(card, /<details open/);
+  const stream = read('src/assistant/AssistantStream.tsx');
+  assert.match(stream, /step\.tool\.startsWith\('code\.'\)/);
+  assert.match(stream, /step\.tool === 'code_run'/);
+  assert.match(stream, /parts\.verb === 'Read' && outputLines <= 24/);
+  assert.match(stream, /useState\(run\.matches\.length > 0 && run\.matches\.length <= 8\)/);
 });

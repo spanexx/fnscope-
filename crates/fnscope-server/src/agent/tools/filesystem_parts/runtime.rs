@@ -213,6 +213,34 @@ mod tests {
     }
 
     #[test]
+    fn read_file_accepts_start_and_end_line_ranges() {
+        let root = temp_root();
+        let body: String = (1..=30).map(|index| format!("line-{index:02}\n")).collect();
+        fs::write(root.join("src/range.txt"), &body).expect("range file");
+        let tool = ReadFileTool::new(&root);
+        let result = tool.execute(&ToolCall {
+            id: "call-range".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({ "path": "src/range.txt", "startLine": 8, "endLine": 10 }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        let text = result.data["text"].as_str().unwrap_or_default();
+        assert!(text.contains("line-08"));
+        assert!(text.contains("line-10"));
+        assert!(!text.contains("line-07"));
+        assert!(!text.contains("line-11"));
+        assert_eq!(result.data["offset"], 8);
+        assert_eq!(result.data["lines"], 3);
+        let invalid = tool.execute(&ToolCall {
+            id: "call-range-bad".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({ "path": "src/range.txt", "startLine": 10, "endLine": 2 }),
+        });
+        assert!(!invalid.ok);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn read_file_can_page_and_search_a_spill_file_but_not_escape_it() {
         let root = temp_root();
         let scope = unique_spill_scope("read");

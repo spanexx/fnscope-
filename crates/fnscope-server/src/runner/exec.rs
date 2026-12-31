@@ -23,6 +23,7 @@ use super::RunLimits;
 /// direct child to be reaped and signals the whole group before reporting the failure.
 pub(crate) fn execute_bounded(mut command: Command, limits: &RunLimits) -> Result<Output, String> {
     configure_process_group(&mut command);
+    crate::agent::process::hide_console(&mut command);
     let mut child = command
         .spawn()
         .map_err(|err| format!("could not start: {err}"))?;
