@@ -1,0 +1,98 @@
+# GRILL — watcher coordination and liveness
+
+Status: Locked
+Date: 2026-12-31
+Scope: planning only; implementation is the next pack.
+
+## User request
+
+"looks like the watchers are not warking together, it looks like we need to plan
+for them to know they are alive and work together so they dont step on top of
+each other and give same prompt"
+
+Observed in the provided screenshots: the implementation-flow supervisor reported
+patch 3 done (m20), and the planning supervisor then posted almost the same
+"Implement patch 3 ..." prompt (m21). Both supervisors were enabled with
+auto-continue semantics, ran independently after the same final seal, and each
+scheduled its own countdown/prompt.
+
+## Decisions
+
+[agent decision] D-WC-1 — Watchers are producers; one coordinator owns dispatch.
+WHY: Any per-watcher auto-dispatch path can race another watcher's countdown,
+proposal or turn. A single black-box coordinator is the only place that can
+compare claims, serialize project execution and revalidate state at the moment
+of dispatch.
+SOURCE: `crates/fnscope-server/src/routes/watcher_countdown_routes.rs`
+(`wake_watchers_after_final` schedules one independent countdown per watcher),
+`crates/fnscope-server/src/routes/watcher_dispatch_routes.rs`
+(`dispatch_watcher_auto_continue` re-checks only its own profile), and the
+screenshots showing m20 and m21 targeting the same patch.
+
+[agent decision] D-WC-2 — Coordinate by canonical intent, not by prompt text.
+WHY: Two supervisors phrase the same work differently; text equality cannot
+detect that both want patch 3. An intent key is derived from the typed target
+and project state, with a normalized prompt hash only as the freeform fallback.
+SOURCE: planning and flow deterministic findings already carry stable target
+keys (`planning-*`, `flow-patch-*` in
+`crates/fnscope-server/src/watchers/{planning_checks,flow_checks}.rs`), while
+LLM prompts are free text in `WatcherVerdict.next_prompt`.
+
+[agent decision] D-WC-3 — Durable claims with TTL, heartbeat and fencing.
+WHY: Watchers must know they are alive and must not double-dispatch after a
+crash, restart or slow model call. In-memory presence alone dies with the
+process, and a stale countdown must never replay an old prompt after restart.
+SOURCE: `crates/fnscope-server/src/watchers/presence.rs` is explicitly
+ephemeral ("a server restart wakes the human instead of replaying a stale
+automatic turn"), and `watcher_scope_state` has no claim/heartbeat columns.
+
+[agent decision] D-WC-4 — Revalidate at every transition (proposal, countdown,
+dispatch).
+WHY: m21 was produced from a plan snapshot that no longer matched the project
+after m20's turn finished. Checking only at proposal time still lets a stale
+prompt fire later. A state fingerprint that captures goal revision, plan
+revision and target patch fields lets the coordinator classify Fresh, Stale,
+Superseded or Satisfied before spending a turn.
+SOURCE: `plan.upsert`/patch status updates and `goal_context` are the source of
+truth; the current dispatch re-reads only watcher enablement and turn cap in
+`watcher_dispatch_routes.rs`.
+
+[agent decision] D-WC-5 — One auto-continue turn in flight per project; sibling
+proposals for the same intent coalesce and are visible as deduped/superseded.
+WHY: The assistant conversation has one execution owner. Independent countdowns
+can queue two prompts back to back; the first makes the second obsolete before
+it starts. Coalescing compatible intents gives the assistant one complete
+prompt, while unrelated intents stay queued and are revalidated when their turn
+arrives.
+SOURCE: `turns` leases serialize execution per conversation, but watcher
+countdowns are independent and do not share a project-level intent claim.
+
+[agent decision] D-WC-6 — Deterministic vetoes beat LLM suggestions.
+WHY: A model can propose "implement patch X" when patch X is already done or
+when no active plan/goal exists. Stable finding keys and plan state must drop
+or downgrade that proposal before any countdown is shown; malformed or unknown
+targets fail closed to a human prompt instead of auto-continue.
+SOURCE: `verdict_for` in `watchers/checks.rs` already stages prompts only for
+non-complete verdicts; this pack extends that rule to target freshness and
+claim ownership.
+
+[agent decision] D-WC-7 — Presence is observable and non-blocking.
+WHY: "Know they are alive" means each watcher exposes idle/checking/waiting/
+driving/stale state, the coordinator exposes active claims and recent
+dedupe/supersede notices, and the UI shows who owns the pending prompt. No lock
+is held across model calls or awaits; heartbeats are short atomic updates.
+SOURCE: current WatcherPresence snapshot exposes only countdowns and stops.
+
+[agent decision] D-WC-8 — Manual watcher runs and human chat stay direct.
+WHY: Coordination exists to prevent automatic duplicate prompts. A human
+explicitly pressing Run check or sending chat must still work, marking the
+watcher alive/busy in the board without silently suppressing the human.
+SOURCE: `WatcherTrigger::Manual`/`HumanChat` and `record_watcher_manual_run`.
+
+[agent decision] D-WC-9 — Shared module contracts power both the current server
+and the future persistent service.
+WHY: The daemon plan makes the server a long-lived owner of watcher scheduling.
+A pure coordinator/board facade with store-backed leases lets the current
+in-process server and the future daemon use the same state machine and tests.
+SOURCE: `docs/concepts/watcher-coordination.md` and
+`docs/concepts/persistent-service.md`.

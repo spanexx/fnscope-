@@ -1,0 +1,78 @@
+# GRILL — persistent fnscope service (underground runtime)
+
+Status: Locked (architecture plan; implementation phases follow)
+Date: 2026-12-31
+
+## User request
+
+"After this we have to plan how to make fnscope a persistent system service so
+it runs underground."
+
+## Decisions
+
+[agent decision] D-PS-1 — One per-user daemon owns runtime state; UI, desktop
+and CLI become clients.
+WHY: Today `fnscope open` owns the listener in its terminal process, and the
+desktop app owns an in-process server tied to the window lifetime
+(`apps/desktop/src-tauri/src/main.rs`). Closing the window or terminal kills
+turns, watchers, countdowns and sidecars. A long-lived daemon is required for
+watchers to stay alive, leases to survive UI reloads and assistant turns to
+continue underground.
+SOURCE: `crates/fnscope-cli/src/launch.rs`, `apps/desktop/src-tauri/src/main.rs`,
+`docs/features/open-stored/PRD-TRD-open-stored.md` ("no background service,
+socket file, autostart entry")
+
+[agent decision] D-PS-2 — Scope the first release to a per-user background
+process started at login, not a Windows Session 0 system service.
+WHY: fnscope launches browsers, interactive tools and desktop windows in the
+user session; a Session 0 service cannot open UI surfaces or use the user's
+interactive shell/credentials safely. Per-user autostart is "underground"
+(no window, hidden console, tray optional) without admin rights, and machines
+that genuinely need headless system service mode can be added later.
+SOURCE: Windows service isolation constraints and `fnscope open` browser
+launch/desktop integration.
+
+[agent decision] D-PS-3 — Explicit discovery file + per-user auth token.
+WHY: A stable daemon must be discoverable from CLI, desktop and browser tabs
+without port guessing. The existing `active_server.rs` discovery/health pattern
+is the right seed; daemon mode adds a capability/token handshake and strict
+loopback binding.
+SOURCE: `crates/fnscope-cli/src/active_server.rs` already probes
+`/api/health` and forwards writes to an active server.
+
+[agent decision] D-PS-4 — SQLite is the source of truth; in-memory maps are
+caches. Startup reconciles dangling turns, watcher claims, countdowns and
+sidecar PIDs.
+WHY: A crash or upgrade must not replay stale prompts or lose queued work.
+Existing recovery marks dangling queued/running turns `interrupted`; watcher
+claims gain durable leases in the watcher-coordination pack.
+SOURCE: `turns` table, `watcher_presence.rs` ephemerality notes, watcher
+coordination plan.
+
+[agent decision] D-PS-5 — Supervise sidecars and worker threads with explicit
+process/worker ownership, health checks and bounded restart.
+WHY: OpenCode sidecars and provider streams are long-lived children of the
+server. Underground operation needs orphan cleanup, bounded restart with
+backoff and a visible health surface; provider retry is already being hardened
+separately.
+SOURCE: `agent/opencode.rs` sidecar lifecycle, `agent/runs` cancellation
+registry, provider-retry pack.
+
+[agent decision] D-PS-6 — Transport stays loopback HTTP/SSE with reconnect and
+idempotency; no public network listener by default.
+WHY: Keeps the current UI/API and security model, lets browser and Tauri share
+the same daemon, and avoids a rewrite into IPC. Mutating routes require the
+daemon token; Origin/Host checks stay.
+SOURCE: existing workspace server routes and Host/Origin guard.
+
+[agent decision] D-PS-7 — Service management is a black-box CLI façade:
+`fnscope service install|uninstall|start|stop|restart|status|logs|doctor`.
+WHY: Users need predictable lifecycle commands across Windows, WSL/Linux and
+macOS; installers and Tauri should call the same façade instead of duplicating
+platform logic.
+SOURCE: workspace install scripts and the AGENTS three-surface install rule.
+
+[agent decision] D-PS-8 — Phased rollout: runtime extraction → watcher
+coordination → client mode/auth → autostart packaging → hardening.
+WHY: Minimizes risk while keeping each phase testable and reversible.
+SOURCE: implementation plan in `docs/features/persistent-service/IMPL-persistent-service.md`.
