@@ -233,15 +233,12 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const engine = (event.callId ?? '').toLowerCase() === 'engine';
       return { id, kind: event.kind, label: engine ? 'Stopped' : 'Action failed', detail: error, state: 'failed', ...(engine ? { stop: true } : {}) };
     }
-    case 'StepLimitReached':
-    case 'StepLimitContinued':
-    case 'StepLimitPaused': {
+    case 'StepLimitReached': case 'StepLimitContinued': case 'StepLimitPaused': {
       const stepLimit = stepLimitNotice(event.kind, payload);
       if (!stepLimit) return null;
       return { id: 'step-limit-watcher', kind: event.kind, label: stepLimit.label, state: 'info', stepLimit };
     }
-    case 'ProviderRetrying':
-    case 'ProviderRetryResolved': {
+    case 'ProviderRetrying': case 'ProviderRetryResolved': {
       const retry = providerRetryNotice(event.kind, payload);
       return retry ? { id: 'provider-retry', kind: event.kind, label: retry.label, state: retry.phase === 'waiting' ? 'working' : 'info', retry } : null;
     }
@@ -308,11 +305,7 @@ export function scopeEventSteps(
     }
     if (index !== undefined) {
       const previous = steps[index];
-      // Step-limit watcher and retry states collapse into one transient row.
-      if (step.stepLimit || step.retry) {
-        steps[index] = step;
-        continue;
-      }
+      if (step.stepLimit || step.retry) { steps[index] = step; continue; }
       if (event.kind === 'ActionProposed') {
         steps[index] = {
           ...previous,

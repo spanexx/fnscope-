@@ -94,6 +94,10 @@ const { providerRetryNotice, formatRetryDelay } = await bundle(
   'src/assistant/providerRetry.ts',
   'provider-retry'
 );
+const { isBrowserChromeShortcut, isEditableTarget, blockBrowserChromeShortcut } = await bundle(
+  'src/state/webviewGuards.ts',
+  'webview-guards'
+);
 const {
   blankArrayItem,
   deleteAt,
