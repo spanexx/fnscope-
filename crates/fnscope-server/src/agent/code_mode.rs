@@ -189,7 +189,7 @@ impl CodeTool {
             &self.context.session_id,
             Arc::clone(&self.store),
             &self.context.project_scope_id,
-            "builtin",
+            crate::agent::code_repl::engine_id(self.context.headless),
             Arc::clone(&host),
             code,
             Arc::clone(&clock),
