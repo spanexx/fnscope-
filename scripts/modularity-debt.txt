@@ -25,7 +25,7 @@ ui/src/ai/ProviderProfilesPanel.tsx	814	size
 ui/src/annotations/AnnotationsContext.tsx	574	size
 ui/src/annotations/AnnotationsPanel.tsx	609	size
 ui/src/api.ts	2823	size
-ui/src/App.tsx	3466	size
+ui/src/App.tsx	3462	size
 ui/src/assistant/agentEvents.ts	620	size
 ui/src/assistant/AssistantComposer.tsx	763	size
 ui/src/assistant/AssistantHeader.tsx	580	size
@@ -36,7 +36,6 @@ ui/src/assistant/BlueprintIssuesModal.tsx	642	size
 ui/src/assistant/exportSession.ts	516	size
 ui/src/assistant/LiveOperatorHud.tsx	528	size
 ui/src/assistant/streamFormat.ts	791	size
-ui/src/goals/GoalDialog.tsx	1088	size
 ui/src/invoke/InvokeDrawer.tsx	574	size
 ui/src/schemas/SchemaInspector.tsx	828	size
 ui/src/state/uiState.ts	654	size

@@ -1393,25 +1393,206 @@ test('desktop menu bar, shortcuts help and browser-behavior guards are wired', (
   assert.match(menu, /Mod\+Shift\+N/);
   assert.match(menu, /Mod\+O/);
   assert.match(menu, /Mod\+\//);
+  assert.match(menu, /data-app-menu-trigger/);
+  assert.match(menu, /data-app-menu-items/);
+  assert.match(menu, /aria-expanded=\{expanded\}/);
+  assert.match(menu, /ws-menu-panel/);
+  assert.match(menu, /ws-menu-separator/);
   assert.match(help, /data-shortcut-help-dialog/);
   assert.match(help, /SHORTCUT_CATALOG/);
   assert.match(help, /shortcutLabel\(entry\.keys\)/);
   assert.match(help, /useFocusTrap/);
   assert.match(topbar, /<AppMenuBar/);
+  assert.match(topbar, /<header[\s\S]*<AppMenuBar[\s\S]*<\/header>/);
   assert.match(topbar, /<ShortcutHelpDialog/);
   assert.match(topbar, /shortcutTitle\('Toggle the explorer', 'Mod\+Shift\+E'\)/);
-  assert.match(topbar, /shortcutTitle\('Toggle the integrated terminal', 'Mod\+J'\)/);
   assert.match(topbar, /shortcutTitle\('Ask about the function, input or step you are looking at', 'Mod\+Shift\+A'\)/);
-  assert.match(topbar, /shortcutTitle\('Open a folder and scan it with fnscope', 'Mod\+O'\)/);
+  assert.doesNotMatch(topbar, /aria-label="New project"/);
+  assert.doesNotMatch(topbar, /aria-label="Open folder"/);
+  assert.doesNotMatch(topbar, /aria-label="Terminal"/);
+  assert.doesNotMatch(topbar, /FolderPlus|FolderOpen|<Terminal\b/);
+  assert.equal(topbar.includes('ws-topbar-stack'), false);
   assert.match(editor, /useEditorMenuBridge/);
   assert.match(editorMenu, /fnscope:editor-menu/);
   assert.match(editorMenu, /saveRef\.current\(\)/);
   assert.match(editorMenu, /quoteRef\.current\(\)/);
   assert.match(css, /--ws-titlebar-h: 46px/);
-  assert.match(css, /--ws-menubar-h: 24px/);
-  assert.match(css, /--ws-header-h: 70px/);
-  assert.match(css, /\.ws-menubar\s*\{/);
-  assert.match(css, /html\[data-panel-window\] \.ws-menubar/);
+  assert.equal(css.includes('--ws-menubar-h'), false);
+  assert.match(css, /--ws-header-h: 46px/);
+  assert.match(css, /\.ws-inline-menu\s*\{/);
+  assert.match(css, /\.ws-menu-items\[data-open='true'\]/);
+  assert.match(css, /@media \(min-width: 768px\)/);
+  assert.equal(css.includes('.ws-menubar'), false);
+  assert.equal(css.includes('.ws-topbar-stack'), false);
+  assert.match(css, /html\[data-panel-window\] \.ws-topbar/);
+  assert.match(css, /\.ws-theme-switch\s*\{/);
+  assert.match(css, /\.ws-theme-switch\[aria-checked='true'\] \.ws-theme-switch-thumb/);
+});
+
+test('zed single-row header hides Goal/Skills nav and exposes theme switch and status workspace triggers', async () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const topbar = read('src/components/TopBar.tsx');
+  const menu = read('src/components/AppMenuBar.tsx');
+  const themeSwitch = read('src/components/ThemeSwitch.tsx');
+  const dialog = read('src/goals/GoalDialog.tsx');
+  const app = read('src/App.tsx');
+  const explorer = read('src/explorer/Explorer.tsx');
+  const strip = read('src/components/ProvenanceStrip.tsx');
+
+  assert.match(themeSwitch, /role="switch"/);
+  assert.match(themeSwitch, /aria-checked=\{checked\}/);
+  assert.match(themeSwitch, /aria-label="Dark theme"/);
+  assert.match(themeSwitch, /title=\{`Switch to \$\{nextPalette\} palette`\}/);
+  assert.match(themeSwitch, /ws-theme-switch-thumb/);
+  assert.match(topbar, /import ThemeSwitch from '\.\/ThemeSwitch'/);
+  assert.match(topbar, /<ThemeSwitch checked=\{theme === 'graphite'\} onChange=\{toggleTheme\} \/>/);
+  assert.doesNotMatch(topbar, /aria-pressed=\{theme === 'graphite'\}/);
+  assert.match(topbar, /id: 'annotations'/);
+  assert.equal(topbar.includes("id: 'goal'"), false);
+  assert.equal(topbar.includes("id: 'skill'"), false);
+  assert.equal(topbar.includes("id: 'types'"), false);
+  assert.equal(topbar.includes("id: 'plan'"), false);
+
+  // File / Edit / View / Help live inline in the header with a narrow-width trigger.
+  assert.match(menu, /label: 'File'/);
+  assert.match(menu, /label: 'Edit'/);
+  assert.match(menu, /label: 'View'/);
+  assert.match(menu, /label: 'Help'/);
+  assert.match(menu, /label: 'Open folder'/);
+  assert.match(menu, /label: 'Toggle terminal'/);
+  assert.match(menu, /label: 'New file in explorer'/);
+  assert.match(menu, /label: 'New folder in explorer'/);
+  assert.match(menu, /edit-sep-1/);
+  assert.match(menu, /event\.key !== 'Escape'/);
+  assert.match(menu, /pointerdown/);
+  assert.match(menu, /setExpanded\(false\)/);
+
+  // File-menu creation reveals a collapsed sidebar before the inline input opens.
+  assert.match(menu, /if \(!sidebarOpen\) onToggleSidebar\(\)/);
+  assert.match(menu, /openExplorerNew\('file'\)/);
+  assert.match(menu, /openExplorerNew\('folder'\)/);
+  assert.match(explorer, /fnscope:explorer-new-file/);
+  assert.match(explorer, /fnscope:explorer-new-folder/);
+  assert.match(explorer, /<ExplorerContextMenu/);
+  assert.match(explorer, /onNewFile=/);
+  assert.match(explorer, /onNewFolder=/);
+
+  // Goal and Skills tabs are gone; their server data still loads for Plan by patch.
+  assert.match(dialog, /\['annotations', 'Annotations', MessageSquare\]/);
+  assert.match(dialog, /\['types', 'Types \/ Models', Boxes\]/);
+  assert.match(dialog, /\['plan', 'Plan by patch', Layers\]/);
+  assert.equal(dialog.includes("'goal', 'Goal'"), false);
+  assert.equal(dialog.includes("'skill', 'Skills'"), false);
+  assert.equal(dialog.includes('fnscope-goal-tab-goal'), false);
+  assert.equal(dialog.includes('fnscope-goal-tab-skill'), false);
+  assert.equal(dialog.includes('Goal workspace'), false);
+  assert.match(dialog, /fetchGoals\(scope\)/);
+  assert.match(dialog, /fetchSkills\(scope\)/);
+  assert.match(dialog, /fetchPlans\(scope\)/);
+  assert.match(dialog, /<PlanTab/);
+  assert.match(dialog, /initialTab = 'annotations'/);
+  assert.match(app, /useState<WorkspaceTab>\('annotations'\)/);
+  assert.match(app, /onOpenTypes=\{\(\) => openWorkspaceTab\('types'\)\}/);
+  assert.match(app, /onOpenPlan=\{\(\) => openWorkspaceTab\('plan'\)\}/);
+  assert.match(strip, /data-workspace-types-trigger/);
+  assert.match(strip, /data-workspace-plan-trigger/);
+  assert.match(strip, /onOpenTypes\?:/);
+  assert.match(strip, /onOpenPlan\?:/);
+
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import ThemeSwitch from './src/components/ThemeSwitch';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(ThemeSwitch, props));
+    }
+  `;
+  const outfile = join(outDir, 'theme-switch-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+  const off = render({ checked: false, onChange: () => {} });
+  const on = render({ checked: true, onChange: () => {} });
+  assert.match(off, /role="switch"/);
+  assert.match(off, /aria-checked="false"/);
+  assert.match(off, /aria-label="Dark theme"/);
+  assert.match(off, /title="Switch to Graphite palette"/);
+  assert.match(off, /data-theme-switch/);
+  assert.match(on, /aria-checked="true"/);
+  assert.match(on, /title="Switch to Paper palette"/);
+
+  const headerEntry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import { ThemeProvider } from './src/components/ThemeProvider';
+    import TopBar from './src/components/TopBar';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(ThemeProvider, null, React.createElement(TopBar, props)));
+    }
+  `;
+  const headerOut = join(outDir, 'topbar-render.mjs');
+  await build({
+    stdin: { contents: headerEntry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile: headerOut,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render: renderTopBar } = await import(pathToFileURL(headerOut).href);
+  const html = renderTopBar({
+    scopes: [],
+    activeScope: null,
+    onSelectScope: () => {},
+    onRemoveScope: () => {},
+    removingScopeId: null,
+    scopeMenuDisabled: true,
+    view: 'story',
+    onChangeView: () => {},
+    trail: [],
+    onSelectTrail: () => {},
+    functions: [],
+    onSelectFunction: () => {},
+    onBack: () => {},
+    backDisabled: true,
+    sidebarOpen: true,
+    onToggleSidebar: () => {},
+    assistantOpen: false,
+    onToggleAssistant: () => {},
+    onToggleTerminal: () => {},
+    desktop: false,
+    openingFolder: false,
+    onOpenFolder: () => {},
+    onNewProject: () => {},
+    onOpenWorkspace: () => {},
+  });
+  assert.match(html, /data-titlebar/);
+  assert.match(html, /data-app-menubar/);
+  assert.match(html, /data-app-menu="file"[^>]*>File<\/button>/);
+  assert.match(html, /data-app-menu="edit"[^>]*>Edit<\/button>/);
+  assert.match(html, /data-app-menu="view"[^>]*>View<\/button>/);
+  assert.match(html, /data-app-menu="help"[^>]*>Help<\/button>/);
+  assert.match(html, /data-app-menu-trigger/);
+  assert.match(html, /role="switch"/);
+  assert.match(html, /aria-checked="false"/);
+  assert.match(html, /aria-label="Workspace menu"/);
+  assert.doesNotMatch(html, /aria-label="New project"/);
+  assert.doesNotMatch(html, /aria-label="Open folder"/);
+  assert.doesNotMatch(html, /aria-label="Terminal"/);
+  assert.equal(html.includes('ws-menubar'), false);
+  assert.equal(html.includes('ws-topbar-stack'), false);
 });
 
 test('repository search modal normalizes matches and is wired from explorer and Edit menu', () => {
@@ -11745,11 +11926,21 @@ test('status bar renders icon-only Live Operator and Source Control controls', a
     compatibility: false,
     liveOperatorEnabled: true,
     onToggleLiveOperator: () => {},
+    onOpenTypes: () => {},
+    onOpenPlan: () => {},
     sourceControlCount: 14,
     sourceControlOpen: false,
     onOpenSourceControl: () => {},
   });
 
+  assert.match(html, /data-workspace-types-trigger/);
+  assert.match(html, /aria-label="Types \/ Models"/);
+  assert.match(html, /title="Open Types \/ Models"/);
+  assert.match(html, />Types \/ Models</);
+  assert.match(html, /data-workspace-plan-trigger/);
+  assert.match(html, /aria-label="Plan by patch"/);
+  assert.match(html, /title="Open Plan by patch"/);
+  assert.match(html, />Plan by patch</);
   assert.match(html, /data-live-operator-toggle/);
   assert.match(html, /aria-label="Live Operator"/);
   assert.match(html, /aria-pressed="true"/);

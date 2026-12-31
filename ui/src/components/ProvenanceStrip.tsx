@@ -1,5 +1,5 @@
 import React from 'react';
-import { Loader2, Shield } from 'lucide-react';
+import { Boxes, Layers, Loader2, Shield } from 'lucide-react';
 import { ApiWorkspaceControl } from '../apiworkbench/workspaceWindow';
 import Badge from './Badge';
 import OperatorMark from './OperatorMark';
@@ -25,6 +25,10 @@ interface ProvenanceStripProps {
   /** Whether the floating Live Operator surface is on. */
   liveOperatorEnabled: boolean;
   onToggleLiveOperator: () => void;
+  /** Open the project workspace on Types / Models from the status bar. */
+  onOpenTypes?: () => void;
+  /** Open the project workspace on Plan by patch from the status bar. */
+  onOpenPlan?: () => void;
   /** Pending Source Control change count shown in the status-bar badge. */
   sourceControlCount?: number;
   /** Whether the Source Control overlay drawer is open. */
@@ -41,6 +45,8 @@ export default function ProvenanceStrip({
   activity = null,
   liveOperatorEnabled,
   onToggleLiveOperator,
+  onOpenTypes,
+  onOpenPlan,
   sourceControlCount = 0,
   sourceControlOpen = false,
   onOpenSourceControl,
@@ -110,6 +116,31 @@ export default function ProvenanceStrip({
       ) : null}
       <span className="ml-auto hidden h-3 w-px shrink-0 bg-line sm:block" />
       <span className="shrink-0">{invokeLabel}</span>
+      <span className="hidden h-3 w-px shrink-0 bg-line sm:block" />
+      <button
+        type="button"
+        data-workspace-types-trigger
+        aria-label="Types / Models"
+        title={!scope ? 'Open a project first' : 'Open Types / Models'}
+        disabled={!scope || !onOpenTypes}
+        onClick={onOpenTypes}
+        className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 text-[10.5px] text-muted transition-colors hover:border-line-strong hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <Boxes className="h-3 w-3" aria-hidden="true" />
+        <span className="hidden sm:inline">Types / Models</span>
+      </button>
+      <button
+        type="button"
+        data-workspace-plan-trigger
+        aria-label="Plan by patch"
+        title={!scope ? 'Open a project first' : 'Open Plan by patch'}
+        disabled={!scope || !onOpenPlan}
+        onClick={onOpenPlan}
+        className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 text-[10.5px] text-muted transition-colors hover:border-line-strong hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <Layers className="h-3 w-3" aria-hidden="true" />
+        <span className="hidden sm:inline">Plan by patch</span>
+      </button>
       <button
         type="button"
         data-live-operator-toggle

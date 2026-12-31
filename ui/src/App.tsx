@@ -52,7 +52,7 @@ import { useDrawerClearance } from './assistant/useDrawerClearance';
 import { useTerminalHeightClamp } from './state/useTerminalHeightClamp';
 import { terminalAgentApi } from './terminal/agentApi';
 import { NewProjectDialog } from './projects';
-import { GoalDialog } from './goals';
+import { GoalDialog, type WorkspaceTab } from './goals';
 import type { BlueprintDraft } from './blueprints/blueprint';
 import {
   applyBlueprintPatch,
@@ -239,9 +239,7 @@ function WorkspaceApp() {
   const [aiRevision, setAiRevision] = useState(0);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
-  const [goalInitialTab, setGoalInitialTab] = useState<
-    'goal' | 'types' | 'annotations' | 'skill' | 'plan'
-  >('goal');
+  const [goalInitialTab, setGoalInitialTab] = useState<WorkspaceTab>('annotations');
   /** Optional stack prefill from the assistant's ui.newProject action. */
   const [newProjectDraft, setNewProjectDraft] = useState<Partial<BlueprintDraft> | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -986,6 +984,11 @@ function WorkspaceApp() {
   const compatibility = boot.status === 'ready' ? boot.compatibility : false;
   const sourceControl = useSourceControlHost(scope);
   const { reviewChange, clearChanges } = useCanvasChangeSync(scope, setRecentChanges, push);
+  const openWorkspaceTab = (tab: WorkspaceTab) => {
+    if (!scope || scope.compatibility) return;
+    setGoalInitialTab(tab);
+    setGoalOpen(true);
+  };
 
   // Goals live inside projects: dropping the last project closes the goal dialog.
   useEffect(() => {
@@ -1981,11 +1984,8 @@ function WorkspaceApp() {
           if (scope && !scope.compatibility) setGoalOpen(true);
           break;
         case 'goal':
-          setGoalInitialTab('goal');
-          if (scope && !scope.compatibility) setGoalOpen(true);
-          break;
         case 'skill':
-          setGoalInitialTab('skill');
+          setGoalInitialTab('plan');
           if (scope && !scope.compatibility) setGoalOpen(true);
           break;
         default:
@@ -2948,7 +2948,6 @@ function WorkspaceApp() {
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           assistantOpen={assistantOpen}
           onToggleAssistant={toggleAssistant}
-          terminalOpen={ui.terminalOpen}
           onToggleTerminal={() => {
             if (getUiState().panels.terminal.mode === 'window') {
               void ensurePanelReachable('terminal').then((outcome) => {
@@ -2963,12 +2962,7 @@ function WorkspaceApp() {
           onOpenFolder={openFolder}
           onNewProject={openNewProject}
           onOpenWorkspace={
-            scope && !scope.compatibility
-              ? (tab) => {
-                  setGoalInitialTab(tab);
-                  setGoalOpen(true);
-                }
-              : undefined
+            scope && !scope.compatibility ? openWorkspaceTab : undefined
           }
         />
       )}
@@ -3174,6 +3168,8 @@ function WorkspaceApp() {
           activity={activity}
           liveOperatorEnabled={ui.liveOperatorEnabled}
           onToggleLiveOperator={toggleLiveOperator}
+          onOpenTypes={() => openWorkspaceTab('types')}
+          onOpenPlan={() => openWorkspaceTab('plan')}
           {...sourceControl.stripProps}
         />
       )}
