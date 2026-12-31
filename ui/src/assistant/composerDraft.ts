@@ -149,3 +149,14 @@ export function clearComposerDraft(scopeId: string): void {
     // Ignore blocked storage.
   }
 }
+
+/** Updates only the stored agent mode immediately so an instant reload keeps it. */
+export function persistComposerMode(scopeId: string, mode: 'plan' | 'build'): void {
+  if (typeof window === 'undefined' || !scopeId) return;
+  try {
+    const existing = readComposerDraft(scopeId) ?? {};
+    window.localStorage.setItem(composerDraftKey(scopeId), JSON.stringify({ ...existing, mode }));
+  } catch {
+    // Storage can be blocked; the project-level agent mode key still applies on reload.
+  }
+}

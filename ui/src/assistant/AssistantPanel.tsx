@@ -46,13 +46,14 @@ import {
 } from './scopes';
 import { pendingPermissions } from './agentEvents';
 import {
-  engineDisplayName,
   hydrateWatcherTurns,
   insertMessageRef,
   mergeArchiveForExport,
   shortenSessionId,
 } from './session';
-import { normalizeToolMode, TOOL_MODE_LABEL, toolModeBadge } from './toolMode';
+import { assistantEngineView } from '../ai/settingsOptimistic';
+import SwitchNoticeList from './SwitchNotice';
+import { normalizeToolMode, toolModeBadge } from './toolMode';
 import {
   sessionBreadcrumb,
   sessionIsReadOnly,
@@ -152,6 +153,8 @@ export default function AssistantPanel({
     configured,
     agentRuntime,
     aiSettings,
+    aiEpoch,
+    switchNotices,
     sessionId,
     turns,
     question,
@@ -323,7 +326,7 @@ export default function AssistantPanel({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeId, sessionId, turns.length, busy]);
+  }, [scopeId, sessionId, turns.length, busy, aiEpoch]);
 
   useEffect(() => {
     setViewingSessionId(null);
@@ -357,7 +360,7 @@ export default function AssistantPanel({
       });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, scopeId]);
+  }, [open, scopeId, aiEpoch]);
 
   // Watcher workspace hand-off: refresh the tree, collapse the strip, then
   // select the mapped agent session. Active even while the drawer is closed.
@@ -522,14 +525,8 @@ export default function AssistantPanel({
   };
 
   const externalSessionId = engineInfo?.session?.externalSessionId ?? null;
-  const engineName =
-    engineInfo?.engine?.name ??
-    engineDisplayName(engineInfo?.engineId ?? agentRuntime ?? undefined);
-  const engineVersion = engineInfo?.engine?.version ?? '';
-  const engineAvailable =
-    engineInfo?.engine !== undefined && engineInfo?.engine !== null
-      ? engineInfo.engine.available
-      : configured !== false;
+  const { engineName, engineVersion, engineAvailable, runtimeId: effectiveRuntimeId } =
+    assistantEngineView(aiSettings, engineInfo, agentRuntime, configured);
 
   /** Header session rows: always include a main orchestrator row. */
   const headerSessions = useMemo<AgentSessionView[]>(() => {
@@ -542,7 +539,7 @@ export default function AssistantPanel({
         parentSessionId: null,
         parentActionId: null,
         ownerKey: null,
-        engineId: String(engineInfo?.engineId ?? agentRuntime ?? 'builtin'),
+        engineId: String(effectiveRuntimeId ?? 'builtin'),
         externalSessionId,
         eventScopeId: 's1',
         label: headerLabel.full,
@@ -558,8 +555,7 @@ export default function AssistantPanel({
   }, [
     sessions,
     scope?.id,
-    engineInfo?.engineId,
-    agentRuntime,
+    effectiveRuntimeId,
     externalSessionId,
     headerLabel.full,
     aiSettings?.model,
@@ -753,7 +749,6 @@ export default function AssistantPanel({
     setSavingToolMode(true);
     try {
       await saveToolMode(next);
-      push(`Tool mode set to ${TOOL_MODE_LABEL[next]}`, 'success');
     } catch (caught) {
       push(caught instanceof Error ? caught.message : String(caught), 'error');
     } finally {
@@ -1218,6 +1213,8 @@ export default function AssistantPanel({
               ) : null}
 
               {orderedTurns.map((turn) => renderTurn(turn, scopes.get(turn.id)))}
+
+              <SwitchNoticeList notices={switchNotices} />
 
               {busy &&
               !turns.some(

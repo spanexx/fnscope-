@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import type { ContextRef } from '../types/index';
 import type { AgentAccess } from './access';
+import { loadAgentMode } from './agentMode';
 import type { AssistantMention } from './askContext';
 import { readComposerDraft, writeComposerDraft, type StoredComposerDraft } from './composerDraft';
 import type { QuotedFileRange } from './quotedRanges';
@@ -54,7 +55,7 @@ export function useComposerDraft({
     const draft = readComposerDraft(scopeId);
     const current = settersRef.current;
     current.setQuestion(draft?.question ?? '');
-    current.setMode(draft?.mode ?? 'build');
+    current.setMode(draft?.mode ?? (projectKey ? loadAgentMode(projectKey) : 'build'));
     current.setAccess(draft?.access ?? (projectKey ? loadAccess(projectKey) : 'full'));
     current.setAttachViewport(draft?.attachViewport ?? false);
     current.setMentions(draft?.mentions ?? []);

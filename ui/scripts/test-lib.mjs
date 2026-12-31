@@ -632,6 +632,29 @@ const { composerPickerModels, profileModelOptions } = await bundle(
 );
 const { MODEL_TAB_HEADER, modelTabDirty, modelTabDraftFromSettings, runtimeOptionsFor } =
   await bundle('src/ai/settingsState.ts', 'ai-settings-state');
+const { AI_SYNC_CHANNEL, normalizeAiSyncMessage } = await bundle('src/ai/aiSync.ts', 'ai-sync');
+const {
+  aiSettingsUpdateFrom,
+  assistantEngineView,
+  normalizeThinkingValue,
+  optimisticCatalogForModel,
+  optimisticSettingsForModel,
+  optimisticSettingsForProfile,
+  optimisticSettingsForRuntime,
+  optimisticSettingsForToolMode,
+} = await bundle('src/ai/settingsOptimistic.ts', 'ai-settings-optimistic');
+const {
+  SWITCH_NOTICE_LIMIT,
+  SWITCH_NOTICE_TTL_MS,
+  buildSwitchNotices,
+  mergeSwitchNotices,
+  removeSwitchNotices,
+  switchNoticeLabel,
+} = await bundle('src/assistant/switchNotices.ts', 'assistant-switch-notice');
+const { agentModeKey, loadAgentMode, normalizeAgentMode, saveAgentMode } = await bundle(
+  'src/assistant/agentMode.ts',
+  'assistant-agent-mode'
+);
 const {
   emptyWatcherDraft,
   watcherDraftDirty,
@@ -12344,4 +12367,253 @@ test('assistant stop errors propagate instead of the generic no-answer copy', ()
   const banner = read('src/assistant/StopBanner.tsx');
   assert.match(banner, /data-stop-banner/);
   assert.match(banner, /data-stop-detail/);
+});
+test('runtime switch clears a stale OpenCode pill and persists the new runtime', () => {
+  const base = {
+    configured: true,
+    baseUrl: 'https://api.vercel.ai/v1',
+    model: 'deepseek/deepseek-v4.1-flash-0731',
+    thinking: 'high',
+    modelSource: 'provider',
+    apiKeySet: true,
+    apiKeyHint: null,
+    enrichScans: false,
+    source: 'saved',
+    tokenCeiling: 200000,
+    compactionMode: 'deterministic',
+    agentRuntime: 'opencode',
+    agentRuntimePreference: 'opencode',
+    toolMode: 'code',
+  };
+  const staleEngine = {
+    engineId: 'opencode',
+    assistantSessionId: 'asst-1',
+    engine: { id: 'opencode', name: 'OpenCode', version: '1.19.5', available: true },
+    session: null,
+    sessions: [],
+  };
+  const before = assistantEngineView(base, staleEngine, 'opencode', true);
+  assert.equal(before.engineName, 'OpenCode');
+  assert.equal(
+    assistantHeader.sessionPillSummary({
+      engineName: before.engineName,
+      modeLabel: TOOL_MODE_LABEL.code,
+      sessionCount: 1,
+    }),
+    'OpenCode \u00b7 Code \u00b7 1'
+  );
+
+  const optimistic = optimisticSettingsForRuntime(base, 'builtin');
+  assert.equal(optimistic.agentRuntimePreference, 'builtin');
+  assert.equal(optimistic.agentRuntime, 'builtin');
+  const after = assistantEngineView(optimistic, staleEngine, 'opencode', true);
+  assert.equal(after.runtimeId, 'builtin');
+  assert.equal(after.engineName, 'Built-in');
+  assert.equal(after.engineAvailable, true);
+  assert.equal(
+    assistantHeader.sessionPillSummary({
+      engineName: after.engineName,
+      modeLabel: TOOL_MODE_LABEL[optimistic.toolMode],
+      sessionCount: 1,
+    }),
+    'Built-in \u00b7 Code \u00b7 1'
+  );
+
+  const payload = aiSettingsUpdateFrom(optimistic, { agentRuntime: 'builtin' });
+  assert.equal(payload.agentRuntime, 'builtin');
+  assert.equal(payload.toolMode, 'code');
+  assert.equal(payload.model, base.model);
+
+  // Auto keeps following the server descriptor; explicit OpenCode beats a Built-in descriptor.
+  const auto = assistantEngineView({ ...base, agentRuntimePreference: 'auto' }, staleEngine, 'builtin', true);
+  assert.equal(auto.engineName, 'OpenCode');
+  const opencode = assistantEngineView(
+    optimisticSettingsForRuntime({ ...base, agentRuntimePreference: 'builtin' }, 'opencode'),
+    { ...staleEngine, engineId: 'builtin', engine: { ...staleEngine.engine, id: 'builtin', name: 'Built-in' } },
+    'builtin',
+    true
+  );
+  assert.equal(opencode.engineName, 'OpenCode');
+
+  // Reload regression: persisted Built-in settings never show a leftover OpenCode session pill.
+  const reloaded = assistantEngineView(
+    { ...base, agentRuntimePreference: 'builtin', agentRuntime: 'builtin' },
+    staleEngine,
+    'opencode',
+    true
+  );
+  assert.equal(reloaded.engineName, 'Built-in');
+});
+
+test('model, thinking and tool-mode switches update settings and catalog optimistically', () => {
+  const base = {
+    configured: true,
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'old/model',
+    thinking: 'high',
+    modelSource: 'provider',
+    apiKeySet: false,
+    apiKeyHint: null,
+    enrichScans: true,
+    source: 'saved',
+    tokenCeiling: 200000,
+    compactionMode: 'deterministic',
+    agentRuntime: 'builtin',
+    agentRuntimePreference: 'builtin',
+    toolMode: 'mcp',
+  };
+  assert.equal(normalizeThinkingValue(' Default '), '');
+  assert.equal(normalizeThinkingValue(' HIGH '), 'high');
+
+  const modelSwitch = optimisticSettingsForModel(base, {
+    model: 'deepseek/deepseek-v4.1-flash-0731',
+    thinking: 'Default',
+    modelSource: 'provider',
+  });
+  assert.equal(modelSwitch.model, 'deepseek/deepseek-v4.1-flash-0731');
+  assert.equal(modelSwitch.thinking, '');
+  assert.equal(modelSwitch.agentRuntimePreference, 'builtin');
+  assert.equal(modelSwitch.toolMode, 'mcp');
+
+  const catalog = optimisticCatalogForModel(
+    { engines: [], models: [], current: { model: 'old/model', thinking: 'high', source: 'provider' } },
+    { model: modelSwitch.model, thinking: 'default', source: 'provider' }
+  );
+  assert.equal(catalog.current.model, 'deepseek/deepseek-v4.1-flash-0731');
+  assert.equal(catalog.current.thinking, '');
+
+  const payload = aiSettingsUpdateFrom(modelSwitch, {
+    model: modelSwitch.model,
+    thinking: modelSwitch.thinking,
+    modelSource: modelSwitch.modelSource,
+  });
+  assert.equal(payload.model, modelSwitch.model);
+  assert.equal(payload.thinking, '');
+  assert.equal(payload.modelSource, 'provider');
+  assert.equal(payload.agentRuntime, 'builtin');
+
+  const toolSwitch = optimisticSettingsForToolMode(base, 'code');
+  assert.equal(toolSwitch.toolMode, 'code');
+  assert.equal(toolSwitch.model, base.model);
+  assert.equal(aiSettingsUpdateFrom(toolSwitch, { toolMode: 'code' }).toolMode, 'code');
+
+  const profiles = [
+    { id: 'p1', name: 'Local', baseUrl: 'http://localhost:11434/v1', apiKeySet: false, apiKeyHint: null, loopback: true, model: 'qwen/qwen3', thinking: 'low', models: ['qwen/qwen3'], active: true },
+    { id: 'p2', name: 'Vercel', baseUrl: 'https://api.vercel.ai/v1', apiKeySet: true, apiKeyHint: '\u20261234', loopback: false, model: 'deepseek/deepseek-v4.1-flash-0731', thinking: '', models: [], active: false },
+  ];
+  const profileSwitch = optimisticSettingsForProfile({ ...base, profiles, activeProfileId: 'p1' }, profiles, 'p2');
+  assert.equal(profileSwitch.activeProfileId, 'p2');
+  assert.equal(profileSwitch.model, 'deepseek/deepseek-v4.1-flash-0731');
+  assert.equal(profileSwitch.modelSource, 'provider');
+  assert.equal(profileSwitch.thinking, '');
+  assert.equal(profileSwitch.profiles.find((entry) => entry.id === 'p2').active, true);
+});
+
+test('switch notices render model, effort, agent, runtime and tool-mode divider copy', () => {
+  assert.equal(switchNoticeLabel('model', 'deepseek/deepseek-v4.1-flash-0731'), 'Switched model to deepseek/deepseek-v4.1-flash-0731');
+  assert.equal(switchNoticeLabel('effort', 'high'), 'Switched effort to High');
+  assert.equal(switchNoticeLabel('effort', 'default'), 'Switched effort to Default');
+  assert.equal(switchNoticeLabel('agent', 'build'), 'Switched agent to Build');
+  assert.equal(switchNoticeLabel('agent', 'plan'), 'Switched agent to Plan');
+  assert.equal(switchNoticeLabel('runtime', 'builtin'), 'Switched runtime to Built-in');
+  assert.equal(switchNoticeLabel('runtime', 'opencode'), 'Switched runtime to OpenCode');
+  assert.equal(switchNoticeLabel('toolMode', 'code'), 'Switched tool mode to Code');
+  assert.equal(SWITCH_NOTICE_TTL_MS >= 3000, true);
+  assert.equal(SWITCH_NOTICE_LIMIT, 4);
+
+  let id = 0;
+  const added = buildSwitchNotices(
+    [
+      { kind: 'model', value: 'deepseek/deepseek-v4.1-flash-0731' },
+      { kind: 'effort', value: 'high' },
+    ],
+    () => ++id,
+    100
+  );
+  assert.deepEqual(added.map((entry) => entry.id), [1, 2]);
+  assert.equal(added[1].label, 'Switched effort to High');
+  const merged = mergeSwitchNotices(
+    [{ id: 0, kind: 'runtime', label: 'Switched runtime to Built-in', at: 1 }],
+    added
+  );
+  assert.equal(merged.length, 3);
+  const trimmed = mergeSwitchNotices(merged, buildSwitchNotices([{ kind: 'agent', value: 'plan' }], () => ++id, 101), 2);
+  assert.equal(trimmed.length, 2);
+  assert.equal(trimmed[1].label, 'Switched agent to Plan');
+  assert.deepEqual(removeSwitchNotices(merged, new Set([1])).map((entry) => entry.id), [0, 2]);
+
+  assert.equal(normalizeAgentMode('plan'), 'plan');
+  assert.equal(normalizeAgentMode('weird'), 'build');
+  assert.equal(agentModeKey('root-a'), 'fnscope-agent-mode:root-a');
+  assert.equal(loadAgentMode(''), 'build');
+  assert.equal(typeof saveAgentMode, 'function');
+
+  const notice = readFileSync(join(root, 'src/assistant/SwitchNotice.tsx'), 'utf8');
+  assert.match(notice, /data-assistant-switch-notice=\{notice\.kind\}/);
+  assert.match(notice, /role="status"/);
+  assert.match(notice, /data-assistant-switch-notices/);
+  assert.match(notice, /ArrowLeftRight/);
+});
+
+test('settings saves broadcast, refresh assistant runtime state and clear stale engine info', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const sync = read('src/ai/aiSync.ts');
+  assert.equal(AI_SYNC_CHANNEL, 'fnscope-ai-sync');
+  assert.deepEqual(normalizeAiSyncMessage({ type: 'settings-changed', stamp: 12.9, sender: ' win-a ' }), {
+    type: 'settings-changed',
+    stamp: 12,
+    sender: 'win-a',
+  });
+  assert.equal(normalizeAiSyncMessage({ type: 'settings-changed', stamp: -1 }), null);
+  assert.equal(normalizeAiSyncMessage({ type: 'other' }), null);
+  assert.match(sync, /new BroadcastChannel\(AI_SYNC_CHANNEL\)/);
+  assert.match(sync, /broadcastAiSettingsChanged/);
+
+  const app = read('src/App.tsx');
+  assert.match(app, /broadcastAiSettingsChanged\(\); setAiRevision/);
+  const index = read('src/ai/index.ts');
+  assert.match(index, /export \{ broadcastAiSettingsChanged \} from '\.\/aiSync'/);
+
+  const hook = read('src/assistant/useAssistantAi.ts');
+  assert.match(hook, /fetchHealth\(\)/);
+  assert.match(hook, /fetchAiSettings\(\)/);
+  assert.match(hook, /fetchAgentCatalog\(\)/);
+  assert.match(hook, /openAiSync\(/);
+  assert.match(hook, /broadcastAiSettingsChanged\(senderRef\.current\)/);
+  assert.match(hook, /applySettings\(optimistic\)/);
+  assert.match(hook, /restore\(snapshot\)/);
+  assert.match(hook, /removeNotices\(noticeIds\)/);
+  assert.match(hook, /saveRuntimePreference/);
+  assert.match(hook, /bumpEpoch\(\)/);
+
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  assert.match(provider, /useAssistantAi\(\{/);
+  assert.match(provider, /useSwitchNotices\(\)/);
+  assert.match(provider, /saveRuntimePreference/);
+  assert.match(provider, /switchNotices: switchNotices\.notices/);
+  assert.match(provider, /saveAgentMode\(projectKey, value\)/);
+  assert.match(provider, /persistComposerMode\(scope\.id, value\)/);
+  assert.match(read('src/assistant/composerDraft.ts'), /export function persistComposerMode/);
+  assert.match(provider, /switchNotices\.announce\(\[\{ kind: 'agent', value \}\]\)/);
+  assert.match(provider, /setMode: setModeState/);
+
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  assert.match(panel, /assistantEngineView\(aiSettings, engineInfo, agentRuntime, configured\)/);
+  assert.match(panel, /\}, \[scopeId, sessionId, turns\.length, busy, aiEpoch\]\);/);
+  assert.match(panel, /\}, \[open, scopeId, aiEpoch\]\);/);
+  assert.match(panel, /<SwitchNoticeList notices=\{switchNotices\} \/>/);
+  assert.match(panel, /onClick=\{\(\) => setMode\(mode === 'plan' \? 'build' : 'plan'\)\}/);
+
+  const dialog = read('src/ai/AiSettingsDialog.tsx');
+  assert.match(dialog, /onChange=\{\(value\) => void handleRuntimeChange\(value\)\}/);
+  assert.match(dialog, /assistant\.saveRuntimePreference\(next\)/);
+  assert.match(dialog, /onChange=\{\(value\) => void handleToolModeChange\(value\)\}/);
+  assert.match(dialog, /assistant\.saveToolMode\(next\)/);
+  assert.match(dialog, /onChoose=\{\(choice\) => void handleModelSwitch\(choice\)\}/);
+  assert.match(dialog, /assistant\.saveModelChoice\(choice\.model, nextThinking, choice\.source\)/);
+  assert.match(dialog, /onChange=\{\(value\) => void handleThinkingChange\(value\)\}/);
+  assert.match(dialog, /assistant\.saveModelChoice\(model, next, modelSource \|\| undefined\)/);
+  assert.match(dialog, /selectedThinking=\{thinking\} selectedSource=\{modelSource\}/);
+  assert.match(dialog, /<AgentsTab/);
+  assert.match(read('src/assistant/useComposerDraft.ts'), /loadAgentMode\(projectKey\)/);
 });

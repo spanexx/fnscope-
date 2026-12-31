@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Bot,
   Brain,
   CheckCircle2,
   Cpu,
@@ -17,7 +16,6 @@ import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import OperatorMark from '../components/OperatorMark';
 import {
-  activateProviderProfile,
   engineDescriptor,
   fetchAgentCatalog,
   fetchAgentEngines,
@@ -44,6 +42,7 @@ import {
   DEFAULT_COMPACTION_BUFFER,
   DEFAULT_COMPACTION_KEEP_TOKENS,
 } from '../assistant/compactionFormat';
+import AgentsTab from './AgentsTab';
 import MemoryTab from './MemoryTab';
 import type {
   AgentCatalogResponse,
@@ -380,17 +379,91 @@ export default function AiSettingsDialog({
     setError(null);
     setNotice(null);
     try {
-      const updated = await activateProviderProfile(profile.id, {
-        model: profile.model || undefined,
-      });
+      const updated = await assistant.activateProfile(profile.id, profile.model || undefined);
       applySettings(updated);
       refreshCatalog();
-      onSaved();
       setNotice(`Switched to ${profile.name} (${updated.model}).`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSwitchingProfile(null);
+    }
+  }
+
+  /** Runtime clicks save immediately so the header pill changes without a footer save. */
+  async function handleRuntimeChange(next: AgentRuntimePreference) {
+    if (busy || next === agentRuntime) return;
+    const previous = agentRuntime;
+    setAgentRuntime(next);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await assistant.saveRuntimePreference(next);
+      setSettings(saved);
+      setNotice(`Switched runtime to ${engineDisplayName(saved.agentRuntimePreference ?? next)}.`);
+    } catch (caught) {
+      setAgentRuntime(previous);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  /** Tool-mode clicks save immediately; the header segmented control follows optimistically. */
+  async function handleToolModeChange(next: ToolMode) {
+    if (busy || next === toolMode) return;
+    const previous = toolMode;
+    setToolMode(next);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await assistant.saveToolMode(next);
+      setSettings(saved);
+      setNotice(`Switched tool mode to ${TOOL_MODE_LABEL[next]}.`);
+    } catch (caught) {
+      setToolMode(previous);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  /** Model changes save immediately and optimistically update the composer pill. */
+  async function handleModelSwitch(choice: { model: string; thinking: string; source: string }) {
+    if (busy) return;
+    const previous = { model, thinking, modelSource };
+    const option = catalog?.models.find((entry) => entry.id === choice.model);
+    const nextThinking = normalizeThinking(choice.thinking, thinkingOptions(option?.thinking));
+    setModel(choice.model);
+    setModelSource(choice.source);
+    setThinking(nextThinking);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await assistant.saveModelChoice(choice.model, nextThinking, choice.source);
+      setSettings(saved);
+      setModel(saved.model);
+      setModelSource(saved.modelSource ?? '');
+      setThinking(normalizeThinking(saved.thinking, thinkingOptions(option?.thinking)));
+      refreshCatalog();
+    } catch (caught) {
+      setModel(previous.model);
+      setThinking(previous.thinking);
+      setModelSource(previous.modelSource);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  /** Reasoning-effort clicks use the same optimistic model-variant save path. */
+  async function handleThinkingChange(next: string) {
+    if (busy || next === thinking || !model) return;
+    const previous = thinking;
+    setThinking(next);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await assistant.saveModelChoice(model, next, modelSource || undefined);
+      setSettings(saved);
+      setThinking(normalizeThinking(saved.thinking ?? next, thinkingOptions(selectedModelOption?.thinking)));
+    } catch (caught) {
+      setThinking(previous);
+      setError(caught instanceof Error ? caught.message : String(caught));
     }
   }
 
@@ -628,7 +701,7 @@ export default function AiSettingsDialog({
                   ariaLabel="Assistant runtime"
                   value={agentRuntime}
                   disabled={busy}
-                  onChange={(value) => setAgentRuntime(value)}
+                  onChange={(value) => void handleRuntimeChange(value)}
                   options={runtimeOptions.map((runtime) => ({
                     value: runtime.id,
                     label: runtime.label,
@@ -651,7 +724,7 @@ export default function AiSettingsDialog({
                   ariaLabel="Tool mode"
                   value={toolMode}
                   disabled={busy}
-                  onChange={(value) => setToolMode(value)}
+                  onChange={(value) => void handleToolModeChange(value)}
                   options={TOOL_MODES.map((mode) => ({
                     value: mode,
                     label: TOOL_MODE_LABEL[mode],
@@ -690,14 +763,7 @@ export default function AiSettingsDialog({
                   selectedThinking={thinking} selectedSource={modelSource}
                   engineId={effectiveEngineId}
                   disabled={busy}
-                  onChoose={(choice) => {
-                    setModel(choice.model);
-                    setModelSource(choice.source);
-                    const option = catalog?.models.find((entry) => entry.id === choice.model);
-                    setThinking(
-                      normalizeThinking(choice.thinking, thinkingOptions(option?.thinking))
-                    );
-                  }}
+                  onChoose={(choice) => void handleModelSwitch(choice)}
                 />
               </div>
             </div>
@@ -719,7 +785,7 @@ export default function AiSettingsDialog({
                     ariaLabel="Reasoning effort"
                     value={thinking}
                     disabled={busy}
-                    onChange={(value) => setThinking(value)}
+                    onChange={(value) => void handleThinkingChange(value)}
                     options={modelThinking.map((option) => ({
                       value: option,
                       label: variantLabel(option),
@@ -730,96 +796,6 @@ export default function AiSettingsDialog({
             </div>
           </div>
         </div>
-      </div>
-    );
-  }
-
-  function renderAgentsTab() {
-    const entries = catalog?.engines ?? [];
-    return (
-      <div className="space-y-3">
-        {opencodeMissing ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-accent/35 bg-accent/10 px-3 py-2.5">
-            <div className="flex items-start gap-2.5">
-              <Bot className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-              <div>
-                <p className="text-[12.5px] font-medium text-ink">OpenCode is not installed</p>
-                <p className="mt-0.5 text-[11.5px] text-muted">
-                  Install the managed OpenCode sidecar for native streaming, approvals and UI tools.
-                </p>
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              disabled={busy}
-              onClick={() => void handleInstallOpencode()}
-            >
-              {installing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              {installing ? 'Installing…' : 'Install OpenCode'}
-            </Button>
-          </div>
-        ) : null}
-
-        {entries.length > 0 ? (
-          <ul className="divide-y divide-line/70 border-y border-line/70">
-            {entries.map((entry) => {
-              const caps = [
-                entry.capabilities.streaming ? 'stream' : null,
-                entry.capabilities.thoughts ? 'thoughts' : null,
-                entry.capabilities.permissions ? 'approvals' : null,
-                entry.capabilities.uiTools ? 'ui tools' : null,
-                entry.capabilities.images ? 'vision' : null,
-              ].filter((cap): cap is string => cap !== null);
-              return (
-                <li key={entry.id} className="py-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <h4 className="truncate text-[13px] font-medium text-ink">
-                          {entry.name}
-                        </h4>
-                        <span className="shrink-0 rounded border border-line bg-raised px-1.5 py-px font-mono text-[9.5px] text-faint">
-                          {entry.curated ? 'curated' : 'custom'}
-                        </span>
-                        {caps.map((cap) => (
-                          <span
-                            key={cap}
-                            className="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[9.5px] text-muted"
-                          >
-                            {cap}
-                          </span>
-                        ))}
-                      </div>
-                      <p className="mt-1 text-[11.5px] leading-4 text-muted">{entry.description}</p>
-                      <p className="mt-1 font-mono text-[10px] leading-4 text-faint">
-                        {entry.available
-                          ? entry.active
-                            ? 'Active runtime'
-                            : 'Available'
-                          : entry.installHint}
-                      </p>
-                    </div>
-                    {entry.available ? (
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" aria-hidden="true" />
-                    ) : (
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-faint" aria-hidden="true" />
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="border-y border-line/70 py-3 text-[12px] text-muted">
-            No engine catalog entries reported yet.
-          </p>
-        )}
       </div>
     );
   }
@@ -1030,7 +1006,15 @@ export default function AiSettingsDialog({
                 <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
                   <TabIntro title={currentNav.label} description={currentNav.description} />
                   {tab === 'model' ? renderModelTab() : null}
-                  {tab === 'agents' ? renderAgentsTab() : null}
+                  {tab === 'agents' ? (
+                    <AgentsTab
+                      entries={catalog?.engines ?? []}
+                      opencodeMissing={opencodeMissing}
+                      busy={busy}
+                      installing={installing}
+                      onInstallOpencode={() => void handleInstallOpencode()}
+                    />
+                  ) : null}
                   {tab === 'memory' ? (
                     <MemoryTab
                       error={error}

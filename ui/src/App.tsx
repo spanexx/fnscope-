@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
-import { AiSettingsDialog } from './ai';
+import { AiSettingsDialog, broadcastAiSettingsChanged } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
 import TasksStickerDock from './assistant/TasksStickerDock';
 import { WatchersDialog, WatcherStickerDock } from './watchers';
@@ -954,7 +954,7 @@ function WorkspaceApp() {
     () => ({ mention, openAssistant }),
     [mention, openAssistant]
   );
-  const aiSettingsSaved = useCallback(() => setAiRevision((revision) => revision + 1), []);
+  const aiSettingsSaved = useCallback(() => { broadcastAiSettingsChanged(); setAiRevision((revision) => revision + 1); }, []);
   const requestRemoveScope = useCallback((target: ScopeDescriptor) => {
     if (target.removable) setRemoveTarget(target);
   }, []);

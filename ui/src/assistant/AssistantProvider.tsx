@@ -1,6 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  activateProviderProfile,
   applyBlueprintInspectFixes,
   applyBlueprintPatch,
   askAssistant,
@@ -11,22 +10,18 @@ import {
   cancelAssistantTurnOnUnload,
   enqueueAssistantMessage,
   createBlueprintInspectAnnotations,
-  fetchAiSettings,
   fetchAssistantSession,
   fetchBlueprintCheck,
   fetchBlueprintInspect,
   fetchAnnotations,
   fetchGoals,
-  fetchHealth,
   fetchScopeEvents,
   fetchSkills,
   fetchTypes,
   markAnnotationInProgress,
-  fetchAgentCatalog,
   refreshWorkspace,
   replyScopePermission,
   resetAssistantSession,
-  saveAiSettings,
   steerAssistantPending,
 } from '../api';
 import { captureViewport, shouldAttachViewport } from '../vision';
@@ -61,6 +56,7 @@ import type {
   AgentEventView,
   AgentFocus,
   AgentRuntime,
+  AgentRuntimePreference,
   AiSettings,
   AssistantContextSummary,
   AssistantMessage,
@@ -108,11 +104,15 @@ import { mergeEventLists, scopeFocus } from './agentEvents';
 import { isCompactCommandText } from './compactionFormat';
 import { buildContextCandidates, buildFocusCandidates } from './contextCandidates';
 import { replySnippet } from './composer';
-import { clearComposerDraft } from './composerDraft';
+import { clearComposerDraft, persistComposerMode } from './composerDraft';
 import { useComposerDraft } from './useComposerDraft';
 import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
+import { saveAgentMode } from './agentMode';
 import { assistantResponseError } from './assistantOutcome';
 import type { AssistantMention } from './askContext';
+import { useAssistantAi } from './useAssistantAi';
+import { useSwitchNotices } from './useSwitchNotices';
+import type { SwitchNoticeEntry } from './switchNotices';
 /** One rendered conversation entry; chips update by turn id, not list position. */
 export interface Turn {
   /** Monotonic id; action chips update by turn id, not list position. */
@@ -159,10 +159,16 @@ export interface AssistantRuntime {
   aiSettings: AiSettings | null;
   /** Agent catalog with models and thinking variants for the composer picker. */
   catalog: AgentCatalogResponse | null;
-  /** Persists a model + thinking choice immediately through PUT /api/ai/settings. */
-  saveModelChoice(model: string, thinking: string, source?: string): Promise<void>;
-  /** Switches the active saved provider profile and refreshes its model catalog. */
-  activateProfile(profileId: string, model?: string): Promise<void>;
+  /** Monotonic settings revision; panels refetch runtime/session state when it moves. */
+  aiEpoch: number;
+  /** Transient switch dividers rendered inline in the assistant stream. */
+  switchNotices: SwitchNoticeEntry[];
+  /** Optimistically persists a model + thinking choice through PUT /api/ai/settings. */
+  saveModelChoice(model: string, thinking: string, source?: string): Promise<AiSettings>;
+  /** Optimistically switches the active saved provider profile and refreshes its catalog. */
+  activateProfile(profileId: string, model?: string): Promise<AiSettings>;
+  /** Optimistically persists the runtime preference and refreshes engine/session state. */
+  saveRuntimePreference(runtime: AgentRuntimePreference): Promise<AiSettings>;
   /** Durable assistant session id, once the archive route or an ask returns it. */
   sessionId: string | null;
   turns: Turn[];
@@ -231,8 +237,8 @@ export interface AssistantRuntime {
   annotateInspectionIssues(issueIds: string[]): Promise<BlueprintInspectAnnotateResult>;
   /** Hides one info issue for this modal session; never mutates stored state. */
   dismissIssue(issueId: string): void;
-  /** Persists the tool mode and lets the server respawn the sidecar on mismatch. */
-  saveToolMode(mode: ToolMode): Promise<void>;
+  /** Optimistically persists the tool mode and lets the server respawn the sidecar on mismatch. */
+  saveToolMode(mode: ToolMode): Promise<AiSettings>;
   /** Clear Working Focus: keeps SQLite history, empties the working view. */
   clearWorkingFocus(): Promise<void>;
   /** Selects a terminal session from a chip result; never focuses the xterm. */
@@ -333,15 +339,29 @@ export function AssistantProvider({
   children,
 }: AssistantProviderProps) {
   const workbenchActiveNote = useSyncExternalStore(subscribeWorkbenchContext, workbenchContextNote, workbenchContextNote);
-  const [configured, setConfigured] = useState<boolean | null>(null);
-  const [agentRuntime, setAgentRuntime] = useState<AgentRuntime | null>(null);
-  const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
-  const [catalog, setCatalog] = useState<AgentCatalogResponse | null>(null);
+  const switchNotices = useSwitchNotices();
+  const {
+    configured,
+    setConfigured,
+    agentRuntime,
+    aiSettings,
+    catalog,
+    vision,
+    aiEpoch,
+    saveModelChoice,
+    activateProfile,
+    saveToolMode,
+    saveRuntimePreference,
+  } = useAssistantAi({
+    aiRevision,
+    announce: switchNotices.announce,
+    removeNotices: switchNotices.remove,
+  });
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [pending, setPending] = useState<SessionPendingInput[]>([]);
   const [question, setQuestion] = useState('');
-  const [mode, setMode] = useState<'plan' | 'build'>('build');
+  const [mode, setModeState] = useState<'plan' | 'build'>('build');
   const [access, setAccessState] = useState<AgentAccess>('full');
   const [mentions, setMentions] = useState<AssistantMention[]>([]);
   const [include, setInclude] = useState<string[]>([]);
@@ -394,7 +414,6 @@ export function AssistantProvider({
   const liveEvents = useRef<Map<string, AgentEventView[]>>(new Map());
   /** Turns created from live events, keyed by `s<seq>`, so they update in place. */
   const liveTurnIds = useRef<Map<string, number>>(new Map());
-  const [vision, setVision] = useState(false);
   const [attachViewport, setAttachViewportState] = useState(false);
   const [voicePlugin, setVoicePlugin] = useState<VoicePlugin | null>(null);
   const [listening, setListening] = useState(false);
@@ -562,6 +581,18 @@ export function AssistantProvider({
     [projectKey]
   );
 
+  /** Switches Build/Plan immediately, persists per project and shows a divider. */
+  const setMode = useCallback(
+    (value: 'plan' | 'build') => {
+      if (mode === value) return;
+      setModeState(value);
+      saveAgentMode(projectKey, value);
+      if (scope?.id) persistComposerMode(scope.id, value);
+      switchNotices.announce([{ kind: 'agent', value }]);
+    },
+    [mode, projectKey, scope?.id, switchNotices.announce]
+  );
+
   /**
    * Ends the current ask for real. Aborting the fetch only frees this tab; the
    * server owns the turn, so it is cancelled through its own route as well.
@@ -631,7 +662,7 @@ export function AssistantProvider({
     scopeId: scope?.id,
     projectKey,
     value: { question, mode, access, attachViewport, mentions, include, contextRefs, quotedRanges, replyTo },
-    setters: { setQuestion, setMode, setAccess: setAccessState, setAttachViewport: setAttachViewportState, setMentions, setInclude, setContextRefs, setQuotedRanges, setReplyTo: setReplyToState },
+    setters: { setQuestion, setMode: setModeState, setAccess: setAccessState, setAttachViewport: setAttachViewportState, setMentions, setInclude, setContextRefs, setQuotedRanges, setReplyTo: setReplyToState },
   });
 
   // Neighbour chips and an app.focus function expire when the selected function changes.
@@ -822,122 +853,6 @@ export function AssistantProvider({
     }, 1500);
     return () => window.clearInterval(timer);
   }, [busy, hasStreamingTurn, scope]);
-
-  // Capability is probed even while both assistant surfaces are closed: the HUD
-  // must know whether it can show a setup message or a composer before it opens.
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchHealth(controller.signal)
-      .then((health) => {
-        setConfigured(health.assistant?.configured ?? null);
-        setAgentRuntime(health.assistant?.agentRuntime ?? null);
-      })
-      .catch(() => {
-        // An older server may not report assistant capability; the first ask decides.
-      });
-    return () => controller.abort();
-  }, [aiRevision]);
-
-  // Vision is a server capability; the same settings feed the composer model pills.
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchAiSettings(controller.signal)
-      .then((settings) => {
-        setAiSettings(settings);
-        setVision(settings.vision === true);
-      })
-      .catch(() => setVision(false));
-    return () => controller.abort();
-  }, [aiRevision]);
-
-  // The catalog lists models/variants from the active engine for the composer picker.
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchAgentCatalog(controller.signal)
-      .then((loaded) => setCatalog(loaded))
-      .catch(() => setCatalog(null));
-    return () => controller.abort();
-  }, [aiRevision]);
-
-  const saveModelChoice = useCallback(
-    async (model: string, thinking: string, source?: string) => {
-      const current = aiSettings;
-      if (!current) throw new Error('AI settings are not loaded yet');
-      const saved = await saveAiSettings({
-        baseUrl: current.baseUrl,
-        model,
-        thinking: thinking === 'default' ? '' : thinking,
-        modelSource: source ?? (current.modelSource || 'provider'),
-        enrichScans: current.enrichScans,
-        tokenCeiling: current.tokenCeiling,
-        compactionMode: current.compactionMode,
-        agentRuntime: current.agentRuntimePreference,
-      });
-      setAiSettings(saved);
-      setVision(saved.vision === true);
-      try {
-        setCatalog(await fetchAgentCatalog());
-      } catch {
-        // The choice is already persisted; a stale catalog must not hide it.
-        setCatalog((previous) =>
-          previous
-            ? {
-                ...previous,
-                current: {
-                  model: saved.model,
-                  thinking: saved.thinking ?? '',
-                  source: saved.modelSource,
-                },
-              }
-            : previous
-        );
-      }
-    },
-    [aiSettings]
-  );
-
-  const activateProfile = useCallback(async (profileId: string, model?: string) => {
-    const saved = await activateProviderProfile(profileId, model ? { model } : {});
-    setAiSettings(saved);
-    setVision(saved.vision === true);
-    try {
-      setCatalog(await fetchAgentCatalog());
-    } catch {
-      // Profile switch already persisted; a stale catalog must not block it.
-    }
-  }, []);
-
-  /** Saves one tool mode; an env override wins and is reported instead of ignored. */
-  const saveToolMode = useCallback(
-    async (mode: ToolMode) => {
-      const current = aiSettings;
-      if (!current) throw new Error('AI settings are not loaded yet');
-      if (current.toolModeEnvOverride) {
-        throw new Error(
-          'FNSCOPE_OPENCODE_TOOL_MODE is overriding the saved tool mode until the server restarts without it.'
-        );
-      }
-      const saved = await saveAiSettings({
-        baseUrl: current.baseUrl,
-        model: current.model,
-        thinking: current.thinking ?? '',
-        modelSource: current.modelSource || 'provider',
-        enrichScans: current.enrichScans,
-        tokenCeiling: current.tokenCeiling,
-        compactionMode: current.compactionMode,
-        agentRuntime: current.agentRuntimePreference,
-        toolMode: mode,
-      });
-      setAiSettings(saved);
-      setVision(saved.vision === true);
-      try {
-        setCatalog(await fetchAgentCatalog());
-      } catch {
-        // The mode is saved; a stale catalog must not hide the new setting.
-      }
-    },
-    [aiSettings]
-  );
 
   // Voice is optional: a missing provider resolves to null and renders nothing.
   useEffect(() => {
@@ -1275,6 +1190,7 @@ export function AssistantProvider({
       contextSkills,
       contextActiveSkillId,
       addContextRef,
+      setMode,
     ]
   );
 
@@ -1850,8 +1766,11 @@ export function AssistantProvider({
       agentRuntime,
       aiSettings,
       catalog,
+      aiEpoch,
+      switchNotices: switchNotices.notices,
       saveModelChoice,
       activateProfile,
+      saveRuntimePreference,
       sessionId,
       turns,
       pending,
@@ -1930,9 +1849,12 @@ export function AssistantProvider({
       agentRuntime,
       aiSettings,
       catalog,
+      aiEpoch,
+      switchNotices.notices,
       saveModelChoice,
       activateProfile,
       saveToolMode,
+      saveRuntimePreference,
       sessionId,
       turns,
       pending,
