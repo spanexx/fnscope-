@@ -52,6 +52,7 @@ pub mod assistant_context;
 mod assistant_entry;
 mod assistant_helpers;
 pub mod assistant_memory;
+mod assistant_outcomes;
 mod assistant_session_routes;
 mod blueprint_inspect;
 pub mod env_probe;
@@ -618,16 +619,18 @@ async fn answer_in_scope_with_turn(
                         if result.reason == "final" && !watcher_origin {
                             spawn_wake_watchers_after_final(state, &scope, &result.answer);
                         }
+                        let outcome = assistant_outcomes::engine_outcome(&result);
                         Json(assistant::AssistantResponse {
-                            ok: true,
+                            ok: outcome.ok,
                             turn_id: Some(turn_id),
-                            answer: Some(result.answer),
-                            error: None,
+                            answer: outcome.answer,
+                            error: outcome.error,
+                            reason: outcome.reason,
                             context: Some(summary),
                             session_id: Some(archived.session_id.clone()),
                             user_seq: Some(archived.user_seq),
                             assistant_seq: Some(archived.assistant_seq),
-                            assistant_status: Some(result.status),
+                            assistant_status: outcome.assistant_status,
                             wrote: result.wrote,
                             model: result.model,
                             usage: result.usage,
@@ -725,16 +728,18 @@ async fn answer_in_scope_with_turn(
                         if result.reason == "final" && !watcher_origin {
                             spawn_wake_watchers_after_final(state, &scope, &result.answer);
                         }
+                        let outcome = assistant_outcomes::engine_outcome(&result);
                         Json(assistant::AssistantResponse {
-                            ok: true,
+                            ok: outcome.ok,
                             turn_id: Some(turn_id),
-                            answer: Some(result.answer),
-                            error: None,
+                            answer: outcome.answer,
+                            error: outcome.error,
+                            reason: outcome.reason,
                             context: Some(summary),
                             session_id: Some(archived.session_id.clone()),
                             user_seq: Some(archived.user_seq),
                             assistant_seq: Some(archived.assistant_seq),
-                            assistant_status: Some(result.status),
+                            assistant_status: outcome.assistant_status,
                             wrote: result.wrote,
                             model: result.model,
                             usage: result.usage,
@@ -803,16 +808,18 @@ async fn answer_in_scope_with_turn(
                     if result.reason == "final" && !watcher_origin {
                         spawn_wake_watchers_after_final(state, &scope, &result.answer);
                     }
+                    let outcome = assistant_outcomes::engine_outcome(&result);
                     Json(assistant::AssistantResponse {
-                        ok: true,
+                        ok: outcome.ok,
                         turn_id: Some(turn_id),
-                        answer: Some(result.answer),
-                        error: None,
+                        answer: outcome.answer,
+                        error: outcome.error,
+                        reason: outcome.reason,
                         context: Some(summary),
                         session_id: Some(archived.session_id.clone()),
                         user_seq: Some(archived.user_seq),
                         assistant_seq: Some(archived.assistant_seq),
-                        assistant_status: Some(result.status),
+                        assistant_status: outcome.assistant_status,
                         wrote: result.wrote,
                         model: result.model,
                         usage: result.usage,
@@ -915,6 +922,7 @@ async fn answer_in_scope_with_turn(
         turn_id: Some(turn_id),
         answer,
         error: None,
+        reason: None,
         context: Some(summary),
         session_id,
         user_seq,

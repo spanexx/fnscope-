@@ -362,6 +362,9 @@ pub struct AssistantResponse {
     /// Recoverable error when not `ok`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Sealed turn reason when the turn did not finish with a final answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// What context the server used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<AssistantContextSummary>,
@@ -2440,7 +2443,6 @@ mod tests {
         assert_eq!(observed.usage.reasoning_tokens, 120);
         assert_eq!(observed.usage.cached_tokens, 800);
         assert_eq!(observed.usage.total_tokens, 1540);
-
         // Some gateways put usage under the choice instead of the frame.
         let nested = serde_json::json!({
             "choices": [{ "usage": { "prompt_tokens": 10, "completion_tokens": 5 } }]
@@ -2515,7 +2517,6 @@ mod tests {
             ),
             (10, 5, 15)
         );
-
         // A later cumulative frame with more cached tokens must not inflate the
         // bucket sum above the provider total (critic 1 P1).
         let mut usage = None;
@@ -2606,7 +2607,6 @@ mod tests {
         plain.apply_model_options(&mut body);
         assert!(body.get("temperature").is_none());
         assert!(body.get("reasoning_effort").is_none());
-
         // A stale hand-edited value is sanitized away instead of being sent.
         let stale = OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None)
             .expect("backend")

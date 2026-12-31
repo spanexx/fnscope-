@@ -5,7 +5,14 @@
 //! It reuses the existing `AgentEvent` store/broadcast stream so the browser drawer
 //! and exports keep working unchanged.
 
+use super::opencode_errors::{
+    message_error_message, resolve_turn_outcome, session_error_message, sidecar_exited_error,
+    step_finish_error, step_reason_is_terminal, timeout_error,
+};
 use super::opencode_tasks::{tasks_from_tool_output, todos_to_tasks};
+use super::opencode_text::{
+    clip_label, clip_text, first_string, summarize_thought, tool_error_text,
+};
 use crate::agent::permission::{self, ServerPermission};
 use crate::agent::process::hide_console;
 use crate::agent::run::AgentTurnResult;
@@ -957,22 +964,6 @@ fn sanitize_component(value: &str) -> String {
     out
 }
 
-/// Clips one text value to a character budget for trace/log detail fields.
-fn clip_text(text: &str, limit: usize) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= limit {
-        trimmed.to_owned()
-    } else {
-        format!(
-            "{}…",
-            trimmed
-                .chars()
-                .take(limit.saturating_sub(1))
-                .collect::<String>()
-        )
-    }
-}
-
 /// Plain-text mirror of the trace rows for live tailing beside the sidecar log.
 fn trace_log_path(project_scope_id: &str) -> PathBuf {
     env::temp_dir()
@@ -1715,28 +1706,6 @@ impl Emitter {
     }
 }
 
-/// Builds a short one-line thought summary from raw reasoning markdown.
-fn summarize_thought(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .map(|line| {
-            line.trim_matches(|character: char| {
-                character.is_whitespace() || matches!(character, '#' | '*' | '-' | '>' | '`')
-            })
-        })
-        .find(|line| !line.is_empty())
-        .unwrap_or("Thinking");
-    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= 160 {
-        collapsed
-    } else {
-        let mut out: String = collapsed.chars().take(159).collect();
-        out.push('…');
-        out
-    }
-}
-
 /// Tool name without OpenCode's MCP server prefix (`fnscope_`).
 fn tool_suffix(tool: &str) -> &str {
     tool.strip_prefix("fnscope_").unwrap_or(tool)
@@ -1748,7 +1717,7 @@ fn tool_suffix(tool: &str) -> &str {
 /// `tool_names::resolve_tool_name` resolver needs the registry's known names, so the
 /// static namespace table stays here. Registry-backed dispatch and `tools.discover`
 /// use the resolver instead.
-fn canonical_tool_name(tool: &str) -> String {
+pub(super) fn canonical_tool_name(tool: &str) -> String {
     let rest = tool.strip_prefix("fnscope_").unwrap_or(tool);
     for (prefix, namespace) in [
         ("workspace_", "workspace"),
@@ -1817,19 +1786,6 @@ fn parsed_tool_output(state: &Value) -> Option<Value> {
     serde_json::from_str::<Value>(raw)
         .ok()
         .filter(Value::is_object)
-}
-
-/// First non-empty string value among `keys` on a JSON object.
-fn first_string(value: &Value, keys: &[&str]) -> String {
-    for key in keys {
-        if let Some(text) = value.get(*key).and_then(Value::as_str) {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_owned();
-            }
-        }
-    }
-    String::new()
 }
 
 /// Human-friendly tool action label for the live row.
@@ -1918,20 +1874,6 @@ fn tool_action_label(tool: &str, input: &Value) -> String {
         args: input.clone(),
     };
     fnscope_agent::controller::describe_action(&call)
-}
-
-/// Clips one label segment without splitting a UTF-8 character.
-fn clip_label(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        text.to_owned()
-    } else {
-        format!(
-            "{}…",
-            text.chars()
-                .take(limit.saturating_sub(1))
-                .collect::<String>()
-        )
-    }
 }
 
 /// Summarizes a tool result for the scope's observation row.
@@ -2227,41 +2169,6 @@ fn observation_output(
         .filter(|output| !output.trim().is_empty())
 }
 
-/// Extracts a readable failure message from an OpenCode tool error payload.
-fn tool_error_text(tool: &str, state: &Value) -> String {
-    let raw = match state.get("error") {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    };
-    if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-        if let Some(message) = parsed
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|message| !message.is_empty())
-        {
-            return message.to_owned();
-        }
-        if let Some(summary) = parsed
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|summary| !summary.is_empty())
-        {
-            return summary.to_owned();
-        }
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        format!("{} failed", canonical_tool_name(tool))
-    } else if trimmed.chars().count() <= 600 {
-        trimmed.to_owned()
-    } else {
-        format!("{}…", trimmed.chars().take(599).collect::<String>())
-    }
-}
-
 /// Paths a mutating tool touched, for the UI's refresh event.
 fn invalidated_paths(input: &Value, data: &Value) -> Vec<String> {
     let mut paths = Vec::new();
@@ -2360,6 +2267,8 @@ struct TurnState {
     child_message_ids: HashSet<String>,
     /// Monotonic child scope suffix within this turn.
     next_child: usize,
+    /// First provider/session failure observed for this turn, if any.
+    error: Option<String>,
 }
 
 impl TurnState {
@@ -2381,7 +2290,22 @@ impl TurnState {
             child_rows: HashMap::new(),
             child_message_ids: HashSet::new(),
             next_child: 0,
+            error: None,
         }
+    }
+
+    /// Keeps the first failure for the turn and traces where it came from.
+    fn record_error(&mut self, emitter: &Emitter, source: &str, message: String) -> bool {
+        if message.trim().is_empty() || self.error.is_some() {
+            return false;
+        }
+        emitter.trace(
+            "error.observed",
+            clip_text(&message, 500),
+            Some(json!({ "source": source, "error": message })),
+        );
+        self.error = Some(message);
+        true
     }
 
     /// Attaches the live-sync coordinator; tests keep the plain constructor.
@@ -2462,12 +2386,13 @@ impl TurnState {
 
     /// True when the latest assistant message finished its final step.
     fn looks_complete(&self) -> bool {
-        self.ordered_messages.iter().rev().any(|message_id| {
-            self.steps
-                .get(message_id)
-                .and_then(|step| step.finish_reason.as_deref())
-                == Some("stop")
-        })
+        self.error.is_some()
+            || self.ordered_messages.iter().rev().any(|message_id| {
+                self.steps
+                    .get(message_id)
+                    .and_then(|step| step.finish_reason.as_deref())
+                    .is_some_and(step_reason_is_terminal)
+            })
     }
 
     /// True when no tracked OpenCode tool is still pending/running.
@@ -2877,6 +2802,11 @@ impl TurnState {
             .and_then(Value::as_str)
             .unwrap_or("stop")
             .to_owned();
+        if !self.child_message_ids.contains(message_id) {
+            if let Some(message) = step_finish_error(&reason, part) {
+                self.record_error(emitter, &format!("step-finish:{reason}"), message);
+            }
+        }
         self.complete_thought(emitter, message_id, None);
         if let Some(step) = self.steps.get_mut(message_id) {
             if !step.finished {
@@ -2933,6 +2863,11 @@ impl TurnState {
             }
             self.assistant_messages.insert(message_id.to_owned());
             self.observe_message_usage(message_id, info);
+            if !self.child_message_ids.contains(message_id) {
+                if let Some(message) = message_error_message(info) {
+                    self.record_error(emitter, "message.info.error", message);
+                }
+            }
             self.ensure_step(message_id, emitter);
             let parts = message
                 .get("parts")
@@ -2988,6 +2923,11 @@ impl TurnState {
                     }
                     self.assistant_messages.insert(message_id.to_owned());
                     self.observe_message_usage(message_id, info);
+                    if !is_child {
+                        if let Some(message) = message_error_message(info) {
+                            self.record_error(target, "message.info.error", message);
+                        }
+                    }
                     self.ensure_step(message_id, target);
                 }
             }
@@ -3058,7 +2998,7 @@ impl TurnState {
             }
         }
         let answer = self.final_answer();
-        if !answer.trim().is_empty() {
+        if self.error.is_none() && !answer.trim().is_empty() {
             emitter.emit(AgentEvent::FinalReply {
                 content: answer.clone(),
             });
@@ -3145,7 +3085,7 @@ pub fn run_turn(
     });
     let result = run_sidecar_turn(manager, &input, &mut emitter);
     manager.clear_active_tracer(&trace_key);
-    let (reason, answer, turn_usage) = match result {
+    let (reason, mut answer, turn_usage) = match result {
         Ok(done) => {
             let (reason, answer, usage) = done;
             tracer.record(
@@ -3177,14 +3117,20 @@ pub fn run_turn(
             )
         }
     };
-    let status = if reason == "final" {
-        "complete"
-    } else {
-        "interrupted"
+    let status = match reason {
+        "final" => "complete",
+        "error" => "failed",
+        _ => "interrupted",
     };
     // A last check before sealing catches shell edits that emitted no tool path.
     if emitter.wrote {
         let _ = input.rescan.rescan(&input.project_scope_id, "agent");
+    }
+    if reason == "error" {
+        if answer.trim().is_empty() {
+            answer = "OpenCode turn failed without an error message.".to_owned();
+        }
+        emit_engine_failure(&mut emitter, answer.trim());
     }
     input.store.update_assistant_message(
         &input.session_id,
@@ -3233,6 +3179,15 @@ pub fn run_turn(
         usage: (!turn_usage.usage.is_empty()).then_some(turn_usage.usage),
         duration_ms: started.elapsed().as_millis() as i64,
     })
+}
+
+/// Emits the engine-level failure row users see before a failed scope seals.
+fn emit_engine_failure(emitter: &mut Emitter, message: &str) {
+    emitter.emit(AgentEvent::ActionFailed {
+        call_id: "engine".to_owned(),
+        error: message.to_owned(),
+        retryable: false,
+    });
 }
 
 /// Compact fingerprint of an OpenCode snapshot, used for change-only poll traces.
@@ -3813,6 +3768,9 @@ fn handle_sse_event(
                 clip_text(&event.to_string(), 500),
                 None,
             );
+            if let Some(message) = session_error_message(event) {
+                state.record_error(emitter, "session.error", message);
+            }
         }
         "permission.asked" | "permission.updated" | "permission.v2.asked" => {
             handle_permission_event(
@@ -4030,11 +3988,27 @@ fn run_sidecar_turn(
             end_reason = "cancelled";
             break;
         }
+        if !sidecar.is_alive() {
+            let tail = sidecar.log_tail();
+            let message = sidecar_exited_error(&tail);
+            trace(
+                "turn.sidecar_exited",
+                clip_text(&message, 500),
+                Some(json!({ "sidecarLogTail": clip_text(&tail, 1200) })),
+            );
+            state.record_error(emitter, "sidecar.exit", message);
+            if let Some(stop) = sse_stop.as_mut() {
+                stop.stop();
+            }
+            end_reason = "sidecar_exited";
+            break;
+        }
         if Instant::now() >= deadline {
+            let tail = sidecar.log_tail();
             trace(
                 "turn.timeout",
                 format!("timed out during turn loop {poll_count}"),
-                None,
+                Some(json!({ "sidecarLogTail": clip_text(&tail, 1200) })),
             );
             let _ = client.abort(&session_id);
             if let Some(stop) = sse_stop.as_mut() {
@@ -4048,11 +4022,7 @@ fn run_sidecar_turn(
                 ),
                 None,
             );
-            return Ok((
-                "error",
-                "OpenCode turn timed out before the session became idle.".to_owned(),
-                state.turn_usage(),
-            ));
+            return Ok(("error", timeout_error(&tail), state.turn_usage()));
         }
 
         // Drain SSE events immediately; every part delta becomes a canonical event now.
@@ -4255,40 +4225,54 @@ fn run_sidecar_turn(
     );
 
     let partial_answer = state.final_answer();
-    let (reason, answer) = finalize_turn_outcome(end_reason, &partial_answer, || {
-        let final_messages = match client.messages(&session_id) {
-            Ok(messages) => messages,
-            Err(error) => {
-                trace(
-                    "messages.final_failed",
-                    clip_text(&error.to_string(), 400),
-                    Some(json!({ "error": error.to_string() })),
-                );
+    let (reason, answer, error_message) =
+        finalize_turn_outcome(end_reason, &partial_answer, || {
+            let final_messages = if state.error.is_some() {
                 Vec::new()
+            } else {
+                match client.messages(&session_id) {
+                    Ok(messages) => messages,
+                    Err(error) => {
+                        trace(
+                            "messages.final_failed",
+                            clip_text(&error.to_string(), 400),
+                            Some(json!({ "error": error.to_string() })),
+                        );
+                        Vec::new()
+                    }
+                }
+            };
+            state.observe_messages(&final_messages, emitter);
+            if state.error.is_none() {
+                match client.todos(&session_id) {
+                    Ok(todos) => state.observe_todos(&todos, emitter),
+                    Err(error) => trace(
+                        "todos.final_failed",
+                        clip_text(&error.to_string(), 400),
+                        None,
+                    ),
+                }
             }
-        };
-        state.observe_messages(&final_messages, emitter);
-        match client.todos(&session_id) {
-            Ok(todos) => state.observe_todos(&todos, emitter),
-            Err(error) => trace(
-                "todos.final_failed",
-                clip_text(&error.to_string(), 400),
+            let answer = state.finish(emitter);
+            trace(
+                "turn.finalize",
+                format!(
+                    "messages={} tasks={} answerChars={}",
+                    final_messages.len(),
+                    state.tasks.len(),
+                    answer.chars().count()
+                ),
                 None,
-            ),
-        }
-        let answer = state.finish(emitter);
+            );
+            (answer, state.error.clone())
+        });
+    if let Some(message) = error_message.as_deref() {
         trace(
-            "turn.finalize",
-            format!(
-                "messages={} tasks={} answerChars={}",
-                final_messages.len(),
-                state.tasks.len(),
-                answer.chars().count()
-            ),
-            None,
+            "turn.error_outcome",
+            clip_text(message, 500),
+            Some(json!({ "reason": reason, "error": message })),
         );
-        answer
-    });
+    }
     let usage = state.turn_usage();
     Ok((reason, answer, usage))
 }
@@ -4297,18 +4281,23 @@ fn run_sidecar_turn(
 ///
 /// A cancelled turn never runs final reconciliation or emits a final reply, but
 /// keeps the answer text already observed so the interrupted message stays visible.
+/// Provider failures arrive asynchronously (`session.error`, `message.info.error`,
+/// `step-finish` reason or sidecar exit); the first recorded one wins, and an
+/// idle turn with no answer and no recorded failure still seals as an error so
+/// the UI never shows a silent successful blank turn.
 fn finalize_turn_outcome<F>(
     end_reason: &'static str,
     partial_answer: &str,
     finalize: F,
-) -> (&'static str, String)
+) -> (&'static str, String, Option<String>)
 where
-    F: FnOnce() -> String,
+    F: FnOnce() -> (String, Option<String>),
 {
     if end_reason == "cancelled" {
-        ("cancelled", partial_answer.to_owned())
+        ("cancelled", partial_answer.to_owned(), None)
     } else {
-        ("final", finalize())
+        let (answer, error) = finalize();
+        resolve_turn_outcome(end_reason, partial_answer, &answer, error.as_deref())
     }
 }
 
@@ -4385,6 +4374,10 @@ fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) ->
     prompt.push_str(question.trim());
     prompt
 }
+
+#[cfg(test)]
+#[path = "opencode_error_tests.rs"]
+mod error_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4591,7 +4584,6 @@ mod tests {
         assert_eq!(value["linesAdded"], 1);
         assert_eq!(value["linesRemoved"], 1);
         assert_eq!(value["created"], false);
-
         let write_state = json!({
             "status": "completed",
             "metadata": { "filepath": "src/new.ts", "exists": false }
@@ -4813,17 +4805,25 @@ mod tests {
     #[test]
     fn cancelled_turn_skips_finalization_and_final_reply_but_keeps_partial_output() {
         let mut finalized = false;
-        let (reason, answer) = finalize_turn_outcome("cancelled", "Partial answer.", || {
+        let (reason, answer, error) = finalize_turn_outcome("cancelled", "Partial answer.", || {
             finalized = true;
-            "unexpected".to_owned()
+            ("unexpected".to_owned(), None)
         });
         assert_eq!(reason, "cancelled");
         assert_eq!(answer, "Partial answer.");
+        assert!(error.is_none());
         assert!(!finalized);
-        let (reason, answer) =
-            finalize_turn_outcome("session_idle", "partial", || "done".to_owned());
+        let (reason, answer, error) =
+            finalize_turn_outcome("session_idle", "partial", || ("done".to_owned(), None));
         assert_eq!(reason, "final");
         assert_eq!(answer, "done");
+        assert!(error.is_none());
+        let (reason, answer, error) = finalize_turn_outcome("session_idle", "", || {
+            (String::new(), Some("Quota exceeded".to_owned()))
+        });
+        assert_eq!(reason, "error");
+        assert_eq!(answer, "Quota exceeded");
+        assert_eq!(error.as_deref(), Some("Quota exceeded"));
     }
 
     #[test]
