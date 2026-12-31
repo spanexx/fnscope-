@@ -72,6 +72,7 @@ fn fixture(label: &str) -> Fixture {
         read_only: false,
         cancel: CancelToken::new(),
         rescan,
+        retry_on_transport_failure: false,
     };
     Fixture {
         root,
@@ -184,7 +185,7 @@ fn quota_session_error_flows_to_error_action_failed_and_ok_false_response() {
 
 #[test]
 fn message_info_error_sets_turn_error_on_snapshot_and_sse() {
-    let mut fixture = fixture("info-error");
+    let mut first = fixture("info-error");
     let message = json!({
         "info": {
             "id": "msg_a",
@@ -197,14 +198,12 @@ fn message_info_error_sets_turn_error_on_snapshot_and_sse() {
         },
         "parts": []
     });
-    fixture
-        .state
-        .observe_messages(&[message], &mut fixture.emitter);
-    let message = fixture.state.error.clone().expect("error");
+    first.state.observe_messages(&[message], &mut first.emitter);
+    let message = first.state.error.clone().expect("error");
     assert!(message.contains("Authentication error"), "{message}");
     assert!(message.contains("Invalid API key"), "{message}");
 
-    let mut fixture = fixture("info-error-sse");
+    let mut second = fixture("info-error-sse");
     let event = json!({
         "type": "message.updated",
         "properties": {
@@ -217,15 +216,16 @@ fn message_info_error_sets_turn_error_on_snapshot_and_sse() {
             }
         }
     });
-    fixture
+    second
         .state
-        .observe_event("ses_test", &event, &mut fixture.emitter);
-    assert!(fixture
+        .observe_event("ses_test", &event, &mut second.emitter);
+    assert!(second
         .state
         .error
         .as_deref()
         .is_some_and(|text| text.contains("Rate limit exceeded")));
-    let _ = fs::remove_dir_all(fixture.root);
+    let _ = fs::remove_dir_all(first.root);
+    let _ = fs::remove_dir_all(second.root);
 }
 
 #[test]
@@ -255,17 +255,17 @@ fn step_finish_error_reason_marks_turn_error_and_counts_as_terminal() {
 
 #[test]
 fn empty_idle_turn_is_error_and_normal_answer_stays_final() {
-    let mut fixture = fixture("empty-idle");
+    let mut empty = fixture("empty-idle");
     let (reason, answer, error) = finalize_turn_outcome("session_idle", "", || {
-        let answer = fixture.state.finish(&mut fixture.emitter);
-        (answer, fixture.state.error.clone())
+        let answer = empty.state.finish(&mut empty.emitter);
+        (answer, empty.state.error.clone())
     });
     assert_eq!(reason, "error");
     assert!(answer.contains("without producing an answer"), "{answer}");
     assert_eq!(error.as_deref(), Some(answer.as_str()));
-    let _ = fs::remove_dir_all(fixture.root);
+    let _ = fs::remove_dir_all(empty.root);
 
-    let mut fixture = fixture("normal");
+    let mut normal = fixture("normal");
     let message = json!({
         "info": { "id": "msg_a", "role": "assistant", "sessionID": "ses_test" },
         "parts": [
@@ -273,19 +273,19 @@ fn empty_idle_turn_is_error_and_normal_answer_stays_final() {
             json!({ "id": "p_finish", "type": "step-finish", "reason": "stop" })
         ]
     });
-    fixture
+    normal
         .state
-        .observe_messages(&[message], &mut fixture.emitter);
+        .observe_messages(&[message], &mut normal.emitter);
     let (reason, answer, error) = finalize_turn_outcome("session_idle", "", || {
-        let answer = fixture.state.finish(&mut fixture.emitter);
-        (answer, fixture.state.error.clone())
+        let answer = normal.state.finish(&mut normal.emitter);
+        (answer, normal.state.error.clone())
     });
     assert_eq!(reason, "final");
     assert_eq!(answer, "Done.");
     assert!(error.is_none());
-    let events = fixture
+    let events = normal
         .store
-        .list_agent_events(&fixture.session_id, "s1", 0)
+        .list_agent_events(&normal.session_id, "s1", 0)
         .expect("events");
     assert!(events.iter().any(|event| event.kind == "FinalReply"));
     assert!(!events.iter().any(|event| event.kind == "ActionFailed"));
@@ -303,7 +303,7 @@ fn empty_idle_turn_is_error_and_normal_answer_stays_final() {
     assert!(outcome.ok);
     assert!(outcome.error.is_none());
     assert!(outcome.reason.is_none());
-    let _ = fs::remove_dir_all(fixture.root);
+    let _ = fs::remove_dir_all(normal.root);
 }
 
 #[test]

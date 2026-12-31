@@ -119,7 +119,6 @@ pub enum InvokeMode {
     /// Execute the named function in Rust and report the observed result.
     Rust,
 }
-
 /// Everything the orchestrating CLI hands to the server.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -471,6 +470,7 @@ async fn answer_in_scope_with_turn(
             turn_id: Some(turn_id),
             answer: Some(answer),
             error: None,
+            reason: None,
             context: None,
             session_id: Some(archived.session_id.clone()),
             user_seq: Some(archived.user_seq),
