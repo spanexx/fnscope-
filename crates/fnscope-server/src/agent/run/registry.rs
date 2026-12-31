@@ -219,6 +219,10 @@ pub(crate) fn build_registry_with_code(
             code,
         )));
     }
+    if let Some(ctx) = orchestrator.filter(|_| !annotation_turn) {
+        crate::agent::orchestrator_tools::register(&mut registry, ctx.clone());
+        crate::agent::subagents::register(&mut registry, ctx);
+    }
     // Attach control-plane handlers after every spec exists; discovery must see
     // the one registry, never a second advertised catalog.
     if let Some(spec) = registry.spec("todo_write").cloned() {
@@ -227,10 +231,6 @@ pub(crate) fn build_registry_with_code(
     if let Some(spec) = registry.spec("tools.discover").cloned() {
         let specs = registry.specs();
         registry.register_executor(&spec.name, Box::new(DiscoverHandler::new(specs)));
-    }
-    if let Some(ctx) = orchestrator.filter(|_| !annotation_turn) {
-        crate::agent::orchestrator_tools::register(&mut registry, ctx.clone());
-        crate::agent::subagents::register(&mut registry, ctx);
     }
     registry
 }

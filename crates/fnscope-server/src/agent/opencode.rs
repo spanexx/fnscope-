@@ -978,74 +978,9 @@ fn free_port() -> anyhow::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-/// OpenCode permission rules: read-only tools stay allowed, mutating/risky tools ask.
-///
-/// The driver answers each ask through fnscope's own `ServerPermission` policy
-/// (`full`/`limited`/`plan`), so OpenCode never gets blanket `allow` for mutations.
-fn opencode_permission_config(tool_mode: &str) -> Value {
-    let mut rules = serde_json::Map::new();
-    rules.insert("*".to_owned(), json!("allow"));
-    for native in ["bash", "edit", "write", "patch", "webfetch", "task"] {
-        let deny = native == "bash" && tool_mode != "cli";
-        rules.insert(native.to_owned(), json!(if deny { "deny" } else { "ask" }));
-    }
-    // One ask per mutating fnscope tool, derived from the catalog so a new
-    // mutating tool can never silently fall back to `*: allow`.
-    for spec in crate::agent::catalog::tools() {
-        if crate::agent::catalog::is_mutating(&spec.name) {
-            rules.insert(
-                format!("fnscope_{}", spec.name.replace('.', "_")),
-                json!("ask"),
-            );
-        }
-    }
-    Value::Object(rules)
-}
-
-/// OpenCode permission rules for an isolated watcher sidecar.
-///
-/// The main session starts `*: allow` and asks on every mutating tool. A
-/// watcher sidecar is deny-by-default: only read-only native tools and the
-/// watcher's own non-mutating fnscope allowlist are allowed, so bypassing the
-/// MCP policy still cannot edit or run a shell.
-fn opencode_watcher_permission_config(tool_mode: &str, allowed_tools: &[String]) -> Value {
-    let mut rules = serde_json::Map::new();
-    rules.insert("*".to_owned(), json!("deny"));
-    for native in ["read", "glob", "grep", "list", "ls"] {
-        rules.insert(native.to_owned(), json!("allow"));
-    }
-    for native in [
-        "bash",
-        "edit",
-        "write",
-        "patch",
-        "webfetch",
-        "task",
-        "todowrite",
-    ] {
-        rules.insert(native.to_owned(), json!("deny"));
-    }
-    if tool_mode == "code" {
-        // Code Mode's nested calls are still bounded by the MCP watcher policy.
-        rules.insert("fnscope_code_run".to_owned(), json!("allow"));
-    } else {
-        for tool in allowed_tools {
-            let trimmed = tool.trim();
-            if trimmed.is_empty() || trimmed == "__watcher_no_tools__" {
-                continue;
-            }
-            if tool_is_mutating(trimmed, &Value::Null) {
-                continue;
-            }
-            let normalized = trimmed
-                .strip_prefix("fnscope_")
-                .unwrap_or(trimmed)
-                .replace('.', "_");
-            rules.insert(format!("fnscope_{normalized}"), json!("allow"));
-        }
-    }
-    Value::Object(rules)
-}
+#[path = "opencode_permissions.rs"]
+mod opencode_permissions;
+use opencode_permissions::{opencode_permission_config, opencode_watcher_permission_config};
 
 /// Builds the generated per-scope OpenCode config JSON.
 ///
@@ -4356,13 +4291,13 @@ fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) ->
              available is `code.run`: write ONE JavaScript (or TypeScript) script that chains \
              `await fnscope.<namespace>.<tool>(args)` calls and returns a concise summary. \
              Use `await fnscope.describe(name)` before unfamiliar calls; the script has no \
-             filesystem or network imports.\n",
+             filesystem or network imports. For human questions use `await fnscope.question.ask(args)`; the native question tool is disabled.\n",
         ),
         _ => prompt.push_str(
             "You are running inside fnscope through the `fnscope` MCP server. \
              Use the `fnscope_*` MCP tools for project state: workspace files, blueprint \
              schemas and drafts, graph search, function invocation and code generation. \
-             Prefer them over duplicating state. Run shells through `fnscope_terminal_run` (not native bash); use `background: true` for long jobs.\n",
+             Prefer them over duplicating state. Run shells through `fnscope_terminal_run` (not native bash); use `background: true` for long jobs. Ask the human through `fnscope_question_ask`; the native question tool is disabled.\n",
         ),
     }
     if crate::agent::mode::is_plan_mode(mode) {
@@ -4493,6 +4428,21 @@ mod tests {
                 "{native}"
             );
         }
+        assert_eq!(
+            config.get("question").and_then(Value::as_str),
+            Some("deny"),
+            "native question must yield to fnscope question.ask"
+        );
+    }
+
+    #[test]
+    fn compose_prompt_points_opencode_at_fnscope_question_tool() {
+        let code = compose_prompt("", "ask me", "build", "code");
+        assert!(code.contains("fnscope.question.ask"));
+        assert!(code.contains("native question tool is disabled"));
+        let mcp = compose_prompt("", "ask me", "build", "mcp");
+        assert!(mcp.contains("fnscope_question_ask"));
+        assert!(mcp.contains("native question tool is disabled"));
     }
 
     #[test]

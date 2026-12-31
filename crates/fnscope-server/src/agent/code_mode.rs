@@ -28,6 +28,9 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+mod nested;
+use nested::build_nested_registry;
+
 /// The single tool advertised in Code Mode.
 pub(crate) const CODE_TOOL_NAME: &str = "code.run";
 /// A script larger than this is a prompt mistake, not a program.
@@ -123,7 +126,7 @@ impl CodeTool {
         context.allowed_tools =
             crate::agent::permission::normalize_allowed_tools(&context.allowed_tools);
         let nested = Arc::new(build_nested_registry(
-            scope_id, &root, &terminal, &store, &mode, &ui, &cancel,
+            scope_id, &root, &terminal, &store, &mode, &ui, &cancel, &context,
         ));
         Self {
             scope_id: scope_id.to_owned(),
@@ -351,32 +354,6 @@ impl Tool for CodeTool {
             ),
         }
     }
-}
-
-/// Builds the nested registry: every normal tool, never another `code.run`.
-fn build_nested_registry(
-    scope_id: &str,
-    root: &Path,
-    terminal: &Arc<crate::terminal::SessionRegistry>,
-    store: &Arc<Store>,
-    mode: &str,
-    ui: &Arc<dyn UiBridgeTransport>,
-    cancel: &CancelToken,
-) -> ToolRegistry {
-    // MCP is the normal tool set here; Code Mode only changes what the model
-    // may call directly, not the tools a script can drive.
-    crate::agent::run::build_registry(
-        scope_id,
-        root,
-        terminal,
-        store,
-        mode,
-        "mcp",
-        false,
-        None,
-        Arc::clone(ui),
-        cancel,
-    )
 }
 
 /// The one tiny advertised schema: a script and its authoring language.

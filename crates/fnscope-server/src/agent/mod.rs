@@ -23,6 +23,7 @@ pub mod goal_context;
 pub mod guidance;
 pub mod mcp;
 pub mod mcp_bridge;
+mod mcp_bridge_registry;
 pub(crate) mod mode;
 pub mod model;
 mod model_prompt;

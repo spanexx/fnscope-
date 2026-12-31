@@ -67,25 +67,6 @@ pub struct McpContext {
     pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
 }
 
-impl McpContext {
-    /// Builds the exact registry the built-in agent would use for this scope.
-    fn registry(&self) -> ToolRegistry {
-        let cancel = CancelToken::new();
-        run::build_registry(
-            &self.tool_scope_id,
-            &self.root,
-            &self.terminal,
-            &self.store,
-            "build",
-            &self.tool_mode,
-            false,
-            None,
-            Arc::clone(&self.ui),
-            &cancel,
-        )
-    }
-}
-
 /// Converts one registry spec to the MCP `tools/list` tool shape.
 fn tool_entry(spec: &ToolSpec) -> Value {
     json!({

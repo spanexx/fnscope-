@@ -22,6 +22,8 @@ mod details;
 mod extras;
 #[path = "tests_parts/helpers.rs"]
 mod helpers;
+#[path = "tests_parts/orchestrator.rs"]
+mod orchestrator;
 #[path = "tests_parts/runtime.rs"]
 mod runtime;
 #[path = "tests_parts/support.rs"]
