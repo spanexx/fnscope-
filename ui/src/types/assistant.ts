@@ -270,6 +270,8 @@ export interface AssistantRequest {
   screenSnapshot?: ScreenSnapshot;
   /** Non-human author stamp such as `watcher:<id>`; omitted for human asks. */
   origin?: string;
+  /** Server command such as `compact`; additive and omitted on ordinary asks. */
+  command?: string;
 }
 
 /** One server-advertised tool; the UI uses this instead of a duplicate catalog. */
@@ -302,6 +304,12 @@ export interface AssistantSessionView {
   updatedAt: string;
   compactionMode: string;
   tokenCeiling: number;
+  /** Additive auto-compaction settings; defaults apply when older servers omit them. */
+  autoCompaction?: boolean;
+  compactionBuffer?: string;
+  compactionKeepTokens?: number;
+  /** Auto-detected model context window; null/absent uses the 200K fallback. */
+  contextWindow?: number | null;
   /** Clear Working Focus boundary; turns at or below it stay out of the working view. */
   focusSeq: number;
   cultureNotes: string;

@@ -54,13 +54,8 @@ const SLASH_COMMANDS: PickerItem[] = [
   { key: 'cmd:build', group: 'Commands', label: '/build', detail: 'Switch to Build mode', command: 'build' },
   { key: 'cmd:goal', group: 'Commands', label: '/goal', detail: 'Attach the active project goal', command: 'goal' },
   { key: 'cmd:clear', group: 'Commands', label: '/clear', detail: 'Clear explicit context targets', command: 'clear' },
-  {
-    key: 'cmd:clear-focus',
-    group: 'Commands',
-    label: '/clear-focus',
-    detail: 'Clear workspace focus and automatic context',
-    command: 'clear-focus',
-  },
+  { key: 'cmd:clear-focus', group: 'Commands', label: '/clear-focus', detail: 'Clear workspace focus and automatic context', command: 'clear-focus' },
+  { key: 'cmd:compact', group: 'Commands', label: '/compact', detail: 'Summarize and compact the conversation', command: 'compact' },
 ];
 
 type PickerState = { mode: 'mention' | 'slash'; start: number; end: number; query: string };

@@ -78,6 +78,10 @@ export function hasScopeWork(events: readonly AgentEventView[] | undefined): boo
         'ThoughtDelta',
         'ThoughtCompleted',
         'TasksUpdated',
+        'CompactionQueued',
+        'CompactionStarted',
+        'CompactionCompleted',
+        'CompactionFailed',
       ].includes(event.kind)
     )
   );

@@ -350,6 +350,31 @@ const {
   toolCategory,
 } = await bundle('src/assistant/agentEvents.ts', 'assistant-agent-events');
 const {
+  COMPACTION_BUFFERS,
+  CONTEXT_WINDOW_FALLBACK,
+  DEFAULT_AUTO_COMPACTION,
+  DEFAULT_COMPACTION_BUFFER,
+  DEFAULT_COMPACTION_KEEP_TOKENS,
+  compactDelivery,
+  compactRequestPayload,
+  compactionDividerLabel,
+  compactionStepState,
+  compactionSummaryHeadings,
+  compactionTokensSummary,
+  contextWindowInfo,
+  contextWindowLabel,
+  formatCompactionSummary,
+  isCompactCommandText,
+  isCompactionEventKind,
+  normalizeAutoCompaction,
+  normalizeCompactionBuffer,
+  normalizeCompactionKeepTokens,
+  normalizeContextWindow,
+  parseCompactionEvent,
+  pendingQueueDisplay,
+  queuedCompaction,
+} = await bundle('src/assistant/compactionFormat.ts', 'compaction-format');
+const {
   appendLiveEvent,
   mergePendingInputs,
   mergeTurnEvents,
@@ -652,7 +677,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/drafts/index.ts', 'drafts');
-const { ApiError, applyBlueprintPatch, cancelAssistantPending, controlScopeWatcherCountdown, enqueueAssistantMessage, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchFileContent, fetchSchemaLinks, fetchSchemas, fetchScopeFiles, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, normalizeSessionPendingInput, normalizeSessionPendingList, postAssistantActivity, runScopeWatcher, saveAiSettings, saveFileContent, sendWatcherChat, steerAssistantPending } = await bundle(
+const { ApiError, applyBlueprintPatch, cancelAssistantPending, controlScopeWatcherCountdown, enqueueAssistantMessage, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchFileContent, fetchSchemaLinks, fetchSchemas, fetchScopeFiles, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeAiSettings, normalizeScopeList, normalizeSessionPendingInput, normalizeSessionPendingList, postAssistantActivity, runScopeWatcher, saveAiSettings, saveFileContent, sendWatcherChat, steerAssistantPending } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -2629,11 +2654,49 @@ test('session settings normalize the ceiling and compaction mode payload', () =>
 
   assert.deepEqual(
     sessionSettingsFromAi({ tokenCeiling: 16000, compactionMode: 'llm' }),
-    { tokenCeiling: 16000, compactionMode: 'llm' }
+    {
+      tokenCeiling: 16000,
+      compactionMode: 'llm',
+      autoCompaction: true,
+      compactionBuffer: '15%',
+      compactionKeepTokens: 15000,
+    }
   );
   assert.deepEqual(
     sessionSettingsPayload('bad', 'bad'),
-    { tokenCeiling: 200000, compactionMode: 'deterministic' }
+    {
+      tokenCeiling: 200000,
+      compactionMode: 'deterministic',
+      autoCompaction: true,
+      compactionBuffer: '15%',
+      compactionKeepTokens: 15000,
+    }
+  );
+  assert.deepEqual(
+    sessionSettingsPayload(16000, 'llm', false, '20%', 25000),
+    {
+      tokenCeiling: 16000,
+      compactionMode: 'llm',
+      autoCompaction: false,
+      compactionBuffer: '20%',
+      compactionKeepTokens: 25000,
+    }
+  );
+  assert.deepEqual(
+    sessionSettingsFromAi({
+      tokenCeiling: 200000,
+      compactionMode: 'deterministic',
+      autoCompaction: false,
+      compactionBuffer: '10%',
+      compactionKeepTokens: 9000,
+    }),
+    {
+      tokenCeiling: 200000,
+      compactionMode: 'deterministic',
+      autoCompaction: false,
+      compactionBuffer: '10%',
+      compactionKeepTokens: 9000,
+    }
   );
 });
 
@@ -10470,7 +10533,7 @@ test('assistant UI upgrade source keeps the header popover, modal guards and res
   const header = read('src/assistant/AssistantHeader.tsx');
   const modal = read('src/assistant/BlueprintIssuesModal.tsx');
   const rail = read('src/assistant/AssistantSideRail.tsx');
-  const stream = read('src/assistant/AssistantStream.tsx');
+  const stream = `${read('src/assistant/AssistantStream.tsx')}\n${read('src/assistant/StreamFileCards.tsx')}`;
   const strip = read('src/assistant/LiveStatusStrip.tsx');
   const css = read('src/input.css');
   const app = read('src/App.tsx');
@@ -11435,4 +11498,286 @@ test('restart recovery card is visible beside the composer and groups duplicate 
   assert.deepEqual(groups[0].turns.map((turn) => turn.id), ['trn_new', 'trn_old']);
   assert.equal(groups[0].primary.id, 'trn_new');
   assert.equal(groups[1].key, 'watcher:watcher:w1:read_only_only');
+});
+
+test('compaction events parse defensively and map onto timeline steps', () => {
+  assert.equal(isCompactionEventKind('CompactionStarted'), true);
+  assert.equal(isCompactionEventKind('Observation'), false);
+  assert.equal(parseCompactionEvent('Observation', {}), null);
+  assert.equal(parseCompactionEvent('CompactionQueued', null).reason, 'manual');
+
+  const queued = parseCompactionEvent('CompactionQueued', { reason: 'manual' });
+  assert.deepEqual(queued, { kind: 'queued', reason: 'manual' });
+  const started = parseCompactionEvent('CompactionStarted', {
+    reason: 'auto',
+    model: 'gpt-4o',
+    tokensBefore: 120000,
+    ceiling: 200000,
+  });
+  assert.equal(started.kind, 'started');
+  assert.equal(started.model, 'gpt-4o');
+  assert.equal(started.tokensBefore, 120000);
+  assert.equal(started.ceiling, 200000);
+  assert.equal(compactionDividerLabel(started), 'Compacting\u2026');
+  assert.equal(compactionStepState(started), 'working');
+  assert.equal(compactionTokensSummary(started), '120,000 / 200,000 tokens');
+
+  const summary = '## Objective\r\n\r\n- Keep **orders**\r\n- Ship\n\n\n## Requirements\n\n1. a\n2. b\r\n\r\n## Next Move\r\n\r\nRun tests.';
+  const completed = parseCompactionEvent('CompactionCompleted', {
+    reason: 'auto',
+    summary,
+    throughSeq: 42,
+    tokensBefore: 120000,
+    tokensAfter: 9000,
+    model: 'gpt-4o',
+  });
+  assert.equal(completed.kind, 'completed');
+  assert.equal(completed.throughSeq, 42);
+  assert.equal(completed.summary, formatCompactionSummary(summary));
+  assert.equal(completed.summary.includes('\r'), false);
+  assert.equal(completed.summary.includes('\n\n\n'), false);
+  assert.deepEqual(compactionSummaryHeadings(completed.summary), [
+    'Objective',
+    'Requirements',
+    'Next Move',
+  ]);
+  assert.equal(compactionDividerLabel(completed), 'Compacted');
+  assert.equal(compactionTokensSummary(completed), '120,000 \u2192 9,000 tokens');
+
+  const failed = parseCompactionEvent('CompactionFailed', {
+    reason: 'auto',
+    error: 'model timeout',
+  });
+  assert.equal(failed.kind, 'failed');
+  assert.equal(failed.error, 'model timeout');
+  assert.equal(compactionDividerLabel(failed), 'Compaction failed');
+  assert.equal(parseCompactionEvent('CompactionFailed', {}).error, 'Compaction failed');
+
+  const stepQueued = scopeEventStep({
+    seq: 1,
+    kind: 'CompactionQueued',
+    payload: { reason: 'manual' },
+    createdAt: '',
+  });
+  assert.equal(stepQueued.label, 'Session compaction queued');
+  assert.equal(stepQueued.state, 'queued');
+  assert.equal(stepQueued.compaction.kind, 'queued');
+  const stepStarted = scopeEventStep({
+    seq: 2,
+    kind: 'CompactionStarted',
+    payload: { reason: 'auto', tokensBefore: 120000, ceiling: 200000 },
+    createdAt: '',
+  });
+  assert.equal(stepStarted.state, 'working');
+  assert.equal(stepStarted.compaction.kind, 'started');
+  const stepCompleted = scopeEventStep({
+    seq: 3,
+    kind: 'CompactionCompleted',
+    payload: { reason: 'auto', summary: '## Objective\n\n- done', throughSeq: 2 },
+    createdAt: '',
+  });
+  assert.equal(stepCompleted.state, 'done');
+  assert.equal(stepCompleted.label, 'Compacted');
+  assert.match(stepCompleted.compaction.summary, /## Objective/);
+  const steps = scopeEventSteps(
+    [
+      { seq: 1, kind: 'CompactionQueued', payload: {}, createdAt: '' },
+      { seq: 2, kind: 'CompactionStarted', payload: {}, createdAt: '' },
+      { seq: 3, kind: 'CompactionCompleted', payload: { summary: 'ok' }, createdAt: '' },
+      { seq: 4, kind: 'CompactionFailed', payload: { error: 'boom' }, createdAt: '' },
+    ],
+    true
+  );
+  assert.deepEqual(
+    steps.map((entry) => entry.compaction?.kind),
+    ['queued', 'started', 'completed', 'failed']
+  );
+  assert.equal(steps[3].compaction.error, 'boom');
+});
+
+test('compaction settings normalize defaults and describe the detected context window', () => {
+  assert.deepEqual(COMPACTION_BUFFERS, ['10%', '15%', '20%']);
+  assert.equal(CONTEXT_WINDOW_FALLBACK, 200000);
+  assert.equal(DEFAULT_AUTO_COMPACTION, true);
+  assert.equal(DEFAULT_COMPACTION_BUFFER, '15%');
+  assert.equal(DEFAULT_COMPACTION_KEEP_TOKENS, 15000);
+
+  assert.equal(normalizeAutoCompaction(undefined), true);
+  assert.equal(normalizeAutoCompaction(true), true);
+  assert.equal(normalizeAutoCompaction(false), false);
+  assert.equal(normalizeCompactionBuffer('20%'), '20%');
+  assert.equal(normalizeCompactionBuffer(' 10 '), '10%');
+  assert.equal(normalizeCompactionBuffer('150%'), '15%');
+  assert.equal(normalizeCompactionBuffer('nope'), '15%');
+  assert.equal(normalizeCompactionKeepTokens(25000), 25000);
+  assert.equal(normalizeCompactionKeepTokens('9000'), 9000);
+  assert.equal(normalizeCompactionKeepTokens(-1), 15000);
+  assert.equal(normalizeCompactionKeepTokens('bad'), 15000);
+  assert.equal(normalizeContextWindow(1000000), 1000000);
+  assert.equal(normalizeContextWindow(0), null);
+  assert.equal(normalizeContextWindow('bad'), null);
+  assert.equal(contextWindowLabel(1000000), 'Auto \u00b7 1,000,000 tokens (detected)');
+  assert.equal(contextWindowLabel(null), 'Auto \u00b7 200,000 tokens (using 200,000 fallback)');
+  assert.deepEqual(contextWindowInfo(null), {
+    tokens: 200000,
+    detected: false,
+    label: 'Auto \u00b7 200,000 tokens (using 200,000 fallback)',
+  });
+
+  const oldAi = normalizeAiSettings({
+    configured: true,
+    tokenCeiling: 200000,
+    compactionMode: 'deterministic',
+  });
+  assert.equal(oldAi.autoCompaction, true);
+  assert.equal(oldAi.compactionBuffer, '15%');
+  assert.equal(oldAi.compactionKeepTokens, 15000);
+  assert.equal(oldAi.contextWindow, null);
+  const newAi = normalizeAiSettings({
+    configured: true,
+    tokenCeiling: 50000,
+    compactionMode: 'llm',
+    autoCompaction: false,
+    compactionBuffer: '20%',
+    compactionKeepTokens: 25000,
+    contextWindow: 1000000,
+  });
+  assert.equal(newAi.autoCompaction, false);
+  assert.equal(newAi.compactionBuffer, '20%');
+  assert.equal(newAi.compactionKeepTokens, 25000);
+  assert.equal(newAi.contextWindow, 1000000);
+  assert.equal(contextWindowLabel(newAi.contextWindow), 'Auto \u00b7 1,000,000 tokens (detected)');
+});
+
+test('compact command queues while busy or pending and sends command compact when idle', () => {
+  assert.equal(isCompactCommandText('/compact'), true);
+  assert.equal(isCompactCommandText(' /COMPACT \n'), true);
+  assert.equal(isCompactCommandText('/compact now'), false);
+  assert.equal(isCompactCommandText('/plan'), false);
+  assert.equal(compactDelivery({}), 'send');
+  assert.equal(compactDelivery({ busy: false, streaming: false, remoteBusy: false, pendingCount: 0 }), 'send');
+  assert.equal(compactDelivery({ busy: true }), 'queue');
+  assert.equal(compactDelivery({ streaming: true }), 'queue');
+  assert.equal(compactDelivery({ remoteBusy: true }), 'queue');
+  assert.equal(compactDelivery({ pendingCount: 1 }), 'queue');
+  const payload = compactRequestPayload([{ role: 'user', content: 'hi' }], {
+    mode: 'build',
+    access: 'full',
+  });
+  assert.equal(payload.command, 'compact');
+  assert.equal(payload.question, '/compact');
+  assert.equal(payload.fnId, '');
+  assert.deepEqual(payload.include, []);
+  assert.equal(payload.agentLoop, true);
+  assert.equal(payload.history.length, 1);
+  assert.equal(payload.mode, 'build');
+  assert.equal(payload.access, 'full');
+  assert.deepEqual(pendingQueueDisplay(' /compact '), {
+    compact: true,
+    label: 'Session compaction queued',
+  });
+  assert.deepEqual(pendingQueueDisplay('normal prompt'), {
+    compact: false,
+    label: 'normal prompt',
+  });
+  assert.deepEqual(queuedCompaction(), { kind: 'queued', reason: 'manual' });
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const composer = read('src/assistant/AssistantComposer.tsx');
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  const queue = read('src/assistant/PendingQueue.tsx');
+  const agentEvents = read('src/assistant/agentEvents.ts');
+  const stream = read('src/assistant/AssistantStream.tsx');
+  const settings = read('src/ai/CompactionSettings.tsx');
+  const memoryTab = read('src/ai/MemoryTab.tsx');
+  assert.match(composer, /label: '\/compact'/);
+  assert.match(composer, /command: 'compact'/);
+  assert.match(provider, /isCompactCommandText\(trimmed\)/);
+  assert.match(provider, /compactCommand \? \{ command: 'compact' \}/);
+  assert.match(provider, /\(compactCommand && pending\.length > 0\)/);
+  assert.match(provider, /case 'compact':[\s\S]*askRef\.current\('\/compact'\)/);
+  assert.match(provider, /enqueueAssistantMessage\(scope, requestPayload, 'queue'\)/);
+  assert.match(queue, /CompactionDivider/);
+  assert.match(queue, /pendingQueueDisplay\(item\.text\)/);
+  assert.match(agentEvents, /CompactionCompleted/);
+  assert.match(stream, /<CompactionDivider compaction=\{step\.compaction\}/);
+  assert.match(settings, /data-compaction-context-window/);
+  assert.match(settings, /data-compaction-auto/);
+  assert.match(settings, /Auto-compact conversation/);
+  assert.match(settings, /Recent tokens kept after compaction/);
+  assert.match(settings, /Compaction buffer/);
+  assert.match(settings, /Compact now/);
+  assert.match(memoryTab, /<CompactionSettings/);
+});
+
+test('compaction divider renders queued, running, collapsed/expanded summary and failed states', async () => {
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import CompactionDivider from './src/assistant/CompactionDivider';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(CompactionDivider, props));
+    }
+  `;
+  const outfile = join(outDir, 'compaction-divider-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+
+  const queued = render({ compaction: { kind: 'queued', reason: 'manual' } });
+  assert.match(queued, /data-compaction-divider="queued"/);
+  assert.match(queued, /Session compaction queued/);
+
+  const started = render({
+    compaction: { kind: 'started', reason: 'auto', tokensBefore: 120000, ceiling: 200000 },
+  });
+  assert.match(started, /data-compaction-divider="started"/);
+  assert.match(started, /Compacting/);
+  assert.match(started, /120,000 \/ 200,000 tokens/);
+
+  const completed = {
+    kind: 'completed',
+    reason: 'auto',
+    summary: '## Objective\n\n- Keep **orders**\n- Ship\n\n## Next Move\n\nRun tests.',
+    tokensBefore: 120000,
+    tokensAfter: 9000,
+  };
+  const collapsed = render({ compaction: completed });
+  assert.match(collapsed, /data-compaction-divider="completed"/);
+  assert.match(collapsed, /Compacted/);
+  assert.match(collapsed, /aria-expanded="false"/);
+  assert.match(collapsed, /data-compaction-toggle/);
+  assert.equal(collapsed.includes('data-compaction-summary'), false);
+  assert.equal(collapsed.includes('Keep'), false);
+
+  const expanded = render({ compaction: completed, defaultOpen: true });
+  assert.match(expanded, /aria-expanded="true"/);
+  assert.match(expanded, /data-compaction-summary/);
+  assert.match(expanded, /<h2>Objective<\/h2>/);
+  assert.match(expanded, /Keep <strong>orders<\/strong>/);
+  assert.match(expanded, /<h2>Next Move<\/h2>/);
+  assert.match(expanded, /120,000 \u2192 9,000 tokens/);
+
+  const failed = render({
+    compaction: { kind: 'failed', reason: 'auto', error: 'provider timeout' },
+  });
+  assert.match(failed, /data-compaction-divider="failed"/);
+  assert.match(failed, /Compaction failed/);
+  assert.match(failed, /provider timeout/);
+  assert.match(failed, /role="alert"/);
+
+  const divider = readFileSync(join(root, 'src/assistant/CompactionDivider.tsx'), 'utf8');
+  assert.match(divider, /useState\(defaultOpen\)/);
+  assert.match(divider, /onClick=\{\(\) => setOpen/);
+  assert.match(divider, /aria-expanded=\{open\}/);
+  assert.match(divider, /ReactMarkdown remarkPlugins=\{\[remarkGfm\]\}/);
 });

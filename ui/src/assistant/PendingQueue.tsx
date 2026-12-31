@@ -1,6 +1,8 @@
 import React from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import { useAssistant } from './AssistantProvider';
+import CompactionDivider from './CompactionDivider';
+import { pendingQueueDisplay, queuedCompaction } from './compactionFormat';
 
 /**
  * Pending follow-up queue above the composer. Items are server-owned inbox rows:
@@ -30,28 +32,38 @@ export default function PendingQueue({ compact = false }: { compact?: boolean })
       <ul className="space-y-1">
         {pending.map((item) => {
           const steering = item.delivery === 'steer';
+          const display = pendingQueueDisplay(item.text);
           return (
             <li
               key={item.id}
               data-pending-input={item.id}
               data-delivery={item.delivery}
+              data-pending-compaction={display.compact ? 'true' : undefined}
               className="flex min-w-0 items-start gap-1.5 rounded-lg border border-line/70 bg-surface/80 px-2 py-1.5 text-[11.5px]"
             >
-              <span
-                className={`mt-0.5 shrink-0 rounded border px-1 py-0.5 font-mono text-[9px] uppercase tracking-[0.06em] ${
-                  steering
-                    ? 'border-accent/40 bg-accent/10 text-accent'
-                    : 'border-line bg-raised text-muted'
-                }`}
-              >
-                {steering ? 'Steering' : 'Queued'}
-              </span>
-              <span
-                className="min-w-0 flex-1 whitespace-pre-wrap break-words leading-[1.45] text-ink"
-                title={item.text}
-              >
-                {item.text}
-              </span>
+              {display.compact ? (
+                <div className="min-w-0 flex-1">
+                  <CompactionDivider compaction={queuedCompaction()} />
+                </div>
+              ) : (
+                <>
+                  <span
+                    className={`mt-0.5 shrink-0 rounded border px-1 py-0.5 font-mono text-[9px] uppercase tracking-[0.06em] ${
+                      steering
+                        ? 'border-accent/40 bg-accent/10 text-accent'
+                        : 'border-line bg-raised text-muted'
+                    }`}
+                  >
+                    {steering ? 'Steering' : 'Queued'}
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 whitespace-pre-wrap break-words leading-[1.45] text-ink"
+                    title={item.text}
+                  >
+                    {item.text}
+                  </span>
+                </>
+              )}
               <span className="flex shrink-0 items-center gap-0.5">
                 {!steering ? (
                   <button

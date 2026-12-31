@@ -12,6 +12,11 @@ import type {
 } from '../types/index';
 import { normalizeToolMode } from '../assistant/toolMode';
 import { normalizeCompactionMode, normalizeTokenCeiling } from '../assistant/session';
+import {
+  normalizeAutoCompaction,
+  normalizeCompactionBuffer,
+  normalizeCompactionKeepTokens,
+} from '../assistant/compactionFormat';
 
 /** Header copy for the Model & Runtime tab. */
 export const MODEL_TAB_HEADER = 'Default engine, tool transport, and active model.';
@@ -25,6 +30,9 @@ export interface ModelTabDraft {
   enrichScans: boolean;
   tokenCeiling: AssistantTokenCeiling;
   compactionMode: AssistantCompactionMode;
+  autoCompaction: boolean;
+  compactionBuffer: string;
+  compactionKeepTokens: number;
   agentRuntime: AgentRuntimePreference;
   toolMode: ToolMode;
 }
@@ -40,6 +48,9 @@ export function modelTabDraftFromSettings(settings: AiSettings): ModelTabDraft {
     enrichScans: settings.enrichScans,
     tokenCeiling: normalizeTokenCeiling(settings.tokenCeiling),
     compactionMode: normalizeCompactionMode(settings.compactionMode),
+    autoCompaction: normalizeAutoCompaction(settings.autoCompaction),
+    compactionBuffer: normalizeCompactionBuffer(settings.compactionBuffer),
+    compactionKeepTokens: normalizeCompactionKeepTokens(settings.compactionKeepTokens),
     agentRuntime: settings.agentRuntimePreference ?? 'auto',
     toolMode: normalizeToolMode(settings.toolMode),
   };
@@ -55,6 +66,9 @@ function draftKey(draft: ModelTabDraft): string {
     enrichScans: draft.enrichScans,
     tokenCeiling: normalizeTokenCeiling(draft.tokenCeiling),
     compactionMode: normalizeCompactionMode(draft.compactionMode),
+    autoCompaction: normalizeAutoCompaction(draft.autoCompaction),
+    compactionBuffer: normalizeCompactionBuffer(draft.compactionBuffer),
+    compactionKeepTokens: normalizeCompactionKeepTokens(draft.compactionKeepTokens),
     agentRuntime: draft.agentRuntime.trim() || 'auto',
     toolMode: normalizeToolMode(draft.toolMode),
   });

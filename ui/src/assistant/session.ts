@@ -12,6 +12,11 @@ import type {
   WatcherSessionResponse,
 } from '../types/index';
 import { hydrateActionChips, type ActionChip } from './actions';
+import {
+  normalizeAutoCompaction,
+  normalizeCompactionBuffer,
+  normalizeCompactionKeepTokens,
+} from './compactionFormat';
 import type { Turn } from './AssistantProvider';
 
 /** Ceilings the server accepts; a stale value falls back to 200K. */
@@ -78,6 +83,9 @@ export const DEFAULT_COMPACTION_MODE: AssistantCompactionMode = 'deterministic';
 export interface AssistantSessionSettings {
   tokenCeiling: AssistantTokenCeiling;
   compactionMode: AssistantCompactionMode;
+  autoCompaction: boolean;
+  compactionBuffer: string;
+  compactionKeepTokens: number;
 }
 
 /** Keeps an arbitrary persisted/loaded ceiling inside the server's closed set. */
@@ -96,22 +104,34 @@ export function normalizeCompactionMode(value: unknown): AssistantCompactionMode
 
 /** Initializes the dialog controls from the ai.json view. */
 export function sessionSettingsFromAi(
-  settings: Pick<AiSettings, 'tokenCeiling' | 'compactionMode'>
+  settings: Pick<
+    AiSettings,
+    'tokenCeiling' | 'compactionMode' | 'autoCompaction' | 'compactionBuffer' | 'compactionKeepTokens'
+  >
 ): AssistantSessionSettings {
   return {
     tokenCeiling: normalizeTokenCeiling(settings.tokenCeiling),
     compactionMode: normalizeCompactionMode(settings.compactionMode),
+    autoCompaction: normalizeAutoCompaction(settings.autoCompaction),
+    compactionBuffer: normalizeCompactionBuffer(settings.compactionBuffer),
+    compactionKeepTokens: normalizeCompactionKeepTokens(settings.compactionKeepTokens),
   };
 }
 
 /** Exact body the scoped settings route expects. */
 export function sessionSettingsPayload(
   tokenCeiling: unknown,
-  compactionMode: unknown
+  compactionMode: unknown,
+  autoCompaction?: unknown,
+  compactionBuffer?: unknown,
+  compactionKeepTokens?: unknown
 ): AssistantSessionSettings {
   return {
     tokenCeiling: normalizeTokenCeiling(tokenCeiling),
     compactionMode: normalizeCompactionMode(compactionMode),
+    autoCompaction: normalizeAutoCompaction(autoCompaction),
+    compactionBuffer: normalizeCompactionBuffer(compactionBuffer),
+    compactionKeepTokens: normalizeCompactionKeepTokens(compactionKeepTokens),
   };
 }
 

@@ -192,6 +192,14 @@ export interface AiSettings {
   tokenCeiling: AssistantTokenCeiling;
   /** Culture-note compaction mode persisted in ai.json. */
   compactionMode: AssistantCompactionMode;
+  /** Automatic conversation compaction; defaults to true on older servers. */
+  autoCompaction?: boolean;
+  /** Context-window percentage kept free before compaction; defaults to "15%". */
+  compactionBuffer?: string;
+  /** Recent history tokens kept verbatim after compaction; defaults to 15000. */
+  compactionKeepTokens?: number;
+  /** Read-only auto-detected context window; null/absent falls back to 200,000. */
+  contextWindow?: number | null;
   /** Effective assistant runtime reported by the server. */
   agentRuntime?: AgentRuntime;
   /** Saved runtime preference: auto, opencode or builtin. */
@@ -234,6 +242,10 @@ export interface AiSettingsUpdate {
   enrichScans: boolean;
   tokenCeiling: AssistantTokenCeiling;
   compactionMode: AssistantCompactionMode;
+  /** Additive conversation-compaction controls; omitted keeps server defaults. */
+  autoCompaction?: boolean;
+  compactionBuffer?: string;
+  compactionKeepTokens?: number;
   agentRuntime?: AgentRuntimePreference;
   /** Tool interface to persist; omitted preserves the saved value. */
   toolMode?: ToolMode;

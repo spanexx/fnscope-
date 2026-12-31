@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Cpu,
   Eye,
-  HelpCircle,
   Loader2,
   PlugZap,
   Server,
@@ -30,18 +29,22 @@ import {
   testAi,
 } from '../api';
 import {
-  COMPACTION_MODES,
   DEFAULT_COMPACTION_MODE,
   DEFAULT_TOKEN_CEILING,
   engineDisplayName,
   engineManagesOwnContext,
   normalizeThinking,
-  PROMPT_BUDGET_LABEL,
   sessionSettingsFromAi,
   sessionSettingsPayload,
   thinkingOptions,
-  TOKEN_CEILINGS,
 } from '../assistant/session';
+import { useAssistant } from '../assistant/AssistantProvider';
+import {
+  DEFAULT_AUTO_COMPACTION,
+  DEFAULT_COMPACTION_BUFFER,
+  DEFAULT_COMPACTION_KEEP_TOKENS,
+} from '../assistant/compactionFormat';
+import MemoryTab from './MemoryTab';
 import type {
   AgentCatalogResponse,
   AgentEnginesResponse,
@@ -84,7 +87,6 @@ import {
   AI_LABEL,
   Segmented,
   SettingsFooter,
-  Switch,
   TabIntro,
 } from './settingsUi';
 import { REASONING_NOT_ADVERTISED, reasoningIsDefaultOnly } from './models';
@@ -144,19 +146,6 @@ const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-/** Token budgets are rendered in the server's exact values. */
-const CEILING_LABEL: Record<AssistantTokenCeiling, string> = {
-  16000: '16K',
-  50000: '50K',
-  200000: '200K',
-};
-
-/** Who compacts culture notes once they outgrow their budget. */
-const MODE_LABEL: Record<AssistantCompactionMode, string> = {
-  deterministic: 'Deterministic',
-  llm: 'LLM',
-};
-
 /** Tone classes for the single header pill. */
 const PILL_TONE = {
   ok: 'border-ok/30 bg-ok/10 text-ok',
@@ -173,6 +162,7 @@ export default function AiSettingsDialog({
   initialTab = 'model',
   onOpenWatchers,
 }: AiSettingsDialogProps) {
+  const assistant = useAssistant();
   const dialogRef = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<SettingsTab>('model');
   const [settings, setSettings] = useState<AiSettings | null>(null);
@@ -187,6 +177,13 @@ export default function AiSettingsDialog({
   const [compactionMode, setCompactionMode] = useState<AssistantCompactionMode>(
     DEFAULT_COMPACTION_MODE
   );
+  const [autoCompaction, setAutoCompaction] = useState(DEFAULT_AUTO_COMPACTION);
+  const [compactionBuffer, setCompactionBuffer] = useState(DEFAULT_COMPACTION_BUFFER);
+  const [compactionKeepTokens, setCompactionKeepTokens] = useState(
+    DEFAULT_COMPACTION_KEEP_TOKENS
+  );
+  const [contextWindow, setContextWindow] = useState<number | null>(null);
+  const [compacting, setCompacting] = useState(false);
   const [agentRuntime, setAgentRuntime] = useState<AgentRuntimePreference>('auto');
   const [toolMode, setToolMode] = useState<ToolMode>('mcp');
   const [engines, setEngines] = useState<AgentEnginesResponse | null>(null);
@@ -211,6 +208,10 @@ export default function AiSettingsDialog({
     const budgets = sessionSettingsFromAi(loaded);
     setTokenCeiling(budgets.tokenCeiling);
     setCompactionMode(budgets.compactionMode);
+    setAutoCompaction(budgets.autoCompaction);
+    setCompactionBuffer(budgets.compactionBuffer);
+    setCompactionKeepTokens(budgets.compactionKeepTokens);
+    setContextWindow(loaded.contextWindow ?? null);
     setAgentRuntime(loaded.agentRuntimePreference ?? 'auto');
     setToolMode(loaded.toolMode);
   }
@@ -285,6 +286,9 @@ export default function AiSettingsDialog({
       enrichScans,
       tokenCeiling,
       compactionMode,
+      autoCompaction,
+      compactionBuffer,
+      compactionKeepTokens,
       agentRuntime,
       toolMode,
     }),
@@ -296,6 +300,9 @@ export default function AiSettingsDialog({
       enrichScans,
       tokenCeiling,
       compactionMode,
+      autoCompaction,
+      compactionBuffer,
+      compactionKeepTokens,
       agentRuntime,
       toolMode,
     ]
@@ -441,7 +448,13 @@ export default function AiSettingsDialog({
     setSaving(true);
     setError(null);
     setNotice(null);
-    const budgets = sessionSettingsPayload(tokenCeiling, compactionMode);
+    const budgets = sessionSettingsPayload(
+      tokenCeiling,
+      compactionMode,
+      autoCompaction,
+      compactionBuffer,
+      compactionKeepTokens
+    );
     try {
       const saved = await saveAiSettings({
         baseUrl: baseUrl.trim(),
@@ -459,7 +472,10 @@ export default function AiSettingsDialog({
       setSaving(false);
       if (scope && !scope.compatibility) {
         try {
-          await saveAssistantSessionSettings(scope, budgets);
+          const session = await saveAssistantSessionSettings(scope, budgets);
+          if (typeof session.session.contextWindow === 'number') {
+            setContextWindow(session.session.contextWindow);
+          }
         } catch (caught) {
           console.warn('[fnscope] session settings were not applied:', caught);
         }
@@ -507,6 +523,22 @@ export default function AiSettingsDialog({
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleCompactNow() {
+    if (!scope || scope.compatibility || busy || compacting) return;
+    setCompacting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const queued = assistant.busy || assistant.pending.length > 0;
+      await assistant.ask('/compact');
+      setNotice(queued ? 'Compaction queued.' : 'Compaction requested.');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setCompacting(false);
     }
   }
 
@@ -792,127 +824,6 @@ export default function AiSettingsDialog({
     );
   }
 
-  function renderMemoryTab() {
-    const rowClass =
-      'grid gap-x-5 gap-y-2 py-3.5 sm:grid-cols-[168px_minmax(0,1fr)] sm:items-start';
-    const rowLabel = 'pt-0.5 text-[13px] font-medium text-ink';
-    return (
-      <div className="space-y-3">
-        {error ? (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-md border border-err/35 bg-err/10 px-3 py-2 text-[12px] leading-5 text-ink"
-          >
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err" aria-hidden="true" />
-            <span className="whitespace-pre-wrap">{error}</span>
-          </div>
-        ) : null}
-        {notice ? (
-          <div className="flex items-start gap-2 rounded-md border border-ok/35 bg-ok/10 px-3 py-2 text-[12px] leading-5 text-ink">
-            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
-            <span>{notice}</span>
-          </div>
-        ) : null}
-
-        <div className="divide-y divide-line/70 border-y border-line/70">
-          <div className={rowClass}>
-            <p className={rowLabel}>Automatic scan enrichment</p>
-            <div className="flex min-w-0 items-center justify-between gap-4">
-              <p className={AI_HELPER}>
-                Generate function descriptions and step explanations automatically when running
-                scans without <code className="font-mono text-[11px]">--enrich</code>.
-              </p>
-              <Switch
-                checked={enrichScans}
-                disabled={busy}
-                onChange={(next) => setEnrichScans(next)}
-                label="Use AI for scan enrichment"
-              />
-            </div>
-          </div>
-
-          <div className={rowClass}>
-            <p className={rowLabel}>{PROMPT_BUDGET_LABEL}</p>
-            <div className="min-w-0">
-              {selectedManagesOwnContext ? (
-                <p className={AI_HELPER}>
-                  Context window is managed by {selectedEngineName}. fnscope&apos;s prompt budget
-                  applies only when the Built-in engine is active.
-                </p>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className={`${AI_HELPER} flex items-center gap-1.5`}>
-                      Caps working context tokens while preserving full history in SQLite.
-                      <span
-                        className="inline-flex text-faint"
-                        title="Every message stays archived in SQLite; this caps the Built-in engine's working prompt budget."
-                        aria-label="About the fnscope prompt budget"
-                      >
-                        <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                      </span>
-                    </p>
-                    <Segmented
-                      ariaLabel="fnscope prompt budget"
-                      value={String(tokenCeiling)}
-                      disabled={busy}
-                      onChange={(value) =>
-                        setTokenCeiling(Number(value) as AssistantTokenCeiling)
-                      }
-                      options={TOKEN_CEILINGS.map((ceiling) => ({
-                        value: String(ceiling),
-                        label: CEILING_LABEL[ceiling],
-                      }))}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className={rowClass}>
-            <p className={rowLabel}>Culture note compaction</p>
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-              <p className={AI_HELPER}>
-                Choose how project memory condenses when notes outgrow their token budget.
-              </p>
-              <Segmented
-                ariaLabel="Culture note compaction"
-                value={compactionMode}
-                disabled={busy}
-                onChange={(value) => setCompactionMode(value as AssistantCompactionMode)}
-                options={COMPACTION_MODES.map((mode) => ({
-                  value: mode,
-                  label: MODE_LABEL[mode],
-                }))}
-              />
-            </div>
-          </div>
-
-          <div className={rowClass}>
-            <p className={rowLabel}>Reset saved settings</p>
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-              <p className={AI_HELPER}>
-                Remove saved browser settings and provider profiles; environment variables and
-                defaults apply again.
-              </p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => void handleReset()}
-                disabled={busy}
-                title="Remove the saved browser settings"
-              >
-                Reset
-              </Button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   function renderParentFooter() {
     return (
       <SettingsFooter
@@ -1120,7 +1031,31 @@ export default function AiSettingsDialog({
                   <TabIntro title={currentNav.label} description={currentNav.description} />
                   {tab === 'model' ? renderModelTab() : null}
                   {tab === 'agents' ? renderAgentsTab() : null}
-                  {tab === 'memory' ? renderMemoryTab() : null}
+                  {tab === 'memory' ? (
+                    <MemoryTab
+                      error={error}
+                      notice={notice}
+                      enrichScans={enrichScans}
+                      onEnrichScansChange={setEnrichScans}
+                      tokenCeiling={tokenCeiling}
+                      onTokenCeilingChange={setTokenCeiling}
+                      compactionMode={compactionMode}
+                      onCompactionModeChange={setCompactionMode}
+                      autoCompaction={autoCompaction}
+                      onAutoCompactionChange={setAutoCompaction}
+                      compactionBuffer={compactionBuffer}
+                      onCompactionBufferChange={setCompactionBuffer}
+                      compactionKeepTokens={compactionKeepTokens}
+                      onCompactionKeepTokensChange={setCompactionKeepTokens}
+                      contextWindow={contextWindow}
+                      compacting={compacting}
+                      onCompactNow={() => void handleCompactNow()}
+                      selectedManagesOwnContext={selectedManagesOwnContext}
+                      selectedEngineName={selectedEngineName}
+                      busy={busy}
+                      onReset={() => void handleReset()}
+                    />
+                  ) : null}
                 </div>
                 {renderParentFooter()}
               </>

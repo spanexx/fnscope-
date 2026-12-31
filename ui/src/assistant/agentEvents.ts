@@ -4,7 +4,22 @@
  * testable without React.
  */
 import type { AgentEventView } from '../types/index';
+import {
+  compactionDividerLabel,
+  compactionStepState,
+  isCompactionEventKind,
+  parseCompactionEvent,
+  type CompactionView,
+} from './compactionFormat';
+import {
+  eventRecord as record,
+  eventStartedAt as startedAt,
+  eventText as text,
+  parseFileChanges as fileChanges,
+  parseShellRun as shellRun,
+} from './eventPayload';
 export { pendingPermissions, scopeFocus, type PendingPermission } from './eventQueries';
+export { parseCompactionEvent, type CompactionView, type CompactionKind } from './compactionFormat';
 
 /** Visual state of one timeline row. */
 export type ScopeEventStepState = 'queued' | 'working' | 'done' | 'failed' | 'approval' | 'info';
@@ -69,80 +84,8 @@ export interface ScopeEventStep {
   tool?: string;
   /** Short 800-char header shown for a completed thought row. */
   summary?: string;
-}
-
-function text(value: unknown): string {
-  return typeof value === 'string' ? value : '';
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function startedAt(event: AgentEventView): number | undefined {
-  const parsed = Date.parse(event.createdAt);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-/** Parses one file change from a JSON record; shared by list and single shapes. */
-function parseFileChange(value: Record<string, unknown>): ScopeFileChange | undefined {
-  const path = text(value.path);
-  const diff = text(value.diff);
-  const added = Number(value.linesAdded ?? 0);
-  const removed = Number(value.linesRemoved ?? 0);
-  const created = value.created === true || value.isNew === true;
-  // Unchanged/blocked entries have no diff and no counters; never show them.
-  if (!path || (!diff && added === 0 && removed === 0 && !created)) {
-    return undefined;
-  }
-  return {
-    path,
-    added: Number.isFinite(added) ? added : 0,
-    removed: Number.isFinite(removed) ? removed : 0,
-    diff,
-    ...(created ? { created: true } : {}),
-  };
-}
-
-/** Parses every file diff out of an observation output object. */
-function fileChanges(output: string): ScopeFileChange[] | undefined {
-  if (!output) return undefined;
-  try {
-    const value = JSON.parse(output) as Record<string, unknown>;
-    if (Array.isArray(value.changes)) {
-      const changes = value.changes
-        .map((entry) => parseFileChange(record(entry)))
-        .filter((entry): entry is ScopeFileChange => Boolean(entry));
-      if (changes.length) return changes;
-    }
-    const single = parseFileChange(value);
-    return single ? [single] : undefined;
-  } catch {
-    // Not a JSON object; no diff pill.
-  }
-  return undefined;
-}
-
-/** Parses a shell run payload out of an observation output object. */
-function shellRun(output: string): ScopeShellRun | undefined {
-  if (!output) return undefined;
-  try {
-    const value = JSON.parse(output) as Record<string, unknown>;
-    const id = text(value.shellId);
-    const command = text(value.command);
-    // A shell payload always names its session or the command it ran; anything
-    // else stays a generic output drawer instead of an empty terminal block.
-    if (!id && !command) return undefined;
-    const rawExit = value.exitCode;
-    const exitCode =
-      typeof rawExit === 'number' && Number.isFinite(rawExit) ? Math.trunc(rawExit) : null;
-    return { id, command, output: text(value.output), exitCode };
-  } catch {
-    // Not a JSON object; no shell block.
-  }
-  return undefined;
+  /** Structured compaction payload rendered by `CompactionDivider`. */
+  compaction?: CompactionView;
 }
 
 /** Converts one event to a row, or null when it belongs elsewhere. */
@@ -291,6 +234,21 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
     case 'ActionFailed': {
       const error = text(payload.error) || 'Action failed';
       return { id, kind: event.kind, label: 'Action failed', detail: error, state: 'failed' };
+    }
+    case 'CompactionQueued':
+    case 'CompactionStarted':
+    case 'CompactionCompleted':
+    case 'CompactionFailed': {
+      if (!isCompactionEventKind(event.kind)) return null;
+      const compaction = parseCompactionEvent(event.kind, payload);
+      if (!compaction) return null;
+      return {
+        id,
+        kind: event.kind,
+        label: compactionDividerLabel(compaction),
+        state: compactionStepState(compaction),
+        compaction,
+      };
     }
     default:
       // ScopeOpened, ScopeSealed, FinalReply and unknown events are not rows.

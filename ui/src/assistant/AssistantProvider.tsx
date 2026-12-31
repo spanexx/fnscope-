@@ -108,6 +108,8 @@ import {
   type QuotedFileRange,
 } from './quotedRanges';
 import { mergeEventLists, scopeFocus } from './agentEvents';
+import { isCompactCommandText } from './compactionFormat';
+import { buildContextCandidates, buildFocusCandidates } from './contextCandidates';
 import { replySnippet } from './composer';
 import { clearComposerDraft } from './composerDraft';
 import { useComposerDraft } from './useComposerDraft';
@@ -400,6 +402,9 @@ export function AssistantProvider({
   const [listening, setListening] = useState(false);
   const [agentFocus, setAgentFocus] = useState<AgentFocus | null>(null);
   const [replyTo, setReplyToState] = useState<{ seq: number; content: string } | null>(null);
+  /** `/compact` dispatches through `ask`; a ref keeps the slash dispatcher stable. */
+  const askRef = useRef<(text: string) => Promise<void>>(async () => {});
+
   const findings = useMemo(
     () => (blueprint ? sortFindings(blueprint.findings) : []),
     [blueprint]
@@ -1091,224 +1096,51 @@ export function AssistantProvider({
     setDismissedAutoKey(null);
   }, [autoContextKey]);
 
-  const contextCandidates = useMemo<ContextCandidate[]>(() => {
-    const out: ContextCandidate[] = [];
-    if (scope) {
-      out.push({
-        kind: 'project',
-        id: scope.id,
-        label: `Project · ${scope.label || scope.id}`,
-        detail: 'Whole project overview',
-        group: 'In this view',
-      });
-    }
-    if (view) {
-      out.push({
-        kind: 'view',
-        id: view,
-        label: viewContextLabel(view),
-        detail: 'Current canvas view',
-        group: 'In this view',
-      });
-    }
-    for (const schema of schemas) {
-      out.push({
-        kind: 'schema',
-        id: schema.id,
-        label: schema.name,
-        detail: `Schema · ${schema.fields.length} field${schema.fields.length === 1 ? '' : 's'}`,
-        group: 'Schemas',
-      });
-    }
-    for (const definition of contextTypes) {
-      const linkedSchema = schemas.find(
-        (schema) => typeKey(schema.name) === typeKey(definition.name)
-      );
-      out.push({
-        kind: 'type',
-        id: definition.id,
-        label: definition.name,
-        detail: `Type / Model · ${definition.kind}${linkedSchema ? ` · links Schema ${linkedSchema.name}` : ''}`,
-        group: 'Types / Models',
-      });
-    }
-    for (const draft of drafts) {
-      out.push({
-        kind: 'draft',
-        id: draft.id,
-        label: draft.name,
-        detail: `Draft ${draft.kind} · ${draft.steps.length} step${draft.steps.length === 1 ? '' : 's'}`,
-        group: 'Drafts',
-      });
-    }
-    const fileCounts = new Map<string, number>();
-    for (const fn of graph?.functions ?? []) {
-      out.push({
-        kind: 'function',
-        id: fn.id,
-        label: `${fn.name}()`,
-        detail: `${fn.filePath}:${fn.line}`,
-        group: 'Functions',
-      });
-      if (fn.filePath) fileCounts.set(fn.filePath, (fileCounts.get(fn.filePath) ?? 0) + 1);
-    }
-    for (const [path, count] of fileCounts) {
-      out.push({
-        kind: 'file',
-        id: path,
-        label: path.split('/').pop() || path,
-        detail: `${path} · ${count} function${count === 1 ? '' : 's'}`,
-        group: 'Files',
-      });
-    }
-    const activeAnnotations = contextAnnotations.filter(isActiveAnnotation);
-    if (contextAnnotationCounts.active > 0) {
-      out.push({
-        kind: 'annotation',
-        id: 'all',
-        label: 'annotation',
-        detail: `All open annotations · ${contextAnnotationCounts.open} open, ${contextAnnotationCounts.stale} stale${contextAnnotationCounts.inProgress > 0 ? `, ${contextAnnotationCounts.inProgress} in progress` : ''}`,
-        group: 'Annotations',
-      });
-      for (const annotation of activeAnnotations) {
-        out.push({
-          kind: 'annotation',
-          id: annotation.id,
-          label: annotation.title,
-          detail: `Annotation · ${annotation.status} · ${annotation.targetKind}:${annotation.targetId}`,
-          group: 'Annotations',
-        });
-      }
-    }
-    for (const goal of contextGoals) {
-      out.push({
-        kind: 'goal',
-        id: goal.id,
-        label: goal.title,
-        detail: `Goal · revision ${goal.revision}${goal.id === contextActiveGoalId ? ' · active' : ''}`,
-        group: 'Goal & skills',
-      });
-    }
-    for (const skill of contextSkills) {
-      out.push({
-        kind: 'skill',
-        id: skill.id,
-        label: skill.name,
-        detail: `Skill · ${skill.description || (skill.builtin ? 'built-in' : 'custom')}`,
-        group: 'Goal & skills',
-      });
-    }
-    return out;
-  }, [
-    scope,
-    view,
-    schemas,
-    drafts,
-    graph,
-    contextGoals,
-    contextActiveGoalId,
-    contextSkills,
-    contextTypes,
-    contextAnnotations,
-    contextAnnotationCounts,
-  ]);
+  const contextCandidates = useMemo<ContextCandidate[]>(
+    () =>
+      buildContextCandidates({
+        scope,
+        view,
+        schemas,
+        drafts,
+        graph,
+        contextGoals,
+        contextActiveGoalId,
+        contextSkills,
+        contextTypes,
+        contextAnnotations,
+        contextAnnotationCounts,
+      }),
+    [
+      scope,
+      view,
+      schemas,
+      drafts,
+      graph,
+      contextGoals,
+      contextActiveGoalId,
+      contextSkills,
+      contextTypes,
+      contextAnnotations,
+      contextAnnotationCounts,
+    ]
+  );
 
-  const focusCandidates = useMemo<ContextCandidate[]>(() => {
-    const byKey = new Map(contextCandidates.map((entry) => [`${entry.kind}:${entry.id}`, entry]));
-    const picked: ContextCandidate[] = [];
-    const seen = new Set<string>();
-    const add = (kind: ContextCandidate['kind'], id: string | undefined) => {
-      if (!id) return;
-      const key = `${kind}:${id}`;
-      if (seen.has(key)) return;
-      const candidate = byKey.get(key);
-      if (!candidate) return;
-      seen.add(key);
-      picked.push({ ...candidate, group: 'In this view' });
-    };
-    const edgeTarget = (edge: DraftFnRecord['edges'][number]) => {
-      const kind = edge.targetKind ?? 'schema';
-      const id =
-        edge.targetId ??
-        (kind === 'draft' ? edge.targetDraftId : edge.targetSchemaId) ??
-        '';
-      return { kind, id };
-    };
-    if (selection?.kind === 'schema') {
-      const schema = schemas.find((entry) => entry.id === selection.id);
-      add('schema', selection.id);
-      if (schema) {
-        const linkedType = contextTypes.find(
-          (entry) => typeKey(entry.name) === typeKey(schema.name)
-        );
-        if (linkedType) add('type', linkedType.id);
-        for (const relation of schema.relations ?? []) add('schema', relation.targetSchemaId);
-        for (const other of schemas) {
-          if ((other.relations ?? []).some((relation) => relation.targetSchemaId === schema.id)) {
-            add('schema', other.id);
-          }
-        }
-        for (const draft of drafts) {
-          if (
-            draft.edges.some((edge) => {
-              const target = edgeTarget(edge);
-              return target.kind === 'schema' && target.id === schema.id;
-            })
-          ) {
-            add('draft', draft.id);
-          }
-        }
-      }
-    } else if (selection?.kind === 'draft') {
-      const draft = drafts.find((entry) => entry.id === selection.id);
-      add('draft', selection.id);
-      if (draft) {
-        for (const edge of draft.edges) {
-          const target = edgeTarget(edge);
-          if (target.kind === 'schema' || target.kind === 'draft') add(target.kind, target.id);
-        }
-      }
-    } else if (selection?.kind === 'fn') {
-      const focused = graph?.functions.find((entry) => entry.id === selection.id);
-      add('function', selection.id);
-      if (focused) {
-        add('file', focused.filePath);
-        for (const caller of focused.calledBy ?? []) add('function', caller.fnId ?? undefined);
-        for (const step of focused.steps ?? []) {
-          if (step.callsFnId) add('function', step.callsFnId);
-        }
-      }
-    } else if (view === 'node') {
-      for (const schema of schemas) add('schema', schema.id);
-      for (const definition of contextTypes) add('type', definition.id);
-      for (const draft of drafts) add('draft', draft.id);
-    } else if (view === 'map') {
-      for (const entry of graph?.functions ?? []) add('function', entry.id);
-    }
-    const focusKind =
-      selection?.kind === 'fn' ? 'function' : selection?.kind ?? null;
-    if (focusKind && selection) {
-      for (const annotation of contextAnnotations) {
-        if (annotation.targetKind === focusKind && annotation.targetId === selection.id) {
-          add('annotation', annotation.id);
-        }
-      }
-    }
-    // The current view and project frame the focus; explicit selection stays first.
-    if (view) add('view', view);
-    if (scope) add('project', scope.id);
-    return picked;
-  }, [
-    contextCandidates,
-    contextTypes,
-    contextAnnotations,
-    selection,
-    schemas,
-    drafts,
-    graph,
-    view,
-    scope,
-  ]);
+  const focusCandidates = useMemo<ContextCandidate[]>(
+    () =>
+      buildFocusCandidates({
+        contextCandidates,
+        contextTypes,
+        contextAnnotations,
+        selection,
+        schemas,
+        drafts,
+        graph,
+        view,
+        scope,
+      }),
+    [contextCandidates, contextTypes, contextAnnotations, selection, schemas, drafts, graph, view, scope]
+  );
 
   const addContextRef = useCallback(
     (ref: ContextRef): boolean => {
@@ -1432,6 +1264,9 @@ export function AssistantProvider({
           addContextRef({ kind: 'skill', id: skill.id });
           break;
         }
+        case 'compact':
+          void askRef.current('/compact');
+          break;
         default:
           setError(`Unknown slash command: /${command}`);
       }
@@ -1450,6 +1285,7 @@ export function AssistantProvider({
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || configured === false || !scope) return;
+      const compactCommand = isCompactCommandText(trimmed);
       const workbenchNote = workbenchContextNote();
       const activeMentions = mentions;
       const activeQuotes = quotedRanges;
@@ -1511,13 +1347,14 @@ export function AssistantProvider({
         agentLoop: true,
         mode,
         access,
+        ...(compactCommand ? { command: 'compact' } : {}),
         ...(image ? { image } : {}),
         ...(terminalDigest ? { terminalDigest } : {}),
         ...(reply ? { replyToSeq: reply.seq } : {}),
         ...(reply ? { replySnippet: replySnippet(reply.content, 400) } : {}),
         ...(screenSnapshot && !workbenchNote ? { screenSnapshot } : {}),
       };
-      if (busy || hasStreamingTurn || remoteBusy) {
+      if (busy || hasStreamingTurn || remoteBusy || (compactCommand && pending.length > 0)) {
         setQuestion('');
         setMentions([]);
         setInclude([]);
@@ -1552,20 +1389,22 @@ export function AssistantProvider({
       askGeneration.current += 1;
       const generation = askGeneration.current;
 
-      const userTurnId = ++turnSeq.current;
-      setTurns((previous) => [
-        ...previous,
-        {
-          id: userTurnId,
-          role: 'user',
-          content: trimmed,
-          mentions: activeMentions,
-          ...(reply
-            ? { replyTo: { seq: reply.seq, snippet: replySnippet(reply.content, 400) } }
-            : {}),
-          ...(image ? { viewport: true } : {}),
-        },
-      ]);
+      const userTurnId = compactCommand ? 0 : ++turnSeq.current;
+      if (!compactCommand) {
+        setTurns((previous) => [
+          ...previous,
+          {
+            id: userTurnId,
+            role: 'user',
+            content: trimmed,
+            mentions: activeMentions,
+            ...(reply
+              ? { replyTo: { seq: reply.seq, snippet: replySnippet(reply.content, 400) } }
+              : {}),
+            ...(image ? { viewport: true } : {}),
+          },
+        ]);
+      }
       setQuestion('');
       setMentions([]);
       setInclude([]);
@@ -1619,7 +1458,7 @@ export function AssistantProvider({
         assistantSeq =
           typeof response.assistantSeq === 'number' ? response.assistantSeq : undefined;
         const assistantStatus = response.assistantStatus;
-        if (response.ok && response.answer) {
+        if (response.ok && (response.answer || compactCommand)) {
           const chips = hydrateActionChips(response.actions);
           const liveKey = assistantSeq ? `s${assistantSeq}` : '';
           const liveId = liveKey ? liveTurnIds.current.get(liveKey) : undefined;
@@ -1633,7 +1472,7 @@ export function AssistantProvider({
             const nextTurn: Turn = {
               id: assistantTurnId,
               role: 'assistant',
-              content: response.answer as string,
+              content: response.answer ?? '',
               context: response.context,
               ...(assistantSeq ? { seq: assistantSeq } : {}),
               ...(assistantStatus ? { status: assistantStatus } : {}),
@@ -1746,12 +1585,16 @@ export function AssistantProvider({
       setAutoSpeak,
       agentFocus,
       replyTo,
+      pending.length,
       screenSnapshot,
       projectKey,
       refreshScopeEvents,
       rehydrateSession,
     ]
   );
+  useEffect(() => {
+    askRef.current = ask;
+  }, [ask]);
 
   /** Stop is a user gesture, not an error: cancel the server turn and free the composer. */
   const stop = useCallback(() => {

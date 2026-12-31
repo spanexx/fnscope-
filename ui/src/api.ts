@@ -86,6 +86,17 @@ import type {
 import { normalizeDraftRecord } from './drafts/index';
 import { normalizeTurnId, normalizeTurnStatus } from './assistant/turns';
 import { normalizeToolMode } from './assistant/toolMode';
+import {
+  normalizeAutoCompaction,
+  normalizeCompactionBuffer,
+  normalizeCompactionKeepTokens,
+  normalizeContextWindow,
+} from './assistant/compactionFormat';
+import {
+  normalizeSessionPendingInput,
+  normalizeSessionPendingList,
+} from './assistant/sessionInbox';
+export { normalizeSessionPendingInput, normalizeSessionPendingList } from './assistant/sessionInbox';
 import { normalizeGeneratePlan, type GeneratePlan } from './blueprints/codegen';
 import { normalizeSchemaLinks, type FunctionSchemaLink } from './schemas/schemaLinks';
 import { normalizeSchemaRecord } from './schemas/schema';
@@ -950,6 +961,10 @@ export function normalizeAiSettings(raw: unknown): AiSettings {
     cliBinary,
     profiles,
     activeProfileId,
+    autoCompaction: normalizeAutoCompaction(value.autoCompaction),
+    compactionBuffer: normalizeCompactionBuffer(value.compactionBuffer),
+    compactionKeepTokens: normalizeCompactionKeepTokens(value.compactionKeepTokens),
+    contextWindow: normalizeContextWindow(value.contextWindow),
     ...(cliReason ? { cliReason } : {}),
   };
 }
@@ -1166,32 +1181,6 @@ function sessionInboxUrl(scope: ScopeDescriptor): string {
     throw new Error('assistant inbox is unavailable in compatibility mode');
   }
   return `${assistantUrl(scope)}/inbox`;
-}
-
-/** Validates one pending inbox row from the session snapshot or inbox route. */
-export function normalizeSessionPendingInput(raw: unknown): SessionPendingInput | null {
-  if (!isRecord(raw)) return null;
-  const id = asString(raw.id).trim();
-  const seq = asNumber(raw.seq, 0);
-  const textValue = asString(raw.text).trim();
-  if (!id || !textValue) return null;
-  const delivery = raw.delivery === 'steer' ? 'steer' : 'queue';
-  return {
-    id,
-    seq,
-    delivery,
-    text: textValue,
-    createdAt: asString(raw.createdAt),
-  };
-}
-
-/** Validates and orders pending inbox rows oldest-first. */
-export function normalizeSessionPendingList(raw: unknown): SessionPendingInput[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map(normalizeSessionPendingInput)
-    .filter((item): item is SessionPendingInput => item !== null)
-    .sort((left, right) => left.seq - right.seq);
 }
 
 /** Admits a human prompt while a turn is active. */
@@ -2047,6 +2036,10 @@ function normalizeAssistantSessionView(raw: unknown): AssistantSessionView | nul
     updatedAt: asString(raw.updatedAt),
     compactionMode: asString(raw.compactionMode, 'deterministic'),
     tokenCeiling: asNumber(raw.tokenCeiling, 200000),
+    autoCompaction: normalizeAutoCompaction(raw.autoCompaction),
+    compactionBuffer: normalizeCompactionBuffer(raw.compactionBuffer),
+    compactionKeepTokens: normalizeCompactionKeepTokens(raw.compactionKeepTokens),
+    contextWindow: normalizeContextWindow(raw.contextWindow),
     focusSeq: asNumber(raw.focusSeq, 0),
     cultureNotes: asString(raw.cultureNotes),
   };
@@ -2152,6 +2145,9 @@ export async function saveAssistantSessionSettings(
   settings: {
     tokenCeiling: AssistantTokenCeiling;
     compactionMode: AssistantCompactionMode;
+    autoCompaction?: boolean;
+    compactionBuffer?: string;
+    compactionKeepTokens?: number;
   },
   signal?: AbortSignal
 ): Promise<AssistantSessionResponse> {
