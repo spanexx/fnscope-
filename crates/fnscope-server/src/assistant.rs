@@ -31,7 +31,6 @@ pub const MAX_QUESTION_CHARS: usize = 50_000;
 pub const MAX_IMAGE_CHARS: usize = 2_800_000;
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
-
 /// One chat turn sent by the browser.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +40,6 @@ pub struct AssistantMessage {
     /// Message text.
     pub content: String,
 }
-
 /// Request body of the assistant route.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,7 +105,6 @@ pub struct AssistantRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
 }
-
 /// Canvas view ids accepted in a browser screen snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -120,7 +117,6 @@ pub enum ScreenView {
     /// Node view.
     Node,
 }
-
 impl ScreenView {
     /// Lowercase wire name.
     pub fn as_str(self) -> &'static str {
@@ -133,7 +129,6 @@ impl ScreenView {
         }
     }
 }
-
 /// Palette names accepted in a screen snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -143,7 +138,6 @@ pub enum ScreenTheme {
     /// Dark graphite palette.
     Graphite,
 }
-
 /// Panel dock modes accepted in a screen snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -155,7 +149,6 @@ pub enum ScreenPanelMode {
     /// Detached into its own window.
     Window,
 }
-
 /// Active terminal tab accepted in a screen snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -165,7 +158,6 @@ pub enum ScreenTerminalTab {
     /// Interactive PTY session.
     Pty,
 }
-
 /// Invoke mode accepted in a screen snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -175,7 +167,6 @@ pub enum ScreenInvokeMode {
     /// Live runtime invocation.
     Live,
 }
-
 /// Scope boundary level accepted in a screen snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -191,7 +182,6 @@ pub enum ScreenScopeLevel {
     /// Whole project boundary.
     Project,
 }
-
 impl ScreenScopeLevel {
     /// Lowercase wire name.
     pub fn as_str(self) -> &'static str {
@@ -204,7 +194,6 @@ impl ScreenScopeLevel {
         }
     }
 }
-
 /// One panel entry in a screen snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -214,7 +203,6 @@ pub struct ScreenSnapshotPanel {
     /// Docked, floating or detached window mode.
     pub mode: ScreenPanelMode,
 }
-
 /// Panels block of a screen snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -230,7 +218,6 @@ pub struct ScreenSnapshotPanels {
     /// Breadcrumbs state.
     pub breadcrumbs: ScreenSnapshotPanel,
 }
-
 /// Selection block of a screen snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -246,7 +233,6 @@ pub struct ScreenSnapshotSelection {
     #[serde(default)]
     pub schema_selected_ids: Vec<String>,
 }
-
 /// Scope boundary block of a screen snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -278,7 +264,6 @@ pub struct ScreenSnapshotScope {
     #[serde(default)]
     pub outbound_pins: Option<usize>,
 }
-
 /// Terminal block of a screen snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -291,7 +276,6 @@ pub struct ScreenSnapshotTerminal {
     #[serde(default)]
     pub session_id: Option<String>,
 }
-
 /// Highlight block of a screen snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -312,7 +296,6 @@ pub struct ScreenSnapshotHighlight {
     #[serde(default)]
     pub reason: Option<String>,
 }
-
 /// Typed `ScreenSnapshot` attached to an assistant request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -346,7 +329,6 @@ pub struct ScreenSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
-
 /// Response body of the assistant route.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,7 +375,6 @@ pub struct AssistantResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
 }
-
 /// Session metadata returned by the archive route.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -418,7 +399,6 @@ pub struct AssistantSessionView {
     /// Deterministic index JSON.
     pub culture_notes: String,
 }
-
 /// One archived turn as the browser hydrates it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -460,7 +440,6 @@ pub struct AssistantMessageView {
     /// Creation instant.
     pub created_at: String,
 }
-
 /// One pending human input in a session's queue/steer inbox.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -476,7 +455,6 @@ pub struct SessionPendingView {
     /// Admission instant.
     pub created_at: String,
 }
-
 /// Body of the session GET/reset routes.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -489,7 +467,6 @@ pub struct AssistantSessionResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<SessionPendingView>,
 }
-
 impl From<&fnscope_store::AssistantSession> for AssistantSessionView {
     fn from(session: &fnscope_store::AssistantSession) -> Self {
         Self {
@@ -505,7 +482,6 @@ impl From<&fnscope_store::AssistantSession> for AssistantSessionView {
         }
     }
 }
-
 impl From<&fnscope_store::AssistantMessage> for AssistantMessageView {
     fn from(message: &fnscope_store::AssistantMessage) -> Self {
         Self {
@@ -532,7 +508,6 @@ impl From<&fnscope_store::AssistantMessage> for AssistantMessageView {
         }
     }
 }
-
 /// Resolves the boundary named by a typed screen snapshot.
 ///
 /// The snapshot comes from the browser and is untrusted, so it only shapes
@@ -558,7 +533,6 @@ pub fn snapshot_boundary(
     .find(|target| !target.is_empty())?;
     fnscope_core::resolve_boundary(graph, level, target).ok()
 }
-
 /// Builds the first system message; it is never user-editable.
 pub fn system_prompt() -> &'static str {
     "You are fnscope's local function explainer and workspace operator. Use only the supplied \
@@ -593,7 +567,6 @@ pub fn system_prompt() -> &'static str {
      when live:true. In the API workbench use the api.* tools instead of shell curl; they change \
      the same saved workbench records."
 }
-
 /// Validates a browser data URL before it reaches the provider.
 pub fn validate_image_data_url(image: &str) -> Result<&str, String> {
     if image.len() > MAX_IMAGE_CHARS {
@@ -609,7 +582,6 @@ pub fn validate_image_data_url(image: &str) -> Result<&str, String> {
     }
     Ok(image)
 }
-
 /// Builds the OpenAI-compatible message list. Text-only turns keep the string
 /// content shape; an image turn uses the content-part array.
 ///
@@ -625,7 +597,6 @@ pub(crate) fn build_messages(
     let images: Vec<&str> = image.into_iter().collect();
     build_messages_with_images(system, history, prompt, &images)
 }
-
 /// Builds one multimodal message list with every image on the final user turn.
 ///
 /// Tool-captured images are deliberately attached to the user message rather
@@ -668,7 +639,6 @@ pub(crate) fn build_messages_with_images(
     });
     messages
 }
-
 /// Enough room for a prose answer plus a tool fence; the old 800 truncated plans.
 /// Output ceiling for one model call.
 ///
@@ -677,14 +647,12 @@ pub(crate) fn build_messages_with_images(
 /// the high tier OpenCode uses for these models; `FNSCOPE_MAX_OUTPUT_TOKENS`
 /// lowers it for providers with smaller output limits.
 const MAX_ANSWER_TOKENS: u32 = 32_000;
-
 /// Parses an optional output-limit override, falling back to the 32k default.
 fn parse_output_limit(raw: Option<&str>) -> u32 {
     raw.and_then(|value| value.trim().parse::<u32>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(MAX_ANSWER_TOKENS)
 }
-
 /// Effective output ceiling for this process.
 fn max_answer_tokens() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -692,7 +660,6 @@ fn max_answer_tokens() -> u32 {
         parse_output_limit(std::env::var("FNSCOPE_MAX_OUTPUT_TOKENS").ok().as_deref())
     })
 }
-
 /// One native tool call returned by a provider.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeToolCall {
@@ -703,7 +670,6 @@ pub struct NativeToolCall {
     /// Parsed JSON arguments.
     pub arguments: serde_json::Value,
 }
-
 /// Provider reply: prose plus optional reasoning, and optional tool calls.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BackendReply {
@@ -719,7 +685,6 @@ pub enum BackendReply {
         calls: Vec<NativeToolCall>,
     },
 }
-
 /// Exact error a backend without native message replay returns.
 ///
 /// Callers compare against it to fall back to the flattened transcript path
@@ -743,6 +708,15 @@ pub trait AssistantBackend: Send + Sync {
 
     /// Model and token usage of the most recent call, when the backend reports it.
     fn last_usage(&self) -> Option<BackendUsage> {
+        None
+    }
+
+    /// Returns an isolated clone for small classifier calls, when supported.
+    ///
+    /// Running a progress check on the same backend instance would overwrite
+    /// its shared usage slot; providers that can clone cheaply override this so
+    /// the main turn's token/model bookkeeping stays untouched.
+    fn classifier_backend(&self) -> Option<std::sync::Arc<dyn AssistantBackend>> {
         None
     }
 
@@ -1268,6 +1242,24 @@ impl AssistantBackend for OpenAiAssistant {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    fn classifier_backend(&self) -> Option<std::sync::Arc<dyn AssistantBackend>> {
+        Some(std::sync::Arc::new(Self {
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            model: self.model.clone(),
+            thinking: self.thinking.clone(),
+            session_id: self.session_id.clone(),
+            agent: self.agent.clone(),
+            usage: std::sync::Mutex::new(None),
+            max_output_tokens: std::sync::atomic::AtomicU32::new(
+                self.max_output_tokens.load(Ordering::Relaxed),
+            ),
+            use_max_completion_tokens: std::sync::atomic::AtomicBool::new(
+                self.use_max_completion_tokens.load(Ordering::Relaxed),
+            ),
+        }))
     }
 
     fn answer_with_tools(

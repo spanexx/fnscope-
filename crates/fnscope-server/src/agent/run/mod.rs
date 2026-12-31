@@ -41,7 +41,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-
 /// Everything one turn needs from the already-built assistant layers.
 pub struct TurnInput {
     /// Shared store that owns the scope and messages.
@@ -297,7 +296,7 @@ pub(crate) fn execute_scope_with_ui(
         store: Arc::clone(store),
         project_scope_id: project_scope_id.clone(),
         session_id: session_id.to_owned(),
-        turn_id,
+        turn_id: turn_id.clone(),
         scope_id: scope_id.to_owned(),
         subagent: (!read_only && !scope_id.contains('.')).then(|| {
             Arc::new(crate::agent::subagents::SubagentRuntime {
@@ -313,7 +312,7 @@ pub(crate) fn execute_scope_with_ui(
                 access: access.to_owned(),
                 parent_seq: assistant_seq,
                 parent_session_id: session_id.to_owned(),
-                project_scope_id,
+                project_scope_id: project_scope_id.clone(),
             })
         }),
     };
@@ -372,6 +371,15 @@ pub(crate) fn execute_scope_with_ui(
             "image": image.is_some(),
         })),
     );
+    let mut watcher = crate::agent::step_guard::watcher_for_turn(
+        Arc::clone(&backend),
+        Some(Arc::clone(&tracer)),
+        project_scope_id,
+        session_id.to_owned(),
+        scope_id.to_owned(),
+        turn_id,
+        !annotation_turn && !read_only && !scope_id.contains('.'),
+    );
     #[rustfmt::skip]
     let mut model = FenceModel::new(backend, system, history, context, image, Arc::clone(&usage)).with_workspace_root(root.to_path_buf()).with_tracer(Arc::clone(&tracer)).with_cancel(cancel.clone());
     let mut sink = StoreSink {
@@ -381,7 +389,7 @@ pub(crate) fn execute_scope_with_ui(
         error: None,
         wrote: false,
     };
-    let outcome = controller::run(
+    let outcome = controller::run_with_guard(
         scope_id,
         assistant_seq,
         mode,
@@ -396,6 +404,9 @@ pub(crate) fn execute_scope_with_ui(
             initial_tasks,
             ..ControllerConfig::default()
         },
+        watcher
+            .as_mut()
+            .map(|guard| guard as &mut dyn fnscope_agent::controller::StepLimitGuard),
     );
     if let Some(error) = sink.error {
         anyhow::bail!("could not persist an agent event: {error}");

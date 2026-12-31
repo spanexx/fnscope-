@@ -2,7 +2,7 @@
 # Tracked legacy debt only: new files must stay <=450 lines and domain code
 # belongs under its own module, not ui/src/lib. Tighten/remove entries as waves land.
 apps/desktop/src-tauri/src/terminal.rs	923	size
-crates/fnscope-agent/src/controller/mod.rs	816	size
+crates/fnscope-agent/src/controller/mod.rs	805	size
 crates/fnscope-agent/src/controller/tests.rs	1529	size
 crates/fnscope-agent/src/flow.rs	1143	size
 crates/fnscope-agent/src/tool.rs	1479	size
@@ -29,9 +29,9 @@ ui/src/App.tsx	3466	size
 ui/src/assistant/agentEvents.ts	620	size
 ui/src/assistant/AssistantComposer.tsx	763	size
 ui/src/assistant/AssistantHeader.tsx	580	size
-ui/src/assistant/AssistantPanel.tsx	1757	size
+ui/src/assistant/AssistantPanel.tsx	1756	size
 ui/src/assistant/AssistantProvider.tsx	2012	size
-ui/src/assistant/AssistantStream.tsx	1068	size
+ui/src/assistant/AssistantStream.tsx	1065	size
 ui/src/assistant/BlueprintIssuesModal.tsx	642	size
 ui/src/assistant/exportSession.ts	516	size
 ui/src/assistant/LiveOperatorHud.tsx	528	size
@@ -54,7 +54,7 @@ crates/fnscope-server/src/agent/opencode.rs	6067	size
 crates/fnscope-server/src/agent/permission.rs	1086	size
 crates/fnscope-server/src/agent/tools/goal.rs	1181	size
 crates/fnscope-server/src/ai_settings.rs	1350	size
-crates/fnscope-server/src/assistant.rs	3023	size
+crates/fnscope-server/src/assistant.rs	3015	size
 crates/fnscope-server/src/lib.rs	931	size
 crates/fnscope-server/src/runner/node.rs	880	size
 crates/fnscope-server/src/runner/python.rs	770	size

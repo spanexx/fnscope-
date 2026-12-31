@@ -1,0 +1,76 @@
+Status: Locked
+Pack: step-limit-watcher
+Date: 2026-12-31
+Owner: orchestrator
+
+# GRILL - autonomous step-limit watcher with user Continue
+
+Source: user request "replace the hard 24-step stop with an autonomous underground
+watcher that catches the step-limit event and asks an LLM yes/no whether to keep
+going; YES continues the same turn automatically, NO must not seal or restart
+from scratch but show a visible Continue button; document it as a black-box
+module/skill contract and guard the loopholes."
+
+## Locked decisions
+
+[user decision] The controller reviews progress at each soft chunk boundary (24
+steps by default) through a `StepLimitGuard`; YES extends the same turn and
+transcript automatically, NO pauses the same turn and shows a Continue button.
+WHY: the old 24-step stop was a hard wall that ended useful work and restarted
+nothing; the user wants an autonomous helper that catches the boundary and lets
+the same work continue, with a human decision when the helper is unsure.
+SOURCE: user request and the pure `step_guard` module contract.
+
+[user decision] A NO decision never seals or starts a fresh ask; it pauses the
+running controller loop and a Continue click resumes the same transcript.
+WHY: restarting from scratch loses tool observations and forces the user to
+repeat the prompt; pausing keeps the live scope and turn intact.
+SOURCE: user request "do NOT seal/restart from scratch; show a visible Continue
+button" and the turn-cancellation precedent that a scope stays owned by one turn.
+
+[agent decision] Automatic continuation is bounded by three auto-continues and a
+hard total cap of 192 steps; deterministic cancel, loop, repeat, no-progress and
+auto-budget vetoes override every classifier YES.
+WHY: an LLM classifier can be wrong or biased, and an unbounded auto-continue
+loop burns tokens forever; the user explicitly asked us to note and guard the
+loopholes.
+SOURCE: user request guardrails; `crates/fnscope-agent/src/controller/step_guard.rs`.
+
+[agent decision] Classifier replies must be strict YES/NO or a JSON boolean;
+empty, malformed, failed or timed-out checks fail closed to AskUser.
+WHY: failing open would auto-continue on provider garbage; AskUser is the safe
+state where the user sees the reason and decides.
+SOURCE: user request fail-closed guardrail; `parse_classifier_reply`.
+
+[agent decision] The Continue route is
+`POST /api/scopes/{id}/assistant/step-limit/continue`; it signals exactly one
+wait slot keyed by project, session, execution scope and turn, answers 404 when
+no waiter is active, and waits are bounded to 10 minutes.
+WHY: stale clicks, concurrent projects/sessions and a user who never clicks
+must not leak waiters, resume the wrong turn or leave a scope spinning forever.
+SOURCE: user request wait registry/Continue route; `StepLimitRegistry` and
+`StepLimitWatcher`.
+
+[agent decision] The server constructs the watcher only for built-in main
+assistant turns; read-only, annotation and child/delegated scopes keep the old
+bounded loop.
+WHY: child and annotation turns are not driven by the user's Continue button and
+must not pause a parent or show a dead card; read-only exposes no mutations.
+SOURCE: user request "construct only for built-in assistant turns"; server
+`watcher_for_turn`.
+
+## Out of scope
+
+- Cancelling an in-flight provider HTTP call (the controller observes cancel at
+  the next boundary and the bounded wait is cancel-aware).
+- Persisting pending waiters across a server restart (an in-memory waiter is
+  intentionally lost; a restart seals the interrupted scope through recovery).
+- Changing the existing no-guard `controller::run` behavior or its tests.
+- Auto-resuming child sub-agent scopes or annotation turns.
+
+## Gate
+
+No open questions. The feature is additive: pure policy in fnscope-agent,
+server watcher/registry/route in fnscope-server, UI notice in ui/src/assistant,
+and black-box documentation under docs/features/step-limit-watcher and
+docs/concepts/step-limit-watcher.md.

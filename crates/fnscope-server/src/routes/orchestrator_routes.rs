@@ -37,6 +37,7 @@ pub(crate) fn kernel_router() -> Router<Arc<AppState>> {
         )
         .route("/api/waits/event", post(publish_wait_event))
         .merge(super::question_routes::router())
+        .merge(super::step_limit_routes::router())
 }
 
 #[derive(Deserialize)]

@@ -5,25 +5,27 @@
 
 mod contract;
 mod discovery;
+mod flow_call;
 mod guard;
 mod labels;
 mod observers;
 mod outcome;
 mod parallel;
+mod run_entry;
+pub mod step_guard;
+mod step_limit_boundary;
 mod tasks;
+mod thought;
 mod ui_actions;
 
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
+mod step_guard_policy_tests;
+#[cfg(test)]
+mod step_guard_tests;
+#[cfg(test)]
 mod tests;
-
-pub use contract::{
-    AgentModel, CancelToken, ControllerConfig, ControllerOutcome, EventSink, ModelReply,
-    SealingReason, TranscriptMessage,
-};
-pub use labels::describe_action;
-pub(crate) use tasks::parse_tasks;
 
 use crate::diagnostics::Diagnostics;
 use crate::events::{args_preview, AgentEvent, TaskItem};
@@ -31,78 +33,37 @@ use crate::flow::{run_flow, FlowRunArgs, FLOW_TOOL_NAME};
 use crate::permission::PermissionGate;
 use crate::tool::{ToolDispatcher, ToolObservation};
 use crate::tools::{ToolCall, ToolRegistry};
+pub use contract::{
+    AgentModel, CancelToken, ControllerConfig, ControllerOutcome, EventSink, ModelReply,
+    SealingReason, TranscriptMessage,
+};
 use discovery::{core_tools, discover_schemas};
+use flow_call::execute_flow_call;
 use guard::{alternating, call_signature, trailing_repeat};
+pub use labels::describe_action;
 #[cfg(test)]
 use labels::describe_permission;
 use labels::{invalidated_paths, is_workspace_mutation, thought_summary};
 use observers::{ControllerObserver, FlowControllerObserver};
-use serde_json::{json, Value};
-use std::time::Instant;
-use tasks::with_tasks;
-use ui_actions::{normalize_ui_call, validate_ui_call};
-
-/// Runs the special `flow.run` control tool through the same validation,
-/// permission gate and nested dispatcher as every other tool step.
-fn execute_flow_call<S: EventSink>(
-    scope_id: &str,
-    call: &ToolCall,
-    registry: &ToolRegistry,
-    gate: &mut dyn PermissionGate,
-    sink: &mut S,
-    args_preview_chars: usize,
-) -> ToolObservation {
-    let started = Instant::now();
-    let parsed = match serde_json::from_value::<FlowRunArgs>(call.args.clone()) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            return ToolObservation::failed(call, "validation", format!("{}: {error}", call.name))
-        }
-    };
-    let authorized = {
-        let mut observer = FlowControllerObserver {
-            sink,
-            args_preview_chars,
-        };
-        let mut dispatcher =
-            ToolDispatcher::new(registry, gate, &mut observer).with_scope(scope_id);
-        dispatcher.authorize_custom(call)
-    };
-    if let Err(observation) = authorized {
-        return observation;
-    }
-    sink.emit(AgentEvent::ActionStarted {
-        call_id: call.id.clone(),
-        label: describe_action(call),
-    });
-    let outcome = {
-        let mut observer = FlowControllerObserver {
-            sink,
-            args_preview_chars,
-        };
-        let mut execute_step = |step_call: &ToolCall| -> ToolObservation {
-            let mut dispatcher =
-                ToolDispatcher::new(registry, gate, &mut observer).with_scope(scope_id);
-            dispatcher.dispatch(step_call)
-        };
-        run_flow(&parsed, &call.id, &mut execute_step)
-    };
-    ToolObservation::from_result_in_scope(
-        call,
-        outcome.result,
-        started.elapsed(),
-        crate::tool::ToolOrigin::Backend,
-        scope_id,
-    )
-}
-
 pub use outcome::looks_like_raw_tool_trace;
 use outcome::{
-    cancelled, finish, nudge_announced_intent, nudge_open_tasks, seal_final_error,
+    cancelled, finish, nudge_announced_intent, nudge_open_tasks, seal_final_error, seal_step_limit,
     MAX_EMPTY_REPLY_RETRIES, MAX_RAW_TOOL_TRACE_RETRIES,
 };
-
-pub fn run<M: AgentModel, S: EventSink>(
+pub use run_entry::{run, run_with_guard};
+use serde_json::{json, Value};
+use std::time::Instant;
+pub use step_guard::{
+    build_report, decision_label, decision_reason, enforce_decision, parse_classifier_reply,
+    StepLimitDecision, StepLimitGuard, StepLimitReport,
+};
+use step_limit_boundary::{review_boundary, BoundaryAction};
+pub(crate) use tasks::parse_tasks;
+use tasks::with_tasks;
+use thought::complete_thought;
+use ui_actions::{normalize_ui_call, validate_ui_call};
+#[allow(clippy::too_many_arguments)]
+fn run_loop<M: AgentModel, S: EventSink>(
     scope_id: &str,
     assistant_seq: i64,
     mode: &str,
@@ -113,7 +74,9 @@ pub fn run<M: AgentModel, S: EventSink>(
     sink: &mut S,
     diagnostics: &mut dyn Diagnostics,
     config: &ControllerConfig,
+    mut guard: Option<&mut dyn StepLimitGuard>,
 ) -> ControllerOutcome {
+    let turn_started = Instant::now();
     sink.emit(AgentEvent::ScopeOpened {
         scope_id: scope_id.to_owned(),
         assistant_seq,
@@ -133,14 +96,55 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut raw_trace_retries = 0u32;
     let mut pending_task_nudges = 0u32;
     let mut announced_intent_nudges = 0u32;
-    for step in 1..=config.max_steps.max(1) {
+    let soft_limit = config.max_steps.max(1);
+    let mut chunk_limit = soft_limit;
+    let mut auto_continues = 0usize;
+    let mut step = 0usize;
+    loop {
+        step += 1;
+        if step > chunk_limit {
+            let Some(active) = guard.as_mut() else {
+                break;
+            };
+            let steps_used = chunk_limit;
+            if config.cancel.is_cancelled() {
+                return finish(sink, cancelled(transcript, steps_used, last_text.clone()));
+            }
+            let report = build_report(
+                steps_used,
+                soft_limit,
+                auto_continues,
+                &signatures,
+                &tasks,
+                &last_text,
+                Some(turn_started.elapsed().as_millis() as u64),
+                config.cancel.is_cancelled(),
+                config.alternating_threshold,
+            );
+            let action = review_boundary(
+                sink,
+                &mut **active,
+                &report,
+                scope_id,
+                soft_limit,
+                &mut chunk_limit,
+                &mut auto_continues,
+                &config.cancel,
+            );
+            if matches!(action, BoundaryAction::Seal) {
+                if config.cancel.is_cancelled() {
+                    return finish(sink, cancelled(transcript, steps_used, last_text.clone()));
+                }
+                return seal_step_limit(sink, transcript, last_text, steps_used);
+            }
+        }
         // A cancel between steps must stop before another model call is paid for.
         if config.cancel.is_cancelled() {
             return finish(sink, cancelled(transcript, step - 1, last_text.clone()));
         }
         sink.emit(AgentEvent::StepStarted {
             step,
-            max_steps: config.max_steps,
+            max_steps: chunk_limit,
         });
         sink.emit(AgentEvent::ThoughtStarted { step });
         let thought_started = Instant::now();
@@ -439,7 +443,6 @@ pub fn run<M: AgentModel, S: EventSink>(
             );
             continue;
         }
-
         for mut call in calls {
             // Cancellation between calls stops the batch without proposing more work.
             if config.cancel.is_cancelled() {
@@ -784,7 +787,6 @@ pub fn run<M: AgentModel, S: EventSink>(
             signatures.push(call_signature(&call, &outcome_label));
         }
     }
-
     let answer = last_text;
     if !answer.trim().is_empty() {
         sink.emit(AgentEvent::FinalReply {
@@ -800,17 +802,4 @@ pub fn run<M: AgentModel, S: EventSink>(
             transcript,
         },
     )
-}
-
-/// Picks the complete reasoning for one step without collapsing whitespace.
-///
-/// Provider reasoning wins when present; otherwise the streamed fragments are
-/// kept verbatim so a non-streaming or prose-only reply still persists its full text.
-fn complete_thought(reasoning: Option<&str>, streamed: &str, text: &str, fallback: &str) -> String {
-    reasoning
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| (!streamed.trim().is_empty()).then(|| streamed.to_owned()))
-        .or_else(|| (!text.trim().is_empty()).then(|| text.to_owned()))
-        .unwrap_or_else(|| fallback.to_owned())
 }

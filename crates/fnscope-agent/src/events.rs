@@ -199,6 +199,54 @@ pub enum AgentEvent {
     CompactionFailed { reason: String, error: String },
     /// The assistant's human-readable reply, outside the scope.
     FinalReply { content: String },
+    /// A soft step boundary was reached and the watcher is reviewing progress.
+    StepLimitReached {
+        step: usize,
+        limit: usize,
+        #[serde(rename = "softChunk")]
+        soft_chunk: usize,
+        decision: String,
+        reason: String,
+        #[serde(rename = "autoContinues")]
+        auto_continues: usize,
+        #[serde(rename = "autoCap")]
+        auto_cap: usize,
+        #[serde(rename = "hardLimit")]
+        hard_limit: usize,
+    },
+    /// The watcher extended the current turn by another soft chunk.
+    StepLimitContinued {
+        step: usize,
+        limit: usize,
+        #[serde(rename = "softChunk")]
+        soft_chunk: usize,
+        decision: String,
+        reason: String,
+        automatic: bool,
+        #[serde(rename = "autoContinues")]
+        auto_continues: usize,
+        #[serde(rename = "autoCap")]
+        auto_cap: usize,
+        #[serde(rename = "hardLimit")]
+        hard_limit: usize,
+    },
+    /// The turn paused at a step boundary for user confirmation or hard stop.
+    StepLimitPaused {
+        #[serde(rename = "scopeId")]
+        scope_id: String,
+        step: usize,
+        limit: usize,
+        #[serde(rename = "softChunk")]
+        soft_chunk: usize,
+        decision: String,
+        reason: String,
+        #[serde(rename = "autoContinues")]
+        auto_continues: usize,
+        #[serde(rename = "autoCap")]
+        auto_cap: usize,
+        #[serde(rename = "hardLimit")]
+        hard_limit: usize,
+    },
 }
 
 impl AgentEvent {
@@ -229,6 +277,9 @@ impl AgentEvent {
             Self::CompactionCompleted { .. } => "CompactionCompleted",
             Self::CompactionFailed { .. } => "CompactionFailed",
             Self::FinalReply { .. } => "FinalReply",
+            Self::StepLimitReached { .. } => "StepLimitReached",
+            Self::StepLimitContinued { .. } => "StepLimitContinued",
+            Self::StepLimitPaused { .. } => "StepLimitPaused",
         }
     }
 
