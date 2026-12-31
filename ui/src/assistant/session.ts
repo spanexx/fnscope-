@@ -292,7 +292,8 @@ export function hydrateConversation(
     : 0;
   const turns: Turn[] = [];
   let nextId = 0;
-  for (const message of response.messages) {
+  const ordered = [...response.messages].sort((left, right) => left.seq - right.seq);
+  for (const message of ordered) {
     nextId = Math.max(nextId, message.seq + 1);
     if (message.seq <= focusSeq) continue;
     const content =
@@ -425,8 +426,10 @@ export function mergeArchivedTurns(
     if (turn.role === 'user' && !turn.origin) continue;
     present.add(key);
     const addition: Turn = { ...turn, id: allocateId() };
-    const before = next.findIndex((existing) =>
-      typeof existing.seq === 'number' ? existing.seq > seq : true
+    // Ignore unsequenced optimistic turns: a newly archived assistant scope must
+    // land after a just-sent local prompt, never above it.
+    const before = next.findIndex(
+      (existing) => typeof existing.seq === 'number' && existing.seq > seq
     );
     if (before === -1) next = [...next, addition];
     else next = [...next.slice(0, before), addition, ...next.slice(before)];

@@ -74,6 +74,51 @@ export function seedLiveEvents(
   }
 }
 
+/**
+ * Stable timeline order: archived turns follow their durable seq, while
+ * unsequenced optimistic turns keep their slot so a live assistant scope
+ * appended after a prompt can never jump above it.
+ */
+export function orderTurns(turns: readonly Turn[]): Turn[] {
+  if (turns.length < 2) return turns as Turn[];
+  const numbered = turns
+    .map((turn, index) => ({ turn, index }))
+    .filter((entry) => typeof entry.turn.seq === 'number')
+    .sort(
+      (left, right) =>
+        (left.turn.seq as number) - (right.turn.seq as number) ||
+        (left.turn.role === 'user' ? 0 : 1) - (right.turn.role === 'user' ? 0 : 1) ||
+        left.index - right.index
+    )
+    .map((entry) => entry.turn);
+  if (!numbered.length) return turns as Turn[];
+  let cursor = 0;
+  let changed = false;
+  const ordered = turns.map((turn, index) => {
+    if (typeof turn.seq !== 'number') return turn;
+    const next = numbered[cursor++];
+    if (next !== turns[index]) changed = true;
+    return next;
+  });
+  return changed ? ordered : (turns as Turn[]);
+}
+
+/**
+ * Inserts a local optimistic user prompt above any trailing live assistant
+ * scope that arrived before the prompt (scope-first SSE), otherwise appends.
+ */
+export function insertOptimisticUserTurn(previous: readonly Turn[], userTurn: Turn): Turn[] {
+  const next = [...previous];
+  let at = next.length;
+  while (at > 0) {
+    const tail = next[at - 1];
+    if (tail.role === 'assistant' && tail.seq !== undefined && tail.status === 'streaming') at -= 1;
+    else break;
+  }
+  next.splice(at, 0, userTurn);
+  return orderTurns(next);
+}
+
 /** True when a local optimistic row matches the archived/broadcast turn text. */
 function sameLocalTurn(left: Turn, right: Turn): boolean {
   if (left.role !== right.role || typeof left.seq === 'number') return false;
@@ -143,7 +188,7 @@ export function mergeTurnsByIdentity(
   incoming: readonly Turn[],
   allocateId: () => number
 ): Turn[] {
-  if (!incoming.length) return previous as Turn[];
+  if (!incoming.length) return orderTurns(previous);
   const result = [...previous];
   const matched = new Set<Turn>();
   const ordered = [...incoming].sort((left, right) => {
@@ -177,5 +222,5 @@ export function mergeTurnsByIdentity(
       result.push(addition);
     }
   }
-  return result;
+  return orderTurns(result);
 }

@@ -384,9 +384,11 @@ const {
 } = await bundle('src/assistant/compactionFormat.ts', 'compaction-format');
 const {
   appendLiveEvent,
+  insertOptimisticUserTurn,
   mergePendingInputs,
   mergeTurnEvents,
   mergeTurnsByIdentity,
+  orderTurns,
   seedLiveEvents,
 } = await bundle('src/assistant/turnMerge.ts', 'assistant-turn-merge');
 const {
@@ -7390,6 +7392,128 @@ test('detached assistant merges hydration and live SSE turns instead of replacin
   assert.deepEqual(pending.map((item) => item.id), ['a', 'b']);
 });
 
+test('optimistic user prompt stays immediately above its assistant scope in every merge path', () => {
+  const oldUser = { id: 1, role: 'user', content: 'older prompt', seq: 59, status: 'complete' };
+  const oldAssistant = {
+    id: 2,
+    role: 'assistant',
+    content: 'older answer',
+    seq: 60,
+    status: 'complete',
+    events: [],
+  };
+  const optimistic = { id: 3, role: 'user', content: 'fresh prompt' };
+  const liveScope = {
+    id: 4,
+    role: 'assistant',
+    content: '',
+    status: 'streaming',
+    seq: 62,
+    events: [{ seq: 1, kind: 'ScopeOpened', callId: null, payload: {}, createdAt: '' }],
+  };
+
+  // Archived assistant scope discovered before the user prompt gets its seq:
+  // mergeArchivedTurns must append after the unsequenced optimistic prompt.
+  const previous = [oldUser, oldAssistant, optimistic];
+  let nextId = 20;
+  const archived = mergeArchivedTurns(
+    previous,
+    [{ id: 62, role: 'assistant', content: '', seq: 62, status: 'streaming' }],
+    () => ++nextId
+  );
+  assert.deepEqual(archived.map((turn) => [turn.role, turn.seq ?? null]), [
+    ['user', 59],
+    ['assistant', 60],
+    ['user', null],
+    ['assistant', 62],
+  ]);
+
+  // Scope-first SSE: the live assistant row arrives before the optimistic prompt.
+  const scopeFirst = insertOptimisticUserTurn([oldUser, oldAssistant, liveScope], optimistic);
+  assert.deepEqual(scopeFirst.map((turn) => [turn.role, turn.seq ?? null]), [
+    ['user', 59],
+    ['assistant', 60],
+    ['user', null],
+    ['assistant', 62],
+  ]);
+
+  // The ask response then numbers the prompt; numeric seq order keeps it above s62.
+  const numbered = orderTurns(
+    scopeFirst.map((turn) => (turn.id === 3 ? { ...turn, seq: 61 } : turn))
+  );
+  assert.deepEqual(numbered.map((turn) => [turn.role, turn.seq]), [
+    ['user', 59],
+    ['assistant', 60],
+    ['user', 61],
+    ['assistant', 62],
+  ]);
+
+  // Hydration/window sync reconciles the same rows and repairs an inverted pair.
+  const inverted = [
+    oldUser,
+    oldAssistant,
+    { ...liveScope, id: 9, status: 'complete', content: 'final' },
+    { ...optimistic, id: 8, seq: 61, status: 'complete' },
+  ];
+  const synced = mergeTurnsByIdentity(
+    inverted,
+    [
+      { ...optimistic, id: 1, seq: 61, status: 'complete' },
+      { ...liveScope, id: 2, status: 'complete', content: 'final' },
+    ],
+    () => 99
+  );
+  assert.deepEqual(synced.map((turn) => [turn.role, turn.seq]), [
+    ['user', 59],
+    ['assistant', 60],
+    ['user', 61],
+    ['assistant', 62],
+  ]);
+
+  // Multiple turns keep numbered history intact while a new optimistic tail stays last.
+  const multiple = orderTurns([
+    oldAssistant,
+    oldUser,
+    { id: 5, role: 'user', content: 'second prompt', seq: 63, status: 'complete' },
+    { id: 6, role: 'assistant', content: 'second answer', seq: 64, status: 'complete' },
+    optimistic,
+  ]);
+  assert.deepEqual(multiple.map((turn) => [turn.role, turn.seq ?? null]), [
+    ['user', 59],
+    ['assistant', 60],
+    ['user', 63],
+    ['assistant', 64],
+    ['user', null],
+  ]);
+
+  // Window snapshots normalize order at the channel boundary.
+  const snapshot = normalizeAssistantSnapshot({
+    scopeKey: 'project-1',
+    sessionId: null,
+    turns: [oldAssistant, oldUser],
+    pending: [],
+    busy: false,
+    stamp: 1,
+  });
+  assert.deepEqual(snapshot.turns.map((turn) => turn.seq), [59, 60]);
+
+  // Source assertions: provider and panel use the deterministic order helper.
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  const session = read('src/assistant/session.ts');
+  const windowSync = read('src/assistant/windowSync.ts');
+  assert.match(provider, /insertOptimisticUserTurn\(previous, optimisticUser\)/);
+  assert.match(provider, /orderTurns\(\[\s*\.\.\.previous,/);
+  assert.match(provider, /return orderTurns\(\[\.\.\.withUser, nextTurn\]\)/);
+  assert.match(provider, /setTurns\(orderTurns\(hydrated\.turns\)\)/);
+  assert.match(panel, /const orderedTurns = useMemo\(\(\) => orderTurns\(turns\), \[turns\]\)/);
+  assert.match(panel, /\{orderedTurns\.map\(\(turn\) => renderTurn\(/);
+  assert.match(session, /typeof existing\.seq === 'number' && existing\.seq > seq/);
+  assert.ok(!session.includes('typeof existing.seq === \'number\' ? existing.seq > seq : true'));
+  assert.match(windowSync, /turns: orderTurns\(turns\)/);
+});
+
 test('assistant window snapshot validation rejects malformed turns and accepts a handoff', () => {
   const snapshot = {
     scopeKey: 'project-1',
@@ -11776,7 +11900,7 @@ test('composer drafts persist per scope with typed attached context and clear sa
 test('restart recovery card is visible beside the composer and groups duplicate parked rows', () => {
   const panel = readFileSync(join(root, 'src/assistant/AssistantPanel.tsx'), 'utf8');
   const cards = readFileSync(join(root, 'src/assistant/OrchestratorCards.tsx'), 'utf8');
-  const turnsAt = panel.indexOf('turns.map((turn) => renderTurn');
+  const turnsAt = panel.indexOf('.map((turn) => renderTurn');
   const cardAt = panel.indexOf('<SuspendedTurnsCard scope={scope} />');
   const composerAt = panel.indexOf('<AssistantComposer', turnsAt);
   assert.ok(turnsAt > 0 && cardAt > turnsAt, 'recovery card must not render above old turns');

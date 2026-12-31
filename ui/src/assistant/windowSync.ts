@@ -16,6 +16,7 @@ import { nextWorkspaceStamp, shouldAcceptWorkspaceStamp } from '../state/panelSy
 import type { AssistantMention } from './askContext';
 import type { ActionChip } from './actions';
 import type { Turn } from './AssistantProvider';
+import { orderTurns } from './turnMerge';
 
 /** One channel name shared by the main window and the assistant pop-out. */
 export const ASSISTANT_SYNC_CHANNEL = 'fnscope-assistant-sync';
@@ -292,7 +293,7 @@ export function normalizeAssistantSnapshot(value: unknown): AssistantWindowSnaps
   return {
     scopeKey: value.scopeKey.trim(),
     sessionId: value.sessionId as string | null,
-    turns,
+    turns: orderTurns(turns),
     pending,
     busy: value.busy,
     stamp: Math.floor(stamp),

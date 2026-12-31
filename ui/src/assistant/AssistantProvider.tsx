@@ -43,7 +43,7 @@ import { responseTurnId, streamTurnId } from './turns';
 import {
   fetchChildScopes, fetchHydratedSession, type HydratedScopeSession } from './sessionHydration';
 export { fetchChildScopes } from './sessionHydration';
-import { appendLiveEvent, mergePendingInputs, mergeTurnEvents, mergeTurnsByIdentity, seedLiveEvents } from './turnMerge';
+import { appendLiveEvent, insertOptimisticUserTurn, mergePendingInputs, mergeTurnEvents, mergeTurnsByIdentity, orderTurns, seedLiveEvents } from './turnMerge';
 import { useAssistantWindowSync, type AssistantWindowSnapshot } from './windowSync';
 import { activeTerminalDigest } from './terminalDigest';
 import { PANEL_WINDOW } from '../state/panelRecovery';
@@ -536,7 +536,7 @@ export function AssistantProvider({
     if (!hydrated || !settled || askGeneration.current !== generation) return;
     if (projectKeyRef.current !== (target.rootDir || target.id)) return;
     setSessionId(hydrated.sessionId);
-    setTurns(hydrated.turns);
+    setTurns(orderTurns(hydrated.turns));
     setPending(hydrated.pending);
     let hydratedFocus: AgentFocus | null = null;
     for (const turn of hydrated.turns) {
@@ -757,7 +757,7 @@ export function AssistantProvider({
           if (!/^s\d+$/.test(scopeId)) return previous;
           const id = ++turnSeq.current;
           liveTurnIds.current.set(scopeId, id);
-          return [
+          return orderTurns([
             ...previous,
             {
               id,
@@ -767,7 +767,7 @@ export function AssistantProvider({
               seq: Number(scopeId.slice(1)),
               events: mergeTurnEvents(undefined, list) ?? [],
             },
-          ];
+          ]);
         });
       } catch {
         // A malformed frame is ignored; the persisted route remains authoritative.
@@ -1388,19 +1388,17 @@ export function AssistantProvider({
 
       const userTurnId = compactCommand ? 0 : ++turnSeq.current;
       if (!compactCommand) {
-        setTurns((previous) => [
-          ...previous,
-          {
-            id: userTurnId,
-            role: 'user',
-            content: trimmed,
-            mentions: activeMentions,
-            ...(reply
-              ? { replyTo: { seq: reply.seq, snippet: replySnippet(reply.content, 400) } }
-              : {}),
-            ...(image ? { viewport: true } : {}),
-          },
-        ]);
+        const optimisticUser: Turn = {
+          id: userTurnId,
+          role: 'user',
+          content: trimmed,
+          mentions: activeMentions,
+          ...(reply
+            ? { replyTo: { seq: reply.seq, snippet: replySnippet(reply.content, 400) } }
+            : {}),
+          ...(image ? { viewport: true } : {}),
+        };
+        setTurns((previous) => insertOptimisticUserTurn(previous, optimisticUser));
       }
       setQuestion('');
       setMentions([]);
@@ -1483,9 +1481,9 @@ export function AssistantProvider({
               ...(buffered?.length ? { events: buffered } : {}),
             };
             if (liveId && withUser.some((turn) => turn.id === liveId)) {
-              return withUser.map((turn) => (turn.id === liveId ? nextTurn : turn));
+              return orderTurns(withUser.map((turn) => (turn.id === liveId ? nextTurn : turn)));
             }
-            return [...withUser, nextTurn];
+            return orderTurns([...withUser, nextTurn]);
           });
           if (response.wrote) {
             // Server-owned tools changed files; App reloads the graph and keyed views.
@@ -1501,7 +1499,9 @@ export function AssistantProvider({
         }
         if (userSeq) {
           setTurns((previous) =>
-            previous.map((turn) => (turn.id === userTurnId ? { ...turn, seq: userSeq } : turn))
+            orderTurns(
+              previous.map((turn) => (turn.id === userTurnId ? { ...turn, seq: userSeq } : turn))
+            )
           );
         }
         const message = stopError || 'The assistant returned no answer.';
@@ -1833,7 +1833,7 @@ export function AssistantProvider({
       setSessionId(session.session.id);
       setPending(session.pending ?? []);
       const hydrated = hydrateConversation(session);
-      setTurns(hydrated.turns);
+      setTurns(orderTurns(hydrated.turns));
       turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));

@@ -63,6 +63,7 @@ import {
   sessionWatcherId,
 } from './sessionViewer';
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
+import { orderTurns } from './turnMerge';
 import { watcherOriginLabel } from '../watchers';
 import {
   assistantHeaderLabel,
@@ -723,12 +724,11 @@ export default function AssistantPanel({
   }, [open, highlightSeq, turns]);
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
-  const scopes = useMemo(() => executionScopes(turns), [turns]);
+  const orderedTurns = useMemo(() => orderTurns(turns), [turns]);
+  const scopes = useMemo(() => executionScopes(orderedTurns), [orderedTurns]);
   const watcherScopes = useMemo(() => executionScopes(sessionTurns), [sessionTurns]);
   const nonMainSessions = sessions.filter((row) => row.sessionKind !== 'main');
-  const sessionSiblingRows = viewingSession
-    ? sessionSiblings(sessions, viewingSession.id)
-    : [];
+  const sessionSiblingRows = viewingSession ? sessionSiblings(sessions, viewingSession.id) : [];
   const composerLabel = composerContextLabel(fn);
   const latestSeq = latestArchivedSeq(turns);
 
@@ -1217,7 +1217,7 @@ export default function AssistantPanel({
                 </p>
               ) : null}
 
-              {turns.map((turn) => renderTurn(turn, scopes.get(turn.id)))}
+              {orderedTurns.map((turn) => renderTurn(turn, scopes.get(turn.id)))}
 
               {busy &&
               !turns.some(
