@@ -676,7 +676,7 @@ export function AssistantProvider({
   // Live events are persisted first; this feed only accelerates the drawer. A
   // missing SSE route is harmless: hydration and the post-ask fetch still work.
   useEffect(() => {
-    if (!scope || scope.compatibility) return undefined;
+    if (!scope || scope.compatibility || (PANEL_WINDOW && PANEL_WINDOW !== 'assistant')) return undefined;
     let source: EventSource;
     try {
       source = new EventSource(assistantScopeStreamUrl(scope));

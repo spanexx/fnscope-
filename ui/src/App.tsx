@@ -601,11 +601,7 @@ function WorkspaceApp() {
       try {
         const result = await fetchScopeList(controller.signal);
         if (cancelled) return;
-        const initialId = pickInitialScopeId(
-          result.list.scopes,
-          result.list.defaultScope,
-          getUiState().scopeId
-        );
+        const initialId = pickInitialScopeId(result.list.scopes, result.list.defaultScope, PANEL_SCOPE ?? getUiState().scopeId);
         if (!initialId && result.list.scopes.length > 0) {
           throw new Error('The workspace did not list an available scope.');
         }
@@ -1057,7 +1053,7 @@ function WorkspaceApp() {
    * pulse after 3 s. The existing workspace-changed flow stays untouched.
    */
   useEffect(() => {
-    if (!scope || scope.compatibility || typeof EventSource === 'undefined') return;
+    if (PANEL_WINDOW || !scope || scope.compatibility || typeof EventSource === 'undefined') return;
     const source = new EventSource(scopeEventsUrl(scope));
     let disposed = false;
 

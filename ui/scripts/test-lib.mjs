@@ -11223,3 +11223,24 @@ test('status bar renders icon-only Live Operator and Source Control controls', a
     'API workspace trigger renders at the far right'
   );
 });
+
+test('detached panel windows keep SSE streams off the shared HTTP connection pool', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const app = read('src/App.tsx');
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  assert.match(
+    app,
+    /if \(PANEL_WINDOW \|\| !scope \|\| scope\.compatibility \|\| typeof EventSource === 'undefined'\) return;/,
+    'the main-window scope event stream is skipped in panel windows'
+  );
+  assert.match(
+    app,
+    /pickInitialScopeId\(result\.list\.scopes, result\.list\.defaultScope, PANEL_SCOPE \?\? getUiState\(\)\.scopeId\)/,
+    'a detached inspector boots into its URL scope instead of the main window scope'
+  );
+  assert.match(
+    provider,
+    /\(PANEL_WINDOW && PANEL_WINDOW !== 'assistant'\)/,
+    'non-assistant panel windows do not open the assistant SSE feed'
+  );
+});
