@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Waypoints } from 'lucide-react';
 import { ThemeProvider } from '../components/ThemeProvider';
 import { ToastProvider } from '../components/Toast';
+import WebviewGuard from '../components/WebviewGuard';
 import { closePanelWindow, createPanelWindow, focusPanelWindow, isDesktopShell, listPanelWindows } from '../platform/desktop';
 import { API_WORKSPACE_LABEL } from '../state/panelRecovery';
 import ApiWorkbench from './ApiWorkbench';
@@ -98,6 +99,7 @@ export function ApiWorkspaceWindow({ workspace }: { workspace: ApiWorkspaceTarge
   return (
     <ThemeProvider>
       <ToastProvider>
+        <WebviewGuard />
         <ApiWorkspaceAssistant workspace={workspace}>
           <ApiWorkbench
             scopeId={workspace.scopeId}
