@@ -2,7 +2,7 @@
 # Tracked legacy debt only: new files must stay <=450 lines and domain code
 # belongs under its own module, not ui/src/lib. Tighten/remove entries as waves land.
 apps/desktop/src-tauri/src/terminal.rs	923	size
-crates/fnscope-agent/src/controller/mod.rs	818	size
+crates/fnscope-agent/src/controller/mod.rs	816	size
 crates/fnscope-agent/src/controller/tests.rs	1529	size
 crates/fnscope-agent/src/flow.rs	1143	size
 crates/fnscope-agent/src/tool.rs	1479	size
