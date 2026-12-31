@@ -1,18 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  BookOpen,
-  Boxes,
   ChevronDown,
-  FolderOpen,
-  FolderPlus,
-  Layers,
   MessageSquare,
-  Moon,
   PanelLeft,
-  Sun,
-  Target,
-  Terminal,
 } from 'lucide-react';
 import AppMenuBar from './AppMenuBar';
 import BreadcrumbBar from './BreadcrumbBar';
@@ -23,6 +14,7 @@ import BrandMark from './BrandMark';
 import IconButton from './IconButton';
 import OperatorMark from './OperatorMark';
 import ScopeSwitcher from './ScopeSwitcher';
+import ThemeSwitch from './ThemeSwitch';
 import ViewSwitcher from './ViewSwitcher';
 import WindowControls from './WindowControls';
 import { useTheme } from './ThemeProvider';
@@ -48,21 +40,16 @@ interface TopBarProps {
   onToggleSidebar: () => void;
   assistantOpen: boolean;
   onToggleAssistant: () => void;
-  terminalOpen: boolean;
   onToggleTerminal: () => void;
   desktop: boolean;
   openingFolder: boolean;
   onOpenFolder: () => void;
   onNewProject: () => void;
-  /**
-   * Open one project workspace section from the top-bar dropdown. Absent when
-   * no project is selected, because goals, annotations and skills live inside
-   * projects.
-   */
-  onOpenWorkspace?: (tab: 'goal' | 'annotations' | 'skill' | 'types' | 'plan') => void;
+  /** Open the Annotations workspace section from the top-bar dropdown. */
+  onOpenWorkspace?: (tab: 'annotations') => void;
 }
 
-/** Single workspace header: brand, scopes, call path, views, palette and window buttons. */
+/** Single-row Zed-style workspace header: brand, menus, scopes, call path, views, palette and window buttons. */
 export default function TopBar({
   scopes,
   activeScope,
@@ -82,7 +69,6 @@ export default function TopBar({
   onToggleSidebar,
   assistantOpen,
   onToggleAssistant,
-  terminalOpen,
   onToggleTerminal,
   desktop,
   openingFolder,
@@ -91,23 +77,18 @@ export default function TopBar({
   onOpenWorkspace,
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
-  const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
   const mac = isMacDesktop();
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const toolbarButton = 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-transparent px-2 text-[12.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50';
   const workspaceItems: Array<{
-    id: 'goal' | 'annotations' | 'skill' | 'types' | 'plan';
+    id: 'annotations';
     label: string;
     hint: string;
-    Icon: typeof Target;
+    Icon: typeof MessageSquare;
   }> = [
-    { id: 'goal', label: 'Goal', hint: 'Project goal and revisions', Icon: Target },
     { id: 'annotations', label: 'Annotations', hint: 'Open, working and history', Icon: MessageSquare },
-    { id: 'skill', label: 'Skills', hint: 'Project planning skills', Icon: BookOpen },
-    { id: 'types', label: 'Types / Models', hint: 'Project type definitions', Icon: Boxes },
-    { id: 'plan', label: 'Plan by patch', hint: 'Goal-driven patches', Icon: Layers },
   ];
 
   useEffect(() => {
@@ -127,13 +108,8 @@ export default function TopBar({
     };
   }, [workspaceMenuOpen]);
 
-  const toggleExplorer = () => {
-    onToggleSidebar();
-  };
-
   return (
     <>
-    <div className="ws-topbar-stack" data-topbar-stack>
     <header
       className={`ws-topbar${mac ? ' ws-topbar-macos' : ''}`}
       role="banner"
@@ -147,7 +123,7 @@ export default function TopBar({
         aria-expanded={sidebarOpen}
         aria-controls="fnscope-sidebar"
         title={shortcutTitle('Toggle the explorer', 'Mod+Shift+E')}
-        onClick={toggleExplorer}
+        onClick={onToggleSidebar}
         className="group grid h-9 w-9 shrink-0 place-items-center rounded-md border border-transparent transition-colors hover:border-line hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
         <BrandMark className="h-8 w-8 group-hover:hidden group-focus-visible:hidden" />
@@ -159,6 +135,20 @@ export default function TopBar({
       <span className="ws-brand-text shrink-0 font-serif text-[18px] font-semibold tracking-[-0.01em] text-ink">
         fnscope
       </span>
+
+      <AppMenuBar
+        desktop={desktop}
+        sidebarOpen={sidebarOpen}
+        openingFolder={openingFolder}
+        view={view}
+        onChangeView={onChangeView}
+        onNewProject={onNewProject}
+        onOpenFolder={onOpenFolder}
+        onToggleSidebar={onToggleSidebar}
+        onToggleTerminal={onToggleTerminal}
+        onToggleAssistant={onToggleAssistant}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
 
       <span className="mx-1 hidden h-5 w-px bg-line sm:block" />
 
@@ -193,17 +183,6 @@ export default function TopBar({
 
         <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" />
 
-        <button
-          type="button"
-          aria-label="New project"
-          title={shortcutTitle('Create a project and design its blueprint', 'Mod+Shift+N')}
-          onClick={onNewProject}
-          className={toolbarButton}
-        >
-          <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="hidden lg:inline">New project</span>
-        </button>
-
         {onOpenWorkspace ? (
           <div ref={workspaceMenuRef} className="relative shrink-0">
             <button
@@ -211,11 +190,11 @@ export default function TopBar({
               aria-label="Workspace menu"
               aria-haspopup="menu"
               aria-expanded={workspaceMenuOpen}
-              title="Open Goal, Annotations, Skills, Types / Models or Plans"
+              title="Open Annotations"
               onClick={() => setWorkspaceMenuOpen((open) => !open)}
               className={toolbarButton}
             >
-              <Target className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              <MessageSquare className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
               <span className="hidden lg:inline">Workspace</span>
               <ChevronDown className="h-3 w-3 text-faint" aria-hidden="true" />
             </button>
@@ -223,7 +202,7 @@ export default function TopBar({
               <div
                 role="menu"
                 aria-label="Workspace sections"
-                className="absolute right-0 top-full z-[95] mt-1.5 w-[240px] rounded-xl border border-line-strong bg-surface p-1.5 shadow-2xl"
+                className="ws-menu-panel absolute right-0 top-full z-[95] mt-1.5 w-[240px]"
               >
                 {workspaceItems.map(({ id, label, hint, Icon }) => (
                   <button
@@ -234,7 +213,7 @@ export default function TopBar({
                       setWorkspaceMenuOpen(false);
                       onOpenWorkspace(id);
                     }}
-                    className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    className="ws-menu-item flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                   >
                     <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                     <span className="min-w-0">
@@ -250,30 +229,7 @@ export default function TopBar({
 
         <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" />
 
-        <div className="flex items-center gap-0.5 rounded-lg border border-line/70 bg-surface/70 p-0.5" data-titlebar-tools>
-          {desktop ? (
-            <IconButton
-              label="Open folder"
-              size="sm"
-              onClick={onOpenFolder}
-              disabled={openingFolder}
-              title={shortcutTitle('Open a folder and scan it with fnscope', 'Mod+O')}
-            >
-              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            </IconButton>
-          ) : null}
-
-          <IconButton
-            label="Terminal"
-            size="sm"
-            aria-expanded={terminalOpen}
-            active={terminalOpen}
-            onClick={onToggleTerminal}
-            title={shortcutTitle('Toggle the integrated terminal', 'Mod+J')}
-          >
-            <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-          </IconButton>
-
+        <div className="flex items-center gap-1 rounded-lg border border-line/70 bg-surface/70 p-0.5" data-titlebar-tools>
           <IconButton
             label="Assistant"
             size="sm"
@@ -286,38 +242,12 @@ export default function TopBar({
             <OperatorMark size={15} className="text-accent" />
           </IconButton>
 
-          <IconButton
-            label={`Switch to ${nextTheme} palette`}
-            size="sm"
-            aria-pressed={theme === 'graphite'}
-            onClick={toggleTheme}
-            title={`Switch to ${nextTheme}`}
-          >
-            {theme === 'paper' ? (
-              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </IconButton>
+          <ThemeSwitch checked={theme === 'graphite'} onChange={toggleTheme} />
         </div>
       </div>
 
       <WindowControls />
     </header>
-      <AppMenuBar
-        desktop={desktop}
-        sidebarOpen={sidebarOpen}
-        openingFolder={openingFolder}
-        view={view}
-        onChangeView={onChangeView}
-        onNewProject={onNewProject}
-        onOpenFolder={onOpenFolder}
-        onToggleSidebar={onToggleSidebar}
-        onToggleTerminal={onToggleTerminal}
-        onToggleAssistant={onToggleAssistant}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-      />
-    </div>
     <ShortcutHelpDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </>
   );

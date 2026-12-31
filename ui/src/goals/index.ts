@@ -1,1 +1,1 @@
-export { default as GoalDialog } from './GoalDialog';
+export { default as GoalDialog, type WorkspaceTab } from './GoalDialog';

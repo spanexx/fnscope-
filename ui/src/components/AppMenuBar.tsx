@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Menu } from 'lucide-react';
 import { isDesktopShell } from '../platform/desktop';
 import { isTypingTarget, shortcutLabel } from '../state/shortcuts';
 import { blockBrowserChromeShortcut, isEditableTarget } from '../state/webviewGuards';
@@ -54,7 +54,7 @@ function dispatchRepoSearch(): void {
   window.dispatchEvent(new CustomEvent('fnscope:open-repo-search'));
 }
 
-/** Desktop application menu row: File / Edit / View / Help with shortcut hints. */
+/** Inline header menu row: File / Edit / View / Help, with a narrow-width trigger. */
 export default function AppMenuBar({
   desktop,
   sidebarOpen,
@@ -68,8 +68,18 @@ export default function AppMenuBar({
   onToggleAssistant,
   onOpenShortcuts,
 }: AppMenuBarProps) {
+  const [expanded, setExpanded] = useState(false);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
   const rootRef = useRef<HTMLElement>(null);
+
+  // File creation must remain reachable while the explorer sidebar is collapsed.
+  const openExplorerNew = useCallback(
+    (kind: 'file' | 'folder') => {
+      if (!sidebarOpen) onToggleSidebar();
+      dispatchExplorerNew(kind);
+    },
+    [onToggleSidebar, sidebarOpen]
+  );
 
   const focusSearch = () => {
     const focusInput = () => {
@@ -87,16 +97,17 @@ export default function AppMenuBar({
   };
 
   useEffect(() => {
-    if (!openMenu) return undefined;
+    if (!expanded && !openMenu) return undefined;
     const onPointerDown = (event: PointerEvent) => {
       if (rootRef.current?.contains(event.target as Node)) return;
       setOpenMenu(null);
+      setExpanded(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        setOpenMenu(null);
-      }
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      if (openMenu) setOpenMenu(null);
+      else setExpanded(false);
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
@@ -104,7 +115,7 @@ export default function AppMenuBar({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [openMenu]);
+  }, [expanded, openMenu]);
 
   useEffect(() => {
     const onContextMenu = (event: MouseEvent) => {
@@ -152,13 +163,13 @@ export default function AppMenuBar({
       if (command && !event.altKey && !event.shiftKey && key === 'n' && !isTypingTarget(event.target)) {
         event.preventDefault();
         event.stopPropagation();
-        dispatchExplorerNew('file');
+        openExplorerNew('file');
         return;
       }
       if (event.altKey && !command && key === 'n' && !isTypingTarget(event.target)) {
         event.preventDefault();
         event.stopPropagation();
-        dispatchExplorerNew('folder');
+        openExplorerNew('folder');
         return;
       }
       if (command && !event.altKey && !event.shiftKey && key === 'o' && desktop) {
@@ -187,6 +198,7 @@ export default function AppMenuBar({
     onOpenShortcuts,
     onToggleAssistant,
     onToggleSidebar,
+    openExplorerNew,
   ]);
 
   const menus = useMemo(
@@ -222,13 +234,13 @@ export default function AppMenuBar({
               id: 'new-file',
               label: 'New file in explorer',
               shortcut: 'Mod+N',
-              onSelect: () => dispatchExplorerNew('file'),
+              onSelect: () => openExplorerNew('file'),
             },
             {
               id: 'new-folder',
               label: 'New folder in explorer',
               shortcut: 'Alt+N',
-              onSelect: () => dispatchExplorerNew('folder'),
+              onSelect: () => openExplorerNew('folder'),
             },
           ] as MenuItem[],
         },
@@ -243,6 +255,7 @@ export default function AppMenuBar({
               shortcut: 'Mod+Shift+F',
               onSelect: dispatchRepoSearch,
             },
+            { id: 'edit-sep-1', separator: true },
             {
               id: 'quote-selection',
               label: 'Quote selection to assistant',
@@ -297,68 +310,100 @@ export default function AppMenuBar({
           ] as MenuItem[],
         },
       ] satisfies Array<{ id: MenuId; label: string; items: MenuItem[] }>,
-    [desktop, onChangeView, onNewProject, onOpenFolder, onOpenShortcuts, onToggleAssistant, onToggleSidebar, onToggleTerminal, openingFolder, sidebarOpen, view]
+    [desktop, onChangeView, onNewProject, onOpenFolder, onOpenShortcuts, onToggleAssistant, onToggleSidebar, onToggleTerminal, openExplorerNew, openingFolder, sidebarOpen, view]
   );
 
+  const toggleExpanded = () => {
+    setExpanded((current) => {
+      if (current) setOpenMenu(null);
+      return !current;
+    });
+  };
+
   return (
-    <nav ref={rootRef} className="ws-menubar" role="menubar" aria-label="Application menu" data-app-menubar>
-      {menus.map((menu) => {
-        const isOpen = openMenu === menu.id;
-        return (
-          <div key={menu.id} className="relative">
-            <button
-              type="button"
-              role="menuitem"
-              aria-haspopup="menu"
-              aria-expanded={isOpen}
-              data-app-menu={menu.id}
-              onClick={() => setOpenMenu((current) => (current === menu.id ? null : menu.id))}
-              className={`h-[22px] rounded px-2 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                isOpen ? 'bg-raised text-ink' : 'text-muted hover:bg-raised/70 hover:text-ink'
-              }`}
-            >
-              {menu.label}
-            </button>
-            {isOpen ? (
-              <div
-                role="menu"
-                aria-label={`${menu.label} menu`}
-                data-app-menu-panel={menu.id}
-                className="absolute left-0 top-full z-[120] mt-0.5 min-w-[232px] rounded-lg border border-line-strong bg-surface p-1 shadow-2xl"
+    <nav
+      ref={rootRef}
+      className="ws-inline-menu"
+      role="menubar"
+      aria-label="Application menu"
+      data-app-menubar
+    >
+      <button
+        type="button"
+        aria-label="Application menu"
+        aria-expanded={expanded}
+        aria-controls="fnscope-app-menu-items"
+        data-app-menu-trigger
+        onClick={toggleExpanded}
+        className="ws-menu-trigger h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
+        <Menu className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+      <div
+        id="fnscope-app-menu-items"
+        className="ws-menu-items"
+        data-app-menu-items
+        data-open={expanded ? 'true' : 'false'}
+        role="none"
+      >
+        {menus.map((menu) => {
+          const isOpen = openMenu === menu.id;
+          return (
+            <div key={menu.id} className="relative" role="none">
+              <button
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={isOpen}
+                data-app-menu={menu.id}
+                onClick={() => setOpenMenu((current) => (current === menu.id ? null : menu.id))}
+                className={`h-[22px] rounded px-2 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                  isOpen ? 'bg-raised text-ink' : 'text-muted hover:bg-raised/70 hover:text-ink'
+                }`}
               >
-                {menu.items.map((item) =>
-                  item.separator ? (
-                    <div key={item.id} role="separator" className="my-1 h-px bg-line" />
-                  ) : (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="menuitem"
-                      disabled={item.disabled}
-                      data-menu-item={item.id}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        item.onSelect?.();
-                      }}
-                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <span className="grid h-3.5 w-3.5 shrink-0 place-items-center text-accent">
-                        {item.checked ? <Check className="h-3 w-3" aria-hidden="true" /> : null}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                      {item.shortcut ? (
-                        <kbd className="shrink-0 font-mono text-[10px] text-faint">
-                          {shortcutLabel(item.shortcut)}
-                        </kbd>
-                      ) : null}
-                    </button>
-                  )
-                )}
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
+                {menu.label}
+              </button>
+              {isOpen ? (
+                <div
+                  role="menu"
+                  aria-label={`${menu.label} menu`}
+                  data-app-menu-panel={menu.id}
+                  className="ws-menu-panel absolute left-0 top-full z-[120] mt-1 min-w-[244px]"
+                >
+                  {menu.items.map((item) =>
+                    item.separator ? (
+                      <div key={item.id} role="separator" className="ws-menu-separator my-1 h-px" />
+                    ) : (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitem"
+                        disabled={item.disabled}
+                        data-menu-item={item.id}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          item.onSelect?.();
+                        }}
+                        className="ws-menu-item flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <span className="grid h-3.5 w-3.5 shrink-0 place-items-center text-accent">
+                          {item.checked ? <Check className="h-3 w-3" aria-hidden="true" /> : null}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {item.shortcut ? (
+                          <kbd className="shrink-0 font-mono text-[10px] text-faint">
+                            {shortcutLabel(item.shortcut)}
+                          </kbd>
+                        ) : null}
+                      </button>
+                    )
+                  )}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
     </nav>
   );
 }

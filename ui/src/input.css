@@ -30,8 +30,7 @@
   --err: 163 49 42;
   --shadow: 27 26 23;
   --ws-titlebar-h: 46px;
-  --ws-menubar-h: 24px;
-  --ws-header-h: 70px;
+  --ws-header-h: 46px;
   --ws-footer-h: 26px;
   --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -170,10 +169,6 @@
   top: 8px;
 }
 
-.ws-topbar-stack {
-  flex: 0 0 auto;
-}
-
 .ws-topbar {
   position: relative;
   z-index: 40;
@@ -189,16 +184,124 @@
   user-select: none;
 }
 
-.ws-menubar {
+/* Inline Zed-style File/Edit/View/Help menus in the header row. Narrow widths
+ * fall back to a compact trigger that expands the same items in-row. */
+.ws-inline-menu {
+  position: relative;
   display: flex;
-  height: var(--ws-menubar-h);
+  min-width: 0;
   flex: 0 0 auto;
   align-items: center;
   gap: 0.125rem;
-  border-bottom: 1px solid rgb(var(--line));
+}
+
+.ws-menu-trigger {
+  display: inline-flex;
+}
+
+.ws-menu-items {
+  display: none;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+.ws-menu-items[data-open='true'] {
+  display: flex;
+}
+
+@media (min-width: 768px) {
+  .ws-menu-trigger {
+    display: none;
+  }
+
+  .ws-menu-items {
+    display: flex;
+  }
+}
+
+.ws-menu-panel {
+  border: 1px solid rgb(var(--line-strong));
+  border-radius: 0.5rem;
   background: rgb(var(--surface));
-  padding: 0 0.5rem;
+  padding: 0.25rem;
+  color: rgb(var(--ink));
+  box-shadow: 0 14px 36px rgb(var(--shadow) / 0.28), 0 2px 8px rgb(var(--shadow) / 0.16);
   user-select: none;
+}
+
+.ws-menu-separator {
+  background: rgb(var(--line));
+}
+
+.ws-menu-item {
+  color: rgb(var(--ink));
+}
+
+.ws-menu-item:hover:not(:disabled),
+.ws-menu-item:focus-visible {
+  background: rgb(var(--raised));
+}
+
+/* Paper/Graphite pill switch: sun left, moon right, sliding thumb. */
+.ws-theme-switch {
+  position: relative;
+  display: inline-flex;
+  width: 54px;
+  height: 26px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid rgb(var(--line));
+  border-radius: 999px;
+  background: rgb(var(--raised));
+  padding: 0 6px;
+  color: rgb(var(--faint));
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.ws-theme-switch:hover {
+  border-color: rgb(var(--line-strong));
+}
+
+.ws-theme-switch[aria-checked='true'] {
+  border-color: rgb(var(--line-strong));
+  background: rgb(var(--wash));
+}
+
+.ws-theme-switch:focus-visible {
+  outline: 2px solid rgb(var(--accent) / 0.6);
+  outline-offset: 2px;
+}
+
+.ws-theme-switch-icon {
+  position: relative;
+  z-index: 1;
+}
+
+.ws-theme-switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 18px;
+  border: 1px solid rgb(var(--line-strong));
+  border-radius: 999px;
+  background: rgb(var(--panel));
+  box-shadow: 0 1px 2px rgb(var(--shadow) / 0.18);
+  pointer-events: none;
+  transition: transform 0.16s ease;
+}
+
+.ws-theme-switch[aria-checked='true'] .ws-theme-switch-thumb {
+  transform: translateX(24px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-theme-switch,
+  .ws-theme-switch-thumb {
+    transition: none;
+  }
 }
 
 /* macOS keeps its traffic lights over the header, so the brand starts after them. */
@@ -1099,9 +1202,7 @@ mark {
  * A pop-out window renders one panel only. The shell still loads scope/data,
  * but every unrelated surface is hidden and the chosen panel fills the window.
  */
-html[data-panel-window] .ws-topbar-stack,
 html[data-panel-window] .ws-topbar,
-html[data-panel-window] .ws-menubar,
 html[data-panel-window] .ws-sidebar,
 html[data-panel-window] .ws-sidebar-resizer,
 html[data-panel-window] .ws-canvas,
