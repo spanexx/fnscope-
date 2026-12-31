@@ -400,7 +400,6 @@ export function AssistantProvider({
   const [listening, setListening] = useState(false);
   const [agentFocus, setAgentFocus] = useState<AgentFocus | null>(null);
   const [replyTo, setReplyToState] = useState<{ seq: number; content: string } | null>(null);
-  /** `/compact` dispatches through `ask`; a ref keeps the slash dispatcher stable. */
   const askRef = useRef<(text: string) => Promise<void>>(async () => {});
 
   const findings = useMemo(
@@ -1457,10 +1456,7 @@ export function AssistantProvider({
           typeof response.assistantSeq === 'number' ? response.assistantSeq : undefined;
         const assistantStatus = response.assistantStatus;
         const stopError = assistantResponseError(response);
-        if (
-          (response.ok && (response.answer || compactCommand)) ||
-          (response.answer && (response.ok || response.assistantSeq !== undefined || stopError))
-        ) {
+        if ((response.ok && (response.answer || compactCommand)) || (response.answer && (response.ok || response.assistantSeq !== undefined || stopError))) {
           const chips = hydrateActionChips(response.actions);
           const liveKey = assistantSeq ? `s${assistantSeq}` : '';
           const liveId = liveKey ? liveTurnIds.current.get(liveKey) : undefined;

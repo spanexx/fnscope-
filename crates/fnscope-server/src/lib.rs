@@ -3,18 +3,6 @@
 //! The manifest is re-read on every request so a file watcher's regenerated graph
 //! becomes visible without restarting the server. All handlers are total: a missing
 //! or corrupt manifest produces a JSON error response instead of a panic.
-
-use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
-
-#[cfg(test)]
-use std::process::Command;
-#[cfg(test)]
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
@@ -34,6 +22,15 @@ use fnscope_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::process::Command;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
@@ -88,20 +85,17 @@ pub(crate) use routing::build_router;
 pub use routing::router;
 pub use runtime::serve;
 pub(crate) use runtime::{live_mode_for, resolve_module, simulate};
-pub(crate) use workspace_scope_routes::*;
-
 pub use workspace::{
     is_valid_scope_id, project_names, scope_id_for_root, serve_workspace, serve_workspace_with,
     stored_workspace_config, validate_workspace_config, workspace_router, LanguageCount,
     ScopeConfig, ScopeDescriptor, ScopeList, WorkspaceConfig, WorkspaceServer, DEFAULT_SCOPE,
 };
-
+pub(crate) use workspace_scope_routes::*;
 /// Policy for the embedded shell and bundles; the UI is fully local and loads no remote asset.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; \
      connect-src 'self'; worker-src 'none'; base-uri 'none'; frame-ancestors 'none'; \
      form-action 'none'";
-
 /// Explorer shell embedded at build time; the UI job replaces the placeholder file.
 pub const INDEX_HTML: &str = include_str!("../../../ui/dist/index.html");
 /// Pre-paint palette bootstrap; external so the CSP can stay inline-free.
@@ -110,7 +104,6 @@ pub const THEME_JS: &str = include_str!("../../../ui/dist/theme.js");
 pub const APP_JS: &str = include_str!("../../../ui/dist/app.js");
 /// Compiled stylesheet embedded at build time.
 pub const APP_CSS: &str = include_str!("../../../ui/dist/app.css");
-
 /// Chooses how `/api/invoke` answers: deterministic replay or a live language harness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -490,7 +483,6 @@ async fn answer_in_scope_with_turn(
         })
         .into_response();
     }
-
     // A reply quotes the archived message the user pointed at; the browser's
     // excerpt is only a fallback for the stateless/legacy path.
     let reply_excerpt = compose_reply_excerpt(
@@ -524,7 +516,6 @@ async fn answer_in_scope_with_turn(
         }
         _ => None,
     };
-
     let (system, history, prompt) = match archived.as_ref() {
         Some(archived) => build_archived_layers(
             archived,

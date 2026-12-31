@@ -84,10 +84,7 @@ export interface ScopeEventStep {
   tool?: string;
   /** Short 800-char header shown for a completed thought row. */
   summary?: string;
-  /** Structured compaction payload rendered by `CompactionDivider`. */
-  compaction?: CompactionView;
-  /** True for an engine-wide stop error rather than a failed tool call. */
-  stop?: boolean;
+  compaction?: CompactionView; stop?: boolean; // CompactionDivider payload / engine stop error
 }
 
 /** Converts one event to a row, or null when it belongs elsewhere. */
