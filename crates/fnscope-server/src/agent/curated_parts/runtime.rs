@@ -108,6 +108,7 @@ mod tests {
   "id": "deepseek-v4.1-flash-free",
   "providerID": "opencode",
   "name": "DeepSeek V4.1 Flash 1214 Free",
+  "limit": { "context": 1000000, "input": 200000 },
   "cost": { "input": 0, "output": 0 },
   "capabilities": { "attachment": false, "input": { "image": true } },
   "variants": {
@@ -134,6 +135,8 @@ anthropic/claude-sonnet
         assert_eq!(parsed[0].source, "opencode");
         assert!(parsed[0].free);
         assert!(parsed[0].vision);
+        assert_eq!(parsed[0].context_window, Some(200_000));
+        assert_eq!(parsed[1].context_window, None);
         assert_eq!(
             parsed[0].thinking,
             vec!["low".to_owned(), "high".to_owned(), "max".to_owned()]
@@ -154,6 +157,7 @@ anthropic/claude-sonnet
             free: true,
             vision: false,
             thinking: vec!["low".to_owned(), "high".to_owned()],
+            context_window: None,
         }];
         let models = model_options("", None, "deepseek-v4.1-flash-free", None, &cli, "opencode");
         assert_eq!(models[0].id, "opencode/deepseek-v4.1-flash-free");

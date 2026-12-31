@@ -47,27 +47,8 @@ impl Store {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let now = Utc::now().to_rfc3339();
-        // Scope ids are per-session (`s2` in every project). Reusing an id starts
-        // a new turn in that session only; other sessions keep their own rows.
-        // A scope left open by a crashed process is resumed in place, so keep its
-        // events; only a sealed scope starts a fresh turn.
-        let existing_status: Option<String> = transaction
-            .query_row(
-                "SELECT status FROM agent_scopes WHERE session_id = ?1 AND id = ?2",
-                params![session_id, scope_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if existing_status.as_deref() != Some("open") {
-            transaction.execute(
-                "DELETE FROM agent_events WHERE session_id = ?1 AND scope_id = ?2",
-                params![session_id, scope_id],
-            )?;
-            transaction.execute(
-                "DELETE FROM agent_traces WHERE session_id = ?1 AND scope_id = ?2",
-                params![session_id, scope_id],
-            )?;
-        }
+        // Scope ids are per-session (`s2` in every project). Events stay append-only
+        // so pre-answer compaction events and resumed turns survive the controller opening its scope.
         transaction.execute(
             "INSERT INTO agent_scopes
                  (session_id, id, assistant_seq, parent_scope_id, mode, status, title,

@@ -319,11 +319,17 @@ pub(crate) fn reload_ai(state: &AppState) {
 
 /// Builds the masked settings view from runtime state.
 pub(crate) fn ai_view(state: &AppState) -> ai_settings::AiSettingsView {
-    let runtime = state
-        .ai
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut view = runtime.settings.view(runtime.error.clone());
+    let (mut view, settings) = {
+        let runtime = state
+            .ai
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            runtime.settings.view(runtime.error.clone()),
+            runtime.settings.clone(),
+        )
+    };
+    view.context_window = crate::assistant_compaction::context_window_for_state(state, &settings);
     let opencode = state.opencode.status();
     let engines = state.engines.list();
     view.agent_runtime = engines.active;

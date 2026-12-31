@@ -115,6 +115,11 @@ impl Store {
             )?;
         }
         transaction.execute(
+            "DELETE FROM assistant_compactions
+             WHERE assistant_session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
+            [&key],
+        )?;
+        transaction.execute(
             "DELETE FROM session_inbox
              WHERE assistant_session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
             [&key],

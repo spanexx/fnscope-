@@ -231,6 +231,25 @@ CREATE TABLE IF NOT EXISTS assistant_messages (
 );
 CREATE INDEX IF NOT EXISTS assistant_messages_session_seq
     ON assistant_messages(session_id, seq);
+CREATE TABLE IF NOT EXISTS assistant_compactions (
+    id TEXT PRIMARY KEY,
+    assistant_session_id TEXT NOT NULL
+        REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+    project_scope_id TEXT NOT NULL,
+    owner_key TEXT NOT NULL,
+    through_seq INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    tokens_before INTEGER NOT NULL DEFAULT 0,
+    tokens_after INTEGER NOT NULL DEFAULT 0,
+    keep_tokens INTEGER NOT NULL DEFAULT 0,
+    model TEXT,
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS assistant_compactions_session
+    ON assistant_compactions(assistant_session_id, status, through_seq);
 CREATE TABLE IF NOT EXISTS agent_scopes (
     session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
     id TEXT NOT NULL,

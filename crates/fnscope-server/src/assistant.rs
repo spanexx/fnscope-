@@ -18,6 +18,10 @@ pub use crate::assistant_context::{
     build_context, build_scope_context, AssistantContextSummary, MAX_INCLUDED,
 };
 
+#[path = "assistant_question.rs"]
+mod assistant_question;
+pub use assistant_question::{compose_tail_question, normalize_question};
+
 /// Most prior chat messages forwarded.
 pub const MAX_HISTORY: usize = 12;
 /// Longest accepted question.
@@ -46,6 +50,7 @@ pub struct AssistantRequest {
     #[serde(default)]
     pub fn_id: String,
     /// The user's question.
+    #[serde(default)]
     pub question: String,
     /// Prior turns, oldest first.
     #[serde(default)]
@@ -98,6 +103,9 @@ pub struct AssistantRequest {
     /// Author stamp when the turn was not typed by the human, e.g. `watcher:<id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// Optional slash command; `compact` runs manual compaction without a model answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 /// Canvas view ids accepted in a browser screen snapshot.
@@ -399,6 +407,9 @@ pub struct AssistantSessionView {
     pub compaction_mode: String,
     /// Prompt budget in tokens.
     pub token_ceiling: i64,
+    /// Resolved model context window in tokens, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<i64>,
     /// Clear Working Focus boundary.
     pub focus_seq: i64,
     /// Deterministic index JSON.
@@ -485,6 +496,7 @@ impl From<&fnscope_store::AssistantSession> for AssistantSessionView {
             updated_at: session.updated_at.clone(),
             compaction_mode: session.compaction_mode.clone(),
             token_ceiling: session.token_ceiling,
+            context_window: None,
             focus_seq: session.focus_seq,
             culture_notes: session.culture_notes.clone(),
         }
@@ -2108,41 +2120,6 @@ fn error_integers(body: &str) -> Vec<u64> {
         .filter(|part| !part.is_empty())
         .filter_map(|part| part.parse::<u64>().ok())
         .collect()
-}
-
-/// Trims a question and returns a readable error when it is empty.
-pub fn normalize_question(question: &str) -> Result<String, String> {
-    let trimmed = question.trim();
-    if trimmed.is_empty() {
-        return Err("question must not be empty".to_owned());
-    }
-    let length = trimmed.chars().count();
-    if length > MAX_QUESTION_CHARS {
-        return Err(format!(
-            "question is too long ({length} characters; limit {MAX_QUESTION_CHARS})"
-        ));
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// Legacy helper joining hidden focus/context blocks with the typed question.
-/// The unified assembler owns prompt order now; only the typed question is archived.
-pub fn compose_tail_question(
-    question: &str,
-    focus: Option<&str>,
-    active_context: Option<&str>,
-) -> String {
-    let mut parts: Vec<String> = Vec::with_capacity(3);
-    for block in [focus, active_context] {
-        if let Some(text) = block.map(str::trim).filter(|text| !text.is_empty()) {
-            parts.push(clip_text(text, MAX_QUESTION_CHARS + 1));
-        }
-    }
-    let typed = question.trim();
-    if !typed.is_empty() {
-        parts.push(typed.to_owned());
-    }
-    parts.join("\n\n")
 }
 
 #[cfg(test)]

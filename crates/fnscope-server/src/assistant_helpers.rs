@@ -68,11 +68,12 @@ pub(crate) fn build_archived_layers(
     active_ids: &[String],
     file_paths: &[String],
     recall: &[fnscope_store::AssistantMessage],
+    checkpoint: Option<&assistant_memory::Checkpoint>,
 ) -> (String, Vec<assistant::AssistantMessage>, String) {
     let session = &archived.session;
     let ceiling = session.token_ceiling.max(1) as usize;
     // First pass finds the exact hot-window boundary without hints.
-    let probe = assistant_memory::build_layers(
+    let probe = assistant_memory::build_layers_with_checkpoint(
         session,
         &archived.messages,
         &session.culture_notes,
@@ -83,6 +84,7 @@ pub(crate) fn build_archived_layers(
         question,
         archived.user_seq,
         ceiling,
+        checkpoint,
     );
     let hints = assistant_memory::scan_memory_hints(
         &archived.messages,
@@ -92,7 +94,7 @@ pub(crate) fn build_archived_layers(
         file_paths,
         assistant_memory::MAX_HINTS,
     );
-    let layers = assistant_memory::build_layers(
+    let layers = assistant_memory::build_layers_with_checkpoint(
         session,
         &archived.messages,
         &session.culture_notes,
@@ -103,8 +105,57 @@ pub(crate) fn build_archived_layers(
         question,
         archived.user_seq,
         ceiling,
+        checkpoint,
     );
     (layers.system, layers.history, layers.prompt)
+}
+
+/// Builds the quoted-reply preamble from the archive or the browser excerpt.
+pub(crate) fn compose_reply_excerpt(
+    archived: Option<&ArchivedAsk>,
+    reply_to_seq: Option<i64>,
+    reply_snippet: Option<&str>,
+) -> Option<String> {
+    let seq = reply_to_seq?;
+    if seq <= 0 {
+        return None;
+    }
+    let archived_text = archived.and_then(|archived| {
+        archived
+            .messages
+            .iter()
+            .find(|message| message.seq == seq)
+            .map(|message| message.content.clone())
+    });
+    let text = archived_text.or_else(|| reply_snippet.map(str::to_owned))?;
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "The user is replying to #m{seq}. That message said:\n{text}"
+    ))
+}
+
+/// Returns the spill scope id and filename for context overflow files.
+pub(crate) fn spill_context_files(archived: Option<&ArchivedAsk>) -> (String, String) {
+    match archived {
+        Some(archived) => (
+            format!("s{}", archived.assistant_seq),
+            format!("context-{}.md", archived.assistant_seq),
+        ),
+        None => (
+            "context".to_owned(),
+            format!(
+                "context-{}-{}.md",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_millis())
+                    .unwrap_or(0)
+            ),
+        ),
+    }
 }
 
 /// Trims browser history for the stateless path; the archive path uses `build_layers`.

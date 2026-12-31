@@ -24,6 +24,39 @@ use fnscope_model::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
+/// One conversation checkpoint summarizing archived messages through `through_seq`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssistantCompaction {
+    /// Stable `ac_<hex>` identity.
+    pub id: String,
+    /// Owning assistant session.
+    pub assistant_session_id: String,
+    /// Canonical project scope that owns the session.
+    pub project_scope_id: String,
+    /// Session owner key (`main` or `watcher:<id>`).
+    pub owner_key: String,
+    /// Highest archived message seq covered by the summary.
+    pub through_seq: i64,
+    /// `auto`, `manual` or `overflow`.
+    pub reason: String,
+    /// `running`, `completed` or `failed`.
+    pub status: String,
+    /// Markdown checkpoint summary, or failure detail for failed rows.
+    pub summary: String,
+    /// Estimated prompt tokens before this compaction.
+    pub tokens_before: i64,
+    /// Estimated prompt tokens after this compaction.
+    pub tokens_after: i64,
+    /// Recent verbatim token budget requested by settings.
+    pub keep_tokens: i64,
+    /// Model that wrote the summary, when known.
+    pub model: Option<String>,
+    /// Creation instant.
+    pub created_at: String,
+    /// Completion or failure instant.
+    pub completed_at: Option<String>,
+}
+
 impl Store {
     /// Creates a project type/model definition; names are unique case-insensitively.
     pub fn create_type(&self, root: &Path, input: &TypeDefinition) -> Result<TypeDefinition> {

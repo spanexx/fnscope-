@@ -30,7 +30,7 @@ pub(crate) async fn session_response(
     let Some(store) = state.registry.store() else {
         return crate::unknown_scope(&scope.id);
     };
-    let (token_ceiling, compaction_mode) = {
+    let (token_ceiling, compaction_mode, settings) = {
         let ai = state
             .ai
             .read()
@@ -38,8 +38,10 @@ pub(crate) async fn session_response(
         (
             ai.settings.token_ceiling,
             ai.settings.compaction_mode.clone(),
+            ai.settings.clone(),
         )
     };
+    let context_window = crate::assistant_compaction::context_window_for_state(state, &settings);
     let key = session_scope_key(scope);
     let loaded =
         tokio::task::spawn_blocking(move || -> anyhow::Result<AssistantSessionResponse> {
@@ -56,8 +58,10 @@ pub(crate) async fn session_response(
             let messages =
                 store.list_assistant_messages(&session.id, crate::MAX_SESSION_MESSAGES)?;
             let pending = pending_views(&store.list_session_inbox(&session.id)?);
+            let mut view: crate::assistant::AssistantSessionView = (&session).into();
+            view.context_window = context_window;
             Ok(AssistantSessionResponse {
-                session: (&session).into(),
+                session: view,
                 messages: messages.iter().map(Into::into).collect(),
                 pending,
             })

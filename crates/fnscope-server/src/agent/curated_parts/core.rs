@@ -67,6 +67,9 @@ pub struct ModelOption {
     pub vision: bool,
     /// Advertised thinking variants (`low`, `high`, ...); empty means default only.
     pub thinking: Vec<String>,
+    /// Model input window in tokens from `limit.input` capped by `limit.context`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<usize>,
 }
 
 /// Current unified selection returned with the catalog.
@@ -338,6 +341,7 @@ pub fn parse_opencode_models(text: &str) -> Vec<ModelOption> {
                 .unwrap_or(false);
         let mut thinking = variants_from(object.get("variants"));
         sort_variants(&mut thinking);
+        let context_window = crate::assistant_compaction::context_window_from_limit(&object);
         options.push(ModelOption {
             id,
             label,
@@ -346,6 +350,7 @@ pub fn parse_opencode_models(text: &str) -> Vec<ModelOption> {
             free,
             vision,
             thinking,
+            context_window,
         });
     };
     for line in text.lines() {

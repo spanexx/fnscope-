@@ -171,6 +171,32 @@ pub enum AgentEvent {
     },
     /// The scope can no longer change.
     ScopeSealed { reason: String },
+    /// Compaction was requested and is waiting for a safe boundary.
+    CompactionQueued { reason: String },
+    /// Conversation compaction started summarizing older messages.
+    CompactionStarted {
+        reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(rename = "tokensBefore")]
+        tokens_before: i64,
+        ceiling: i64,
+    },
+    /// Conversation compaction stored a checkpoint replacing messages up to `throughSeq`.
+    CompactionCompleted {
+        reason: String,
+        summary: String,
+        #[serde(rename = "throughSeq")]
+        through_seq: i64,
+        #[serde(rename = "tokensBefore")]
+        tokens_before: i64,
+        #[serde(rename = "tokensAfter")]
+        tokens_after: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    /// Conversation compaction failed; normal answers continue with full history.
+    CompactionFailed { reason: String, error: String },
     /// The assistant's human-readable reply, outside the scope.
     FinalReply { content: String },
 }
@@ -198,6 +224,10 @@ impl AgentEvent {
             Self::FocusChanged { .. } => "FocusChanged",
             Self::UiCommand { .. } => "UiCommand",
             Self::ScopeSealed { .. } => "ScopeSealed",
+            Self::CompactionQueued { .. } => "CompactionQueued",
+            Self::CompactionStarted { .. } => "CompactionStarted",
+            Self::CompactionCompleted { .. } => "CompactionCompleted",
+            Self::CompactionFailed { .. } => "CompactionFailed",
             Self::FinalReply { .. } => "FinalReply",
         }
     }
@@ -275,6 +305,52 @@ mod tests {
         assert_eq!(opened.kind(), "ScopeOpened");
         assert_eq!(opened.call_id(), None);
         assert_eq!(opened.payload()["scopeId"], "s2");
+    }
+
+    #[test]
+    fn compaction_events_serialize_camel_case_payloads() {
+        let started = AgentEvent::CompactionStarted {
+            reason: "auto".to_owned(),
+            model: Some("opencode/model".to_owned()),
+            tokens_before: 170_500,
+            ceiling: 170_000,
+        };
+        assert_eq!(started.kind(), "CompactionStarted");
+        assert_eq!(started.call_id(), None);
+        let payload = started.payload();
+        assert_eq!(payload["reason"], "auto");
+        assert_eq!(payload["model"], "opencode/model");
+        assert_eq!(payload["tokensBefore"], 170_500);
+        assert_eq!(payload["ceiling"], 170_000);
+        assert!(payload.get("kind").is_none());
+
+        let completed = AgentEvent::CompactionCompleted {
+            reason: "manual".to_owned(),
+            summary: "## Objective\n- Ship".to_owned(),
+            through_seq: 12,
+            tokens_before: 90_000,
+            tokens_after: 18_000,
+            model: None,
+        };
+        assert_eq!(completed.kind(), "CompactionCompleted");
+        let payload = completed.payload();
+        assert_eq!(payload["throughSeq"], 12);
+        assert_eq!(payload["tokensBefore"], 90_000);
+        assert_eq!(payload["tokensAfter"], 18_000);
+        assert!(payload.get("model").is_none());
+
+        let failed = AgentEvent::CompactionFailed {
+            reason: "auto".to_owned(),
+            error: "provider unavailable".to_owned(),
+        };
+        assert_eq!(failed.kind(), "CompactionFailed");
+        assert_eq!(failed.payload()["error"], "provider unavailable");
+
+        let queued = AgentEvent::CompactionQueued {
+            reason: "manual".to_owned(),
+        };
+        assert_eq!(queued.kind(), "CompactionQueued");
+        assert_eq!(queued.payload()["reason"], "manual");
     }
 
     #[test]

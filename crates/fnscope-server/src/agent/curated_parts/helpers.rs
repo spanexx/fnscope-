@@ -204,6 +204,7 @@ pub fn fetch_provider_models(
             free: false,
             vision: is_vision_model(id),
             thinking,
+            context_window: None,
         });
     }
     models.truncate(200);
@@ -254,6 +255,7 @@ pub fn model_options(
                 free: false,
                 vision: is_vision_model(fallback),
                 thinking: Vec::new(),
+                context_window: None,
             });
         }
     }
@@ -277,6 +279,7 @@ pub fn model_options(
             free: false,
             vision: is_vision_model(id),
             thinking: combined,
+            context_window: None,
         });
     };
     if !fallback.is_empty() && !(fallback_source == "opencode" && fallback.contains('/')) {
@@ -294,6 +297,7 @@ pub fn model_options(
             free: false,
             vision: is_vision_model(fallback),
             thinking: Vec::new(),
+            context_window: None,
         });
     }
     options.truncate(200);

@@ -8,6 +8,7 @@ use crate::assistant::{self, AssistantBackend, AssistantMessage};
 use super::details::*;
 use super::helpers::*;
 use super::runtime::*;
+use super::window::*;
 
 /// Default budget when a session has not chosen one.
 pub const DEFAULT_TOKEN_CEILING: usize = 200_000;
@@ -15,6 +16,8 @@ pub const DEFAULT_TOKEN_CEILING: usize = 200_000;
 pub const STATIC_TOKEN_CAP: usize = 2_000;
 /// Tokens reserved for the session culture index.
 pub const CULTURE_TOKEN_CAP: usize = 3_000;
+/// Maximum tokens a conversation checkpoint may add to the system prefix.
+pub const CHECKPOINT_TOKEN_CAP: usize = 4_000;
 /// Newest verbatim turns are included until this many tokens.
 pub const HOT_WINDOW_TOKEN_CAP: usize = 20_000;
 /// Recalled turns are appended after the hot window up to this many tokens.
@@ -51,16 +54,32 @@ pub struct LayerBudget {
 impl LayerBudget {
     /// Builds nominal layer budgets; the builder still enforces the total ceiling.
     pub fn for_ceiling(ceiling: usize) -> Self {
+        Self::for_ceiling_with_checkpoint(ceiling, false)
+    }
+
+    /// Adds the checkpoint reserve only when a checkpoint is present.
+    pub fn for_ceiling_with_checkpoint(ceiling: usize, has_checkpoint: bool) -> Self {
         let ceiling = ceiling.max(1);
+        let mut system = STATIC_TOKEN_CAP.saturating_add(CULTURE_TOKEN_CAP);
+        if has_checkpoint {
+            system = system.saturating_add(CHECKPOINT_TOKEN_CAP);
+        }
         Self {
             ceiling,
-            system: STATIC_TOKEN_CAP
-                .saturating_add(CULTURE_TOKEN_CAP)
-                .min(ceiling),
+            system: system.min(ceiling),
             hot_window: HOT_WINDOW_TOKEN_CAP.min(ceiling),
             recall: RECALL_TOKEN_CAP.min(ceiling),
         }
     }
+}
+
+/// A completed compaction checkpoint injected into the system prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    /// Highest archived seq replaced by `summary`.
+    pub through_seq: i64,
+    /// Bounded markdown summary from the compaction runner.
+    pub summary: String,
 }
 
 /// Token counts and trim flags exposed for tests and the UI contract.
@@ -158,16 +177,82 @@ pub fn build_layers(
     current_user_seq: i64,
     ceiling: usize,
 ) -> PromptLayers {
+    build_layers_inner(
+        session,
+        messages,
+        culture,
+        recall,
+        context_anchor,
+        hints,
+        terminal_digest,
+        question,
+        current_user_seq,
+        ceiling,
+        None,
+    )
+}
+
+/// Builds layers with an optional completed compaction checkpoint.
+#[allow(clippy::too_many_arguments)]
+pub fn build_layers_with_checkpoint(
+    session: &AssistantSession,
+    messages: &[StoredMessage],
+    culture: &str,
+    recall: &[StoredMessage],
+    context_anchor: &str,
+    hints: &[String],
+    terminal_digest: Option<&str>,
+    question: &str,
+    current_user_seq: i64,
+    ceiling: usize,
+    checkpoint: Option<&Checkpoint>,
+) -> PromptLayers {
+    build_layers_inner(
+        session,
+        messages,
+        culture,
+        recall,
+        context_anchor,
+        hints,
+        terminal_digest,
+        question,
+        current_user_seq,
+        ceiling,
+        checkpoint,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_layers_inner(
+    session: &AssistantSession,
+    messages: &[StoredMessage],
+    culture: &str,
+    recall: &[StoredMessage],
+    context_anchor: &str,
+    hints: &[String],
+    terminal_digest: Option<&str>,
+    question: &str,
+    current_user_seq: i64,
+    ceiling: usize,
+    checkpoint: Option<&Checkpoint>,
+) -> PromptLayers {
     let ceiling = if ceiling == 0 {
         session.token_ceiling.max(1) as usize
     } else {
         ceiling
     };
-    let budget = LayerBudget::for_ceiling(ceiling);
-    let (system, culture_trimmed) = build_system(culture, budget.system);
+    let budget = LayerBudget::for_ceiling_with_checkpoint(ceiling, checkpoint.is_some());
+    let (system, culture_trimmed) =
+        build_system_with_checkpoint(culture, checkpoint, budget.system);
+    let through_seq = checkpoint.map(|row| row.through_seq).unwrap_or(0);
 
-    let (hot, hot_window_start) =
-        select_hot_window(session, messages, current_user_seq, budget.hot_window);
+    let (hot, hot_window_start) = select_hot_window_with_through(
+        session,
+        messages,
+        current_user_seq,
+        budget.hot_window,
+        through_seq,
+    );
     let hot_seqs: HashSet<i64> = hot.iter().map(|message| message.seq).collect();
     let mut history: Vec<AssistantMessage> = hot
         .iter()
@@ -328,84 +413,4 @@ pub fn build_layers(
         history,
         prompt,
     }
-}
-
-/// Builds the stable system prefix and trims culture into its share of the budget.
-pub(super) fn build_system(culture: &str, max_tokens: usize) -> (String, bool) {
-    let mut text = String::with_capacity(4_096);
-    text.push_str(assistant::system_prompt());
-
-    let remaining = max_tokens.saturating_sub(estimate_tokens(&text));
-    let (rendered, culture_trimmed) = render_culture_notes(culture, remaining);
-    if !rendered.is_empty() {
-        text.push_str("\n\n");
-        text.push_str(&rendered);
-    }
-    (text, culture_trimmed)
-}
-
-/// Raw tool syntax persisted by an older bad turn must never be replayed.
-pub(super) fn is_raw_tool_trace(message: &StoredMessage) -> bool {
-    message.role == "assistant" && fnscope_agent::looks_like_raw_tool_trace(&message.content)
-}
-
-/// Selects newest completed turns until the hot-window budget is exhausted.
-pub(super) fn select_hot_window<'a>(
-    session: &AssistantSession,
-    messages: &'a [StoredMessage],
-    current_user_seq: i64,
-    cap: usize,
-) -> (Vec<&'a StoredMessage>, i64) {
-    let mut candidates: Vec<&StoredMessage> = messages
-        .iter()
-        .filter(|message| {
-            message.seq > session.focus_seq
-                && message.seq != current_user_seq
-                && !message.content.trim().is_empty()
-                && message.status != "streaming"
-                && message.status != "interrupted"
-                && !is_raw_tool_trace(message)
-        })
-        .collect();
-    candidates.sort_by_key(|message| message.seq);
-
-    let mut selected = Vec::new();
-    let mut used = 0;
-    for message in candidates.iter().rev() {
-        let cost = estimate_tokens(&message.content);
-        if !selected.is_empty() && used + cost > cap {
-            break;
-        }
-        selected.push(*message);
-        used += cost;
-    }
-
-    let boundary = match selected.iter().map(|message| message.seq).min() {
-        Some(first) => (first - 1).max(session.focus_seq),
-        None => session.focus_seq,
-    };
-    (selected, boundary)
-}
-
-/// Selects explicitly recalled turns oldest-first up to the recall budget.
-///
-/// Hot-window duplicates are kept: a recall is an explicit request, and the caller
-/// tags the copy so the model can tell why the same text appears twice.
-pub(super) fn select_recall<'a>(recall: &'a [StoredMessage], cap: usize) -> Vec<&'a StoredMessage> {
-    let mut ordered: Vec<&StoredMessage> = recall
-        .iter()
-        .filter(|message| !message.content.trim().is_empty() && !is_raw_tool_trace(message))
-        .collect();
-    ordered.sort_by_key(|message| message.seq);
-    let mut selected = Vec::new();
-    let mut used = 0;
-    for message in ordered {
-        let cost = estimate_tokens(&message.content);
-        if !selected.is_empty() && used + cost > cap {
-            break;
-        }
-        selected.push(message);
-        used += cost;
-    }
-    selected
 }

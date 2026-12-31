@@ -75,6 +75,7 @@ pub(crate) async fn agent_catalog(
             free: false,
             vision: crate::ai_settings::is_vision_model(&fallback_for_error),
             thinking: Vec::new(),
+            context_window: None,
         }]
     });
     // Include saved models from the active profile so offline/custom endpoints
@@ -97,6 +98,10 @@ pub(crate) async fn agent_catalog(
                 free: false,
                 vision: crate::ai_settings::is_vision_model(trimmed),
                 thinking: Vec::new(),
+                context_window: active
+                    .context_window
+                    .filter(|window| *window > 0)
+                    .map(|window| window as usize),
             });
         }
     }

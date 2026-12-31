@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::assistant::{self, AssistantBackend, AssistantMessage};
 
+#[cfg(test)]
+#[path = "assistant_memory_parts/checkpoint_tests.rs"]
+mod checkpoint_tests;
 #[path = "assistant_memory_parts/core.rs"]
 mod core;
 #[path = "assistant_memory_parts/details.rs"]
@@ -20,17 +23,18 @@ mod details;
 mod helpers;
 #[path = "assistant_memory_parts/runtime.rs"]
 mod runtime;
+#[path = "assistant_memory_parts/window.rs"]
+mod window;
 pub use core::build_layers;
-use core::build_system;
+pub use core::build_layers_with_checkpoint;
 pub use core::estimate_tokens;
-use core::is_raw_tool_trace;
-use core::select_hot_window;
-use core::select_recall;
+pub use core::Checkpoint;
 pub use core::CultureNotes;
 pub use core::LayerBudget;
 pub use core::PromptLayers;
 pub use core::PromptStats;
 pub use core::TurnNote;
+pub use core::CHECKPOINT_TOKEN_CAP;
 pub use core::CULTURE_TOKEN_CAP;
 pub use core::DEFAULT_TOKEN_CEILING;
 pub use core::HOT_WINDOW_TOKEN_CAP;

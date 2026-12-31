@@ -46,6 +46,8 @@ mod annotations;
 mod app_state;
 mod assets;
 pub mod assistant;
+mod assistant_archive_update;
+pub mod assistant_compaction;
 pub mod assistant_context;
 mod assistant_entry;
 mod assistant_helpers;
@@ -178,9 +180,14 @@ async fn answer_in_scope_with_turn(
             }
         }
     }
-    let question = match assistant::normalize_question(&request.question) {
-        Ok(question) => question,
-        Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+    let manual_compact = assistant_compaction::is_compact_command(request.command.as_deref());
+    let question = if manual_compact && request.question.trim().is_empty() {
+        "Compact the conversation".to_owned()
+    } else {
+        match assistant::normalize_question(&request.question) {
+            Ok(question) => question,
+            Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+        }
     };
     let origin = normalize_assistant_origin(request.origin.as_deref());
     let watcher_origin = origin
@@ -258,32 +265,28 @@ async fn answer_in_scope_with_turn(
             }
         }
     };
-    let (
-        backend,
-        model,
-        vision,
-        session_token_ceiling,
-        session_compaction_mode,
-        provider_base_url,
-        provider_api_key,
-        thinking,
-        model_source,
-    ) = {
+    let (backend, settings) = {
         let ai = state
             .ai
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (
-            ai.backend.clone(),
-            ai.settings.model.clone(),
-            crate::ai_settings::is_vision_model(&ai.settings.model),
-            ai.settings.token_ceiling,
-            ai.settings.compaction_mode.clone(),
-            ai.settings.base_url.clone(),
-            ai.settings.request_key(),
-            ai.settings.thinking.clone(),
-            ai.settings.model_source.clone(),
-        )
+        (ai.backend.clone(), ai.settings.clone())
+    };
+    let model = settings.model.clone();
+    let vision = crate::ai_settings::is_vision_model(&model);
+    let session_token_ceiling = settings.token_ceiling;
+    let session_compaction_mode = settings.compaction_mode.clone();
+    let provider_base_url = settings.base_url.clone();
+    let provider_api_key = settings.request_key();
+    let thinking = settings.thinking.clone();
+    let model_source = settings.model_source.clone();
+    let compaction_settings = assistant_compaction::CompactionSettings {
+        auto: settings.auto_compaction,
+        buffer: settings.compaction_buffer.clone(),
+        keep_tokens: settings.compaction_keep_tokens,
+        context_window: assistant_compaction::context_window_for_state(state, &settings),
+        model: settings.model.clone(),
+        mode: mode.to_owned(),
     };
     let active_engine = state.engines.active_id();
     if backend.is_none() && active_engine == "builtin" {
@@ -424,43 +427,77 @@ async fn answer_in_scope_with_turn(
             .watcher_presence
             .human_preempt(&scope.id, "Stopped: the human sent a turn.");
     }
+    if manual_compact {
+        let (Some(archived), Some(store)) = (archived.as_ref(), store.as_ref()) else {
+            return assistant_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "manual compaction requires the session store".to_owned(),
+            );
+        };
+        let compaction_scope = format!("s{}", archived.assistant_seq);
+        let outcome = assistant_compaction::run_manual_compaction(
+            store,
+            backend.as_ref(),
+            archived,
+            &compaction_settings,
+            &compaction_scope,
+            "",
+            &question,
+        )
+        .await;
+        let answer = outcome.response_text();
+        let store_for_update = Arc::clone(store);
+        let session_id = archived.session_id.clone();
+        let seq = archived.assistant_seq;
+        let content = answer.clone();
+        let updated = tokio::task::spawn_blocking(move || {
+            store_for_update.update_assistant_message(
+                &session_id,
+                seq,
+                "complete",
+                Some(&content),
+                None,
+            )
+        })
+        .await;
+        if !matches!(updated, Ok(Ok(()))) {
+            return assistant_error_archived(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the answer could not be written to the session archive".to_owned(),
+                Some(archived),
+                "interrupted",
+            );
+        }
+        let status = "complete";
+        finish_turn_status(&lease, status);
+        let turn_id = lease.id().to_owned();
+        drop(lease);
+        return Json(assistant::AssistantResponse {
+            ok: true,
+            turn_id: Some(turn_id),
+            answer: Some(answer),
+            error: None,
+            context: None,
+            session_id: Some(archived.session_id.clone()),
+            user_seq: Some(archived.user_seq),
+            assistant_seq: Some(archived.assistant_seq),
+            assistant_status: Some(status.to_owned()),
+            wrote: false,
+            model: Some(compaction_settings.model.clone()),
+            usage: None,
+            duration_ms: None,
+        })
+        .into_response();
+    }
+
     // A reply quotes the archived message the user pointed at; the browser's
     // excerpt is only a fallback for the stateless/legacy path.
-    let reply_excerpt = request.reply_to_seq.and_then(|seq| {
-        if seq <= 0 {
-            return None;
-        }
-        let archived_text = archived.as_ref().and_then(|archived| {
-            archived
-                .messages
-                .iter()
-                .find(|message| message.seq == seq)
-                .map(|message| message.content.clone())
-        });
-        let text = archived_text.or_else(|| request.reply_snippet.clone())?;
-        let text = text.trim();
-        if text.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "The user is replying to #m{seq}. That message said:\n{text}"
-        ))
-    });
-    let spill_scope = match archived.as_ref() {
-        Some(archived) => format!("s{}", archived.assistant_seq),
-        None => "context".to_owned(),
-    };
-    let spill_file = match archived.as_ref() {
-        Some(archived) => format!("context-{}.md", archived.assistant_seq),
-        None => format!(
-            "context-{}-{}.md",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_millis())
-                .unwrap_or(0)
-        ),
-    };
+    let reply_excerpt = compose_reply_excerpt(
+        archived.as_ref(),
+        request.reply_to_seq,
+        request.reply_snippet.as_deref(),
+    );
+    let (spill_scope, spill_file) = spill_context_files(archived.as_ref());
     let assembled = prepared.finish(assistant_context::FinishInput {
         reply_excerpt: reply_excerpt.as_deref(),
         terminal_digest: request.terminal_digest.as_deref(),
@@ -470,6 +507,23 @@ async fn answer_in_scope_with_turn(
     });
     let context = assembled.context;
     let summary = assembled.summary;
+    let checkpoint = match (archived.as_ref(), store.as_ref()) {
+        (Some(archived), Some(store)) => {
+            let checkpoint_scope = format!("s{}", archived.assistant_seq);
+            assistant_compaction::prepare_checkpoint(
+                store,
+                backend.as_ref(),
+                archived,
+                &compaction_settings,
+                &checkpoint_scope,
+                &context,
+                &question,
+            )
+            .await
+        }
+        _ => None,
+    };
+
     let (system, history, prompt) = match archived.as_ref() {
         Some(archived) => build_archived_layers(
             archived,
@@ -480,6 +534,7 @@ async fn answer_in_scope_with_turn(
             &active_ids,
             &file_paths,
             &[],
+            checkpoint.as_ref(),
         ),
         None => {
             let prompt = format!("{context}\n\nQuestion: {question}\n");
@@ -811,84 +866,27 @@ async fn answer_in_scope_with_turn(
         ),
     };
     let succeeded = failure.is_none();
-    if let Some(archived) = archived.as_ref() {
-        if let Some(store) = store.as_ref() {
-            let session_id = archived.session_id.clone();
-            let seq = archived.assistant_seq;
-            let status_owned = status.to_owned();
-            let content = answer.clone();
-            let store_for_update = Arc::clone(store);
-            let updated = tokio::task::spawn_blocking(move || {
-                store_for_update.update_assistant_message(
-                    &session_id,
-                    seq,
-                    &status_owned,
-                    content.as_deref(),
-                    None,
+    if let (Some(archived), Some(store)) = (archived.as_ref(), store.as_ref()) {
+        if let Err(archive_failure) = assistant_archive_update::finalize_answer_archive(
+            store,
+            archived,
+            &memory_backend,
+            answer.as_deref(),
+            status,
+            succeeded,
+        )
+        .await
+        {
+            return if archive_failure.archived {
+                assistant_error_archived(
+                    archive_failure.status,
+                    archive_failure.message,
+                    Some(archived),
+                    status,
                 )
-            })
-            .await;
-            // A failed archive write on a successful answer must be visible, not silent.
-            if succeeded && !matches!(updated, Ok(Ok(()))) {
-                return assistant_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "the answer could not be written to the session archive".to_owned(),
-                );
-            }
-            if succeeded {
-                let store_for_culture = Arc::clone(store);
-                let session_for_culture = archived.session_id.clone();
-                let previous_culture = archived.session.culture_notes.clone();
-                let compaction_mode = archived.session.compaction_mode.clone();
-                let culture_result =
-                    tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-                        let messages = store_for_culture
-                            .list_assistant_messages(&session_for_culture, MAX_SESSION_MESSAGES)?;
-                        let culture =
-                            assistant_memory::update_culture(&previous_culture, &messages);
-                        store_for_culture.set_assistant_culture(&session_for_culture, &culture)?;
-                        Ok(culture)
-                    })
-                    .await;
-                match culture_result {
-                    Ok(Ok(culture)) => {
-                        // LLM compaction is optional and detached: it never delays an answer.
-                        if compaction_mode == "llm"
-                            && assistant_memory::estimate_tokens(&culture)
-                                > assistant_memory::CULTURE_TOKEN_CAP
-                        {
-                            let store_for_summary = Arc::clone(store);
-                            let backend_for_summary = Arc::clone(&memory_backend);
-                            let session_for_summary = archived.session_id.clone();
-                            tokio::task::spawn_blocking(move || {
-                                let compacted = assistant_memory::compact_culture(
-                                    backend_for_summary.as_ref(),
-                                    "llm",
-                                    &culture,
-                                );
-                                let _ = store_for_summary
-                                    .set_assistant_culture(&session_for_summary, &compacted);
-                            });
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        return assistant_error_archived(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("could not update session memory: {error}"),
-                            Some(archived),
-                            status,
-                        )
-                    }
-                    Err(error) => {
-                        return assistant_error_archived(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("session memory task failed: {error}"),
-                            Some(archived),
-                            status,
-                        )
-                    }
-                }
-            }
+            } else {
+                assistant_error(archive_failure.status, archive_failure.message)
+            };
         }
     }
     if let Some((status_code, message)) = failure {

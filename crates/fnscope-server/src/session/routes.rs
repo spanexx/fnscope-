@@ -36,7 +36,15 @@ fn resolve_scope(state: &AppState, id: &str) -> Result<ScopeConfig, Response> {
 }
 
 fn normalize_request(mut request: AssistantRequest) -> Result<AssistantRequest, String> {
-    request.question = assistant::normalize_question(&request.question)?;
+    if crate::assistant_compaction::is_compact_command(request.command.as_deref()) {
+        request.question = match assistant::normalize_question(&request.question) {
+            Ok(question) => question,
+            Err(_) if request.question.trim().is_empty() => "Compact the conversation".to_owned(),
+            Err(message) => return Err(message),
+        };
+    } else {
+        request.question = assistant::normalize_question(&request.question)?;
+    }
     request.mode = match request.mode.trim() {
         "" | "build" => "build".to_owned(),
         "plan" => "plan".to_owned(),
@@ -160,7 +168,13 @@ pub(crate) async fn scoped_assistant_inbox(
     let store_for_task = Arc::clone(&store);
     let session_id = session.id.clone();
     let key_for_task = key.clone();
-    let text = request.question.clone();
+    let text = if crate::assistant_compaction::is_compact_command(request.command.as_deref())
+        && request.question.trim().is_empty()
+    {
+        "Compact the conversation".to_owned()
+    } else {
+        request.question.clone()
+    };
     let delivery_owned = delivery.to_owned();
     let admitted = tokio::task::spawn_blocking(move || {
         store_for_task.admit_session_inbox(

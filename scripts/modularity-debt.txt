@@ -53,9 +53,9 @@ crates/fnscope-server/src/agent/model.rs	1266	size
 crates/fnscope-server/src/agent/opencode.rs	6117	size
 crates/fnscope-server/src/agent/permission.rs	1086	size
 crates/fnscope-server/src/agent/tools/goal.rs	1181	size
-crates/fnscope-server/src/ai_settings.rs	1656	size
-crates/fnscope-server/src/assistant.rs	3046	size
-crates/fnscope-server/src/lib.rs	934	size
+crates/fnscope-server/src/ai_settings.rs	1350	size
+crates/fnscope-server/src/assistant.rs	3023	size
+crates/fnscope-server/src/lib.rs	931	size
 crates/fnscope-server/src/runner/node.rs	880	size
 crates/fnscope-server/src/runner/python.rs	770	size
 crates/fnscope-server/src/workspace.rs	2087	size

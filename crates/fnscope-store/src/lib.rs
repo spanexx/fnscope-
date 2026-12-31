@@ -30,7 +30,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 35;
+pub const STORE_SCHEMA_VERSION: i64 = 36;
 
 /// Owner key of the human's primary assistant session in a project.
 pub const MAIN_SESSION_OWNER: &str = "main";
@@ -51,6 +51,7 @@ pub use store::paths::*;
 pub use store::source_control::{
     GraphChangeEvent, GraphChangeSummary, GraphFunctionChange, SourceControlArtifactChange,
 };
+pub use store::AssistantCompaction;
 pub(crate) use store::*;
 
 /// Monotonic suffix so change-ledger ids stay unique within one transaction.
