@@ -2961,9 +2961,6 @@ function WorkspaceApp() {
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
           onNewProject={openNewProject}
-          onOpenWorkspace={
-            scope && !scope.compatibility ? openWorkspaceTab : undefined
-          }
         />
       )}
       sidebar={PANEL_WINDOW ? null : (
@@ -3168,8 +3165,9 @@ function WorkspaceApp() {
           activity={activity}
           liveOperatorEnabled={ui.liveOperatorEnabled}
           onToggleLiveOperator={toggleLiveOperator}
-          onOpenTypes={() => openWorkspaceTab('types')}
-          onOpenPlan={() => openWorkspaceTab('plan')}
+          onOpenWorkspace={
+            scope && !scope.compatibility ? () => openWorkspaceTab('annotations') : undefined
+          }
           {...sourceControl.stripProps}
         />
       )}

@@ -1,0 +1,43 @@
+Status: Locked
+Pack: workspace-status-compact
+Date: 2027-01-01
+
+# GRILL - workspace status-bar icon and compact header crumb
+
+Source: user screenshots and request: "move workspace to status bar remove from
+header, when opened we see [Project workspace with Annotations / Types / Models
+/ Plan by patch tabs] remove type and model and plan by patch from status bar as
+is in the workspace"; later clarified: "the workspace should be just an icon
+close to the api workspace button at the status bar"; and image3 vs Zed git
+crumb image4: "the [scope + breadcrumb control] is bulky make is smaller like
+zed's git".
+
+## Locked decisions
+
+[agent decision] Move the Workspace control out of TopBar into ProvenanceStrip
+as an icon-only 22px status-bar trigger placed immediately beside
+`ApiWorkspaceControl` at the right edge.
+WHY: The user explicitly asked for an icon only, close to the API workspace
+button. Removing the header dropdown also clears the last header control from
+the Zed-style chrome.
+SOURCE: user screenshot 1 (header Workspace button), screenshot 5 (old status
+bar types/plan buttons), and follow-up clarification; `TopBar.tsx`,
+`ProvenanceStrip.tsx`, `ApiWorkspaceControl`.
+
+[agent decision] Clicking the Workspace icon opens the Project workspace dialog
+with its existing Annotations / Types / Models / Plan by patch tabs; remove the
+standalone Types/Models and Plan by patch buttons from the status bar.
+WHY: The modal in screenshot 2 already exposes all three sections. Keeping
+duplicate status-bar buttons wastes space and contradicts "remove type and model
+and plan by patch from status bar as is in the workspace".
+SOURCE: user screenshots 2 and 5; `GoalDialog.tsx` tabs and `App.tsx`
+`openWorkspaceTab`.
+
+[agent decision] Restyle ScopeSwitcher and BreadcrumbBar from bordered 14px/13px
+pills into compact borderless inline controls (22-24px high, 11-11.5px text,
+smaller chevrons and gaps) like Zed's git branch crumb.
+WHY: Screenshot 3 shows a bulky bordered project pill plus an accent-bordered
+function chip; Zed's git breadcrumb in screenshot 4 is quiet inline mono text
+with a thin slash/chevron. The header should read as one compact row.
+SOURCE: user screenshots 3 and 4; `ScopeSwitcher.tsx`, `BreadcrumbBar.tsx`,
+`TopBar.tsx`.
