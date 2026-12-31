@@ -40,9 +40,9 @@ import {
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { OrchestratorToolCard } from './OrchestratorCards';
 import { StopBanner } from './StopBanner';
+import { StepLimitNotice } from './StepLimitNotice';
 import type { ExecutionScopeMeta } from './scopes';
 import type { Turn } from './AssistantProvider';
-
 export interface AssistantScopeStreamProps {
   turn: Turn;
   meta: ExecutionScopeMeta;
@@ -54,8 +54,8 @@ export interface AssistantScopeStreamProps {
     feedback?: string
   ): Promise<void>;
   onShowTerminal(sessionId: string): void;
+  projectScopeId?: string;
 }
-
 const ACTION_STATUS: Record<ActionChipStatus, string> = {
   queued: 'Queued',
   running: 'Running',
@@ -64,7 +64,6 @@ const ACTION_STATUS: Record<ActionChipStatus, string> = {
   'confirmation-required': 'Needs approval',
   cancelled: 'Cancelled',
 };
-
 /** Renders a working/failed/approval marker; routine completed rows stay quiet. */
 function RowMark({
   state,
@@ -94,7 +93,6 @@ function RowMark({
   }
   return null;
 }
-
 /** Fixed-width right-aligned tabular duration slot. */
 function DurationSlot({ text }: { text: string }) {
   return (
@@ -103,7 +101,6 @@ function DurationSlot({ text }: { text: string }) {
     </span>
   );
 }
-
 /** Quiet Thought row: hairline left edge, muted label, no routine checkmark. */
 function ThoughtRow({ step, nowMs }: { step: ScopeEventStep; nowMs: number }) {
   const working = step.state === 'working';
@@ -165,7 +162,6 @@ function ThoughtRow({ step, nowMs }: { step: ScopeEventStep; nowMs: number }) {
     </li>
   );
 }
-
 /** One parsed search hit row under a Grep row. */
 function SearchHits({ run }: { run: SearchRun }) {
   const [showAll, setShowAll] = useState(false);
@@ -265,7 +261,6 @@ function SearchRow({
     </li>
   );
 }
-
 function TestRowView({ row }: { row: TestRow }) {
   if (row.status === 'passed') {
     return (
@@ -433,7 +428,6 @@ function TestCard({
     </li>
   );
 }
-
 /** Generic shell row: quiet on success, crimson Exit N + indented error on failure. */
 function ShellRow({
   step,
@@ -691,7 +685,6 @@ function PermissionCard({
     </div>
   );
 }
-
 function StepRow({
   step,
   turn,
@@ -699,6 +692,7 @@ function StepRow({
   nowMs,
   onReplyPermission,
   onShowTerminal,
+  projectScopeId,
 }: {
   step: ScopeEventStep;
   turn: Turn;
@@ -706,7 +700,9 @@ function StepRow({
   nowMs: number;
   onReplyPermission: AssistantScopeStreamProps['onReplyPermission'];
   onShowTerminal: AssistantScopeStreamProps['onShowTerminal'];
+  projectScopeId?: string;
 }) {
+  if (step.stepLimit) return <StepLimitNotice step={step} projectScopeId={projectScopeId} />;
   if (step.compaction) {
     return (
       <li data-agent-event={step.kind} data-event-state={step.state} className="py-1">
@@ -760,7 +756,6 @@ function StepRow({
     />
   );
 }
-
 interface StreamUnit {
   kind: 'step' | 'files';
   steps: ScopeEventStep[];
@@ -802,6 +797,7 @@ export default function AssistantScopeStream({
   nowMs,
   onReplyPermission,
   onShowTerminal,
+  projectScopeId,
 }: AssistantScopeStreamProps) {
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
     () => new Set()
@@ -933,6 +929,7 @@ export default function AssistantScopeStream({
                   nowMs={nowMs}
                   onReplyPermission={onReplyPermission}
                   onShowTerminal={onShowTerminal}
+                  projectScopeId={projectScopeId}
                 />
               );
             })

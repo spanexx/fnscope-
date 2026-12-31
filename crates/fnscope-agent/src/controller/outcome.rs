@@ -45,6 +45,30 @@ pub(super) fn finish<S: EventSink>(sink: &mut S, outcome: ControllerOutcome) -> 
     outcome
 }
 
+/// Seals a step-limit ending with any prose already produced, without a late retry.
+pub(super) fn seal_step_limit<S: EventSink>(
+    sink: &mut S,
+    transcript: Vec<TranscriptMessage>,
+    last_text: String,
+    steps: usize,
+) -> ControllerOutcome {
+    let answer = last_text;
+    if !answer.trim().is_empty() {
+        sink.emit(AgentEvent::FinalReply {
+            content: answer.clone(),
+        });
+    }
+    finish(
+        sink,
+        ControllerOutcome {
+            answer,
+            reason: SealingReason::StepLimit,
+            steps,
+            transcript,
+        },
+    )
+}
+
 /// Seals the turn as cancelled with any prose already produced, without a late FinalReply.
 pub(super) fn cancelled(
     transcript: Vec<TranscriptMessage>,

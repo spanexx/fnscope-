@@ -119,11 +119,9 @@ export interface AssistantPanelProps {
   /** Project drafts for the Blueprint State rail card and step counts. */
   drafts?: DraftFnRecord[];
 }
-
 const MAX_INCLUDED = 3;
 /** Container width at which the assistant switches to the side-rail layout. */
 const RAIL_BREAKPOINT = 900;
-
 /**
  * The assistant drawer/window: one calm action stream inside FN Scope's warm
  * graphite palette. It never holds a second copy of the project: the shared
@@ -1006,6 +1004,7 @@ export default function AssistantPanel({
             nowMs={nowMs}
             onReplyPermission={replyPermission}
             onShowTerminal={showTerminal}
+            projectScopeId={scope?.id}
           />
         ) : null}
         {hasReply ? (

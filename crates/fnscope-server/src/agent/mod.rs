@@ -43,6 +43,7 @@ pub mod recovery;
 pub mod run;
 pub mod runs;
 pub(crate) mod sidecar_errors;
+pub mod step_guard;
 pub mod store;
 pub mod stream;
 pub mod subagents;

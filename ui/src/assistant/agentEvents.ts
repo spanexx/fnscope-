@@ -4,6 +4,7 @@
  * testable without React.
  */
 import type { AgentEventView } from '../types/index';
+import { stepLimitNotice, type StepLimitView } from './stepLimitModel';
 import {
   compactionDividerLabel,
   compactionStepState,
@@ -30,7 +31,6 @@ export interface ScopeTask {
   title: string;
   status: 'pending' | 'in_progress' | 'completed';
 }
-
 /** One file change rendered as a diff pill. */
 export interface ScopeFileChange {
   path: string;
@@ -40,7 +40,6 @@ export interface ScopeFileChange {
   /** True only when the server reported the file as newly created. */
   created?: boolean;
 }
-
 /** One shell call rendered as an OpenDevin-style terminal block. */
 export interface ScopeShellRun {
   /** Server terminal session id, shown in the header. */
@@ -50,7 +49,6 @@ export interface ScopeShellRun {
   /** Process exit code; null when the payload did not carry one. */
   exitCode: number | null;
 }
-
 /** One rendered row inside an Execution Scope. */
 export interface ScopeEventStep {
   id: string;
@@ -84,9 +82,8 @@ export interface ScopeEventStep {
   tool?: string;
   /** Short 800-char header shown for a completed thought row. */
   summary?: string;
-  compaction?: CompactionView; stop?: boolean; // CompactionDivider payload / engine stop error
+  compaction?: CompactionView; stop?: boolean; stepLimit?: StepLimitView; // CompactionDivider payload / engine stop error / watcher state
 }
-
 /** Converts one event to a row, or null when it belongs elsewhere. */
 export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
   const payload = record(event.payload);
@@ -235,6 +232,13 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const engine = (event.callId ?? '').toLowerCase() === 'engine';
       return { id, kind: event.kind, label: engine ? 'Stopped' : 'Action failed', detail: error, state: 'failed', ...(engine ? { stop: true } : {}) };
     }
+    case 'StepLimitReached':
+    case 'StepLimitContinued':
+    case 'StepLimitPaused': {
+      const stepLimit = stepLimitNotice(event.kind, payload);
+      if (!stepLimit) return null;
+      return { id: 'step-limit-watcher', kind: event.kind, label: stepLimit.label, state: 'info', stepLimit };
+    }
     case 'CompactionQueued':
     case 'CompactionStarted':
     case 'CompactionCompleted':
@@ -255,7 +259,6 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       return null;
   }
 }
-
 /**
  * Maps a whole event list, merging one tool call into one row and one thought
  * into one row. A sealed scope never leaves a spinner behind.
@@ -299,6 +302,11 @@ export function scopeEventSteps(
     }
     if (index !== undefined) {
       const previous = steps[index];
+      // Step-limit watcher states collapse into one row: paused -> continued.
+      if (step.stepLimit) {
+        steps[index] = step;
+        continue;
+      }
       if (event.kind === 'ActionProposed') {
         steps[index] = {
           ...previous,
@@ -428,7 +436,6 @@ export function scopeEventSteps(
         : step
   );
 }
-
 /** True for a settled thought row with nothing to show. */
 function isEmptyThought(step: ScopeEventStep): boolean {
   return (
@@ -438,7 +445,6 @@ function isEmptyThought(step: ScopeEventStep): boolean {
     !step.detail
   );
 }
-
 /**
  * Overlays durable rows onto the live buffer without letting transient frames
  * jump the queue. `ThoughtDelta` frames carry `seq: 0`, so sorting them by seq
@@ -468,7 +474,6 @@ export function mergeEventLists(
   );
   return [...durable, ...live];
 }
-
 /** One work group inside a turn, split by the model's interim messages. */
 export interface ScopeGroup {
   /** Stable id within the turn. */
@@ -480,7 +485,6 @@ export interface ScopeGroup {
   /** Assistant prose that introduced this group, rendered outside the rows. */
   messages: string[];
 }
-
 /**
  * Splits a turn's events into work groups at each `InterimMessage`.
  *
@@ -523,7 +527,6 @@ export function scopeGroups(
   flush();
   return groups;
 }
-
 /** Latest task list rendered above the timeline. */
 export function scopeTasks(
   events: readonly AgentEventView[] | undefined,
@@ -558,7 +561,6 @@ export function scopeTasks(
   }
   return [];
 }
-
 /** Maps a tool name to the word shown in the header summary. */
 export function toolCategory(tool: string): string {
   if (tool === 'tools.discover') return 'Discover';
@@ -577,7 +579,6 @@ export function toolCategory(tool: string): string {
   if (tool.startsWith('ui.') || tool.startsWith('app.')) return 'UI';
   return 'Tool';
 }
-
 /** Header text: `Used 4 Discover, Blueprint, Search`. */
 export function scopeToolSummary(events: readonly AgentEventView[] | undefined): {
   used: number;
@@ -595,7 +596,6 @@ export function scopeToolSummary(events: readonly AgentEventView[] | undefined):
   }
   return { used: seenTools.size, categories: categories.join(', ') };
 }
-
 /** True when a failed call was never corrected by a later success of the same tool. */
 export function hasUnresolvedFailures(events: readonly AgentEventView[] | undefined): boolean {
   if (!Array.isArray(events) || !events.length) return false;

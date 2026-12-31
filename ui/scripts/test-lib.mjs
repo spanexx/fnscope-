@@ -86,6 +86,10 @@ const {
   questionProgressLabel,
   clampQuestionTab,
 } = await bundle('src/assistant/questionModel.ts', 'question-model');
+const { stepLimitNotice, stepLimitHeadline } = await bundle(
+  'src/assistant/stepLimitModel.ts',
+  'step-limit-model'
+);
 const {
   blankArrayItem,
   deleteAt,
@@ -13240,4 +13244,92 @@ test('browser chrome shortcuts are blocked in desktop windows without breaking a
   assert.match(menu, /blockBrowserChromeShortcut\(event, \{ allowCtrlJ: true, allowAltHistory: true \}\)/);
   const guard = read('src/components/WebviewGuard.tsx');
   assert.match(guard, /installWebviewShortcutGuard\(\{ blockContextMenu: true \}\)/);
+});
+
+test('step-limit watcher events project to review, continue, pause and stop states', () => {
+  const review = stepLimitNotice('StepLimitReached', {
+    decision: 'review',
+    reason: 'Checking progress at the step limit.',
+    step: 24,
+    limit: 24,
+    softChunk: 24,
+    autoContinues: 0,
+    autoCap: 3,
+    hardLimit: 192,
+  });
+  assert.equal(review.kind, 'review');
+  assert.match(stepLimitHeadline(review), /Checking progress at the step limit/);
+
+  const continued = stepLimitNotice('StepLimitContinued', {
+    decision: 'auto',
+    reason: 'still making progress',
+    step: 24,
+    limit: 48,
+    softChunk: 24,
+    automatic: true,
+    autoContinues: 1,
+    autoCap: 3,
+    hardLimit: 192,
+  });
+  assert.equal(continued.kind, 'continued');
+  assert.equal(stepLimitHeadline(continued), 'Continuing automatically — still making progress');
+
+  const paused = stepLimitNotice('StepLimitPaused', {
+    decision: 'ask_user',
+    reason: 'confirm whether to keep going',
+    step: 48,
+    limit: 48,
+    softChunk: 24,
+    scopeId: 's2',
+    autoContinues: 3,
+    autoCap: 3,
+    hardLimit: 192,
+  });
+  assert.equal(paused.kind, 'paused');
+  assert.equal(paused.scopeId, 's2');
+  assert.equal(stepLimitHeadline(paused), 'confirm whether to keep going');
+
+  const stopped = stepLimitNotice('StepLimitPaused', {
+    decision: 'stop',
+    reason: 'Hard step cap reached (192 steps); automatic continuation is disabled.',
+    step: 192,
+    limit: 192,
+    softChunk: 24,
+    hardLimit: 192,
+  });
+  assert.equal(stopped.kind, 'stopped');
+  assert.match(stepLimitHeadline(stopped), /Hard step cap reached/);
+
+  const steps = scopeEventSteps([
+    {
+      seq: 1,
+      kind: 'StepLimitPaused',
+      payload: { decision: 'ask_user', reason: 'confirm', step: 24, scopeId: 's2' },
+      createdAt: '',
+    },
+    {
+      seq: 2,
+      kind: 'StepLimitContinued',
+      payload: { decision: 'user', reason: 'User continued after the step-limit pause.', automatic: false, step: 24 },
+      createdAt: '',
+    },
+  ]);
+  assert.equal(steps.length, 1, 'paused and continued collapse into one notice row');
+  assert.equal(steps[0].kind, 'StepLimitContinued');
+  assert.equal(steps[0].state, 'info');
+  assert.equal(steps[0].stepLimit.kind, 'continued');
+  assert.equal(stepLimitHeadline(steps[0].stepLimit), 'Continuing — User continued after the step-limit pause.');
+
+  const api = readFileSync(join(root, 'src/assistant/orchestratorApi.ts'), 'utf8');
+  assert.match(api, /\/assistant\/step-limit\/continue/);
+  assert.match(api, /executionScopeId/);
+  const notice = readFileSync(join(root, 'src/assistant/StepLimitNotice.tsx'), 'utf8');
+  assert.match(notice, /data-step-limit-continue/);
+  assert.match(notice, /data-step-limit="paused"/);
+  assert.match(notice, /data-step-limit="stopped"/);
+  assert.match(notice, /Continue is unavailable at the hard cap/);
+  assert.match(notice, /disabled=\{busy\}/);
+  assert.match(notice, /data-step-limit-error/);
+  const stream = readFileSync(join(root, 'src/assistant/AssistantStream.tsx'), 'utf8');
+  assert.match(stream, /if \(step\.stepLimit\) return <StepLimitNotice step=\{step\} projectScopeId=\{projectScopeId\} \/>/);
 });

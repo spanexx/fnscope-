@@ -138,3 +138,19 @@ export async function resumeSuspendedTurn(scope: ScopeDescriptor, turnId: string
     method: 'POST',
   });
 }
+
+/** Signals the step-limit watcher to resume the same paused turn/transcript. */
+export async function continueStepLimit(
+  scopeId: string,
+  executionScopeId?: string
+): Promise<void> {
+  if (!scopeId.trim()) throw new Error('Select a project before continuing.');
+  await requestJsonDetailed(
+    `/api/scopes/${encodeURIComponent(scopeId)}/assistant/step-limit/continue`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(executionScopeId ? { scopeId: executionScopeId } : {}),
+    }
+  );
+}
