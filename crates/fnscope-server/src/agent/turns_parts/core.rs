@@ -173,3 +173,28 @@ pub struct TurnController {
     pub(super) state: Mutex<ControllerState>,
     pub(super) store: Option<Arc<Store>>,
 }
+
+impl TurnController {
+    /// Re-activates one suspended turn under its original id and conversation.
+    pub fn resume_suspended(self: &Arc<Self>, turn: &TurnRecord) -> Option<TurnLease> {
+        let key = conversation_key(&turn.project_scope_id, &turn.owner_key);
+        let mut state = self.lock();
+        if state.active.contains_key(&key) {
+            return None;
+        }
+        let mut info = TurnInfo::from(turn.clone());
+        info.status = "running".to_owned();
+        info.started_at = Some(now_rfc3339());
+        let cancel = CancelToken::new();
+        state.active.insert(
+            key,
+            ActiveTurn {
+                info: info.clone(),
+                cancel: cancel.clone(),
+            },
+        );
+        drop(state);
+        self.set_store_status(&info.id, "running", None);
+        Some(self.make_lease(self, info, cancel))
+    }
+}

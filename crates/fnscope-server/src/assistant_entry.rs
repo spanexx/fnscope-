@@ -68,6 +68,29 @@ pub(crate) async fn answer_via_task(
     }
 }
 
+/// Re-runs an interrupted turn with its existing archived seqs and lease.
+pub(crate) async fn answer_resume_via_task(
+    state: &Arc<AppState>,
+    scope_id: &str,
+    request: assistant::AssistantRequest,
+    target: ResumeTarget,
+    lease: agent::turns::TurnLease,
+) -> Response {
+    let state = Arc::clone(state);
+    let scope_id = scope_id.to_owned();
+    match tokio::spawn(async move {
+        answer_in_scope_with_turn(&state, &scope_id, request, Some(lease), Some(target)).await
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => assistant_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("assistant resume task failed: {error}"),
+        ),
+    }
+}
+
 /// Body of `POST /api/scopes/{id}/assistant/activity`.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,5 +131,5 @@ pub(crate) async fn answer_in_scope(
     scope_id: &str,
     request: assistant::AssistantRequest,
 ) -> Response {
-    answer_in_scope_with_turn(state, scope_id, request, None).await
+    answer_in_scope_with_turn(state, scope_id, request, None, None).await
 }

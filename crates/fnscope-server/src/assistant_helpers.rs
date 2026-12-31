@@ -148,6 +148,96 @@ pub(crate) fn clip_text(text: &str, limit: usize) -> String {
         + "…"
 }
 
+/// Existing archived turn re-opened after a restart instead of appending a duplicate.
+#[derive(Clone, Debug)]
+pub(crate) struct ResumeTarget {
+    /// Assistant session that owns the archived turn.
+    pub(crate) session_id: String,
+    /// Archived user message seq.
+    pub(crate) user_seq: i64,
+    /// Archived assistant placeholder seq.
+    pub(crate) assistant_seq: i64,
+    /// Author stamp carried by the interrupted turn, when non-human.
+    pub(crate) origin: Option<String>,
+}
+
+/// Starts a fresh archived turn or re-opens the interrupted one in place.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_ask_archive(
+    store: &fnscope_store::Store,
+    scope_key: &str,
+    token_ceiling: i64,
+    compaction_mode: &str,
+    history: &[(String, String)],
+    question: &str,
+    reply_to_seq: Option<i64>,
+    reply_snippet: Option<&str>,
+    origin: Option<&str>,
+    resume: Option<&ResumeTarget>,
+) -> anyhow::Result<ArchivedAsk> {
+    if let Some(target) = resume {
+        return resume_ask(store, scope_key, target, compaction_mode);
+    }
+    persist_ask_start(
+        store,
+        scope_key,
+        token_ceiling,
+        compaction_mode,
+        history,
+        question,
+        reply_to_seq,
+        reply_snippet,
+        origin,
+    )
+}
+
+/// Re-opens the archived user/assistant rows of an interrupted turn.
+fn resume_ask(
+    store: &fnscope_store::Store,
+    scope_key: &str,
+    target: &ResumeTarget,
+    _compaction_mode: &str,
+) -> anyhow::Result<ArchivedAsk> {
+    let session = store
+        .get_assistant_session(scope_key)?
+        .filter(|session| session.id == target.session_id)
+        .ok_or_else(|| anyhow::anyhow!("archived session {} was not found", target.session_id))?;
+    let messages = store.list_assistant_messages(&target.session_id, MAX_SESSION_MESSAGES)?;
+    if !messages
+        .iter()
+        .any(|message| message.seq == target.user_seq && message.role == "user")
+    {
+        anyhow::bail!("archived user message #m{} was not found", target.user_seq);
+    }
+    if !messages
+        .iter()
+        .any(|message| message.seq == target.assistant_seq && message.role == "assistant")
+    {
+        anyhow::bail!(
+            "archived assistant message #m{} was not found",
+            target.assistant_seq
+        );
+    }
+    store.update_assistant_message(
+        &target.session_id,
+        target.assistant_seq,
+        "streaming",
+        None,
+        None,
+    )?;
+    if let Some(origin) = target.origin.as_deref() {
+        store.set_assistant_origin(&target.session_id, target.user_seq, Some(origin))?;
+        store.set_assistant_origin(&target.session_id, target.assistant_seq, Some(origin))?;
+    }
+    Ok(ArchivedAsk {
+        session_id: target.session_id.clone(),
+        user_seq: target.user_seq,
+        assistant_seq: target.assistant_seq,
+        session,
+        messages,
+    })
+}
+
 /// Persists the user turn and the streaming placeholder before the model call.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn persist_ask_start(

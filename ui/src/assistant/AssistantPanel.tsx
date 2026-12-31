@@ -1217,7 +1217,6 @@ export default function AssistantPanel({
                 </p>
               ) : null}
 
-              {scope ? <SuspendedTurnsCard scope={scope} /> : null}
               {turns.map((turn) => renderTurn(turn, scopes.get(turn.id)))}
 
               {busy &&
@@ -1269,6 +1268,7 @@ export default function AssistantPanel({
 
       <WaitStrip scope={scope} />
       <PendingQuestionsPanel scope={scope} />
+      <SuspendedTurnsCard scope={scope} />
       {showJump ? (
         <div className="flex shrink-0 justify-center py-0.5" data-jump-slot>
           <button

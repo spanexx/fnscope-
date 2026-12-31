@@ -199,7 +199,8 @@ pub(crate) async fn dispatch_watcher_auto_continue(
         origin: Some(origin),
         ..Default::default()
     };
-    let response = answer_in_scope_with_turn(state, project_scope, request, Some(lease)).await;
+    let response =
+        answer_in_scope_with_turn(state, project_scope, request, Some(lease), None).await;
     if !response.status().is_success() {
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), 64 * 1024)

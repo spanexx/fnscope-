@@ -109,9 +109,10 @@ import {
 } from './quotedRanges';
 import { mergeEventLists, scopeFocus } from './agentEvents';
 import { replySnippet } from './composer';
+import { clearComposerDraft } from './composerDraft';
+import { useComposerDraft } from './useComposerDraft';
 import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
 import type { AssistantMention } from './askContext';
-
 /** One rendered conversation entry; chips update by turn id, not list position. */
 export interface Turn {
   /** Monotonic id; action chips update by turn id, not list position. */
@@ -142,7 +143,6 @@ export interface Turn {
   /** Message this user turn replies to, with its frozen excerpt. */
   replyTo?: { seq: number; snippet: string };
 }
-
 /**
  * The one assistant runtime shared by the drawer and the floating HUD.
  * Both surfaces read and write this object, so history and consent never fork.
@@ -272,7 +272,6 @@ export interface AssistantRuntime {
   /** Sets or clears the reply target shown above the composer. */
   setReplyTo(value: { seq: number; content: string } | null): void;
 }
-
 export interface AssistantProviderProps {
   scope: ScopeDescriptor | null;
   /** The focused function; null on a data-only project where only the audit runs. */
@@ -307,10 +306,8 @@ export interface AssistantProviderProps {
   onAutoSpeakChange(value: boolean): void;
   children: React.ReactNode;
 }
-
 const MAX_INCLUDED = 3;
 const AssistantContext = createContext<AssistantRuntime | null>(null);
-
 /**
  * Owns the drawer's conversation, composer and capability probes once, so the
  * dock and the HUD cannot start two ask loops or disagree about pending chips.
@@ -403,7 +400,6 @@ export function AssistantProvider({
   const [listening, setListening] = useState(false);
   const [agentFocus, setAgentFocus] = useState<AgentFocus | null>(null);
   const [replyTo, setReplyToState] = useState<{ seq: number; content: string } | null>(null);
-
   const findings = useMemo(
     () => (blueprint ? sortFindings(blueprint.findings) : []),
     [blueprint]
@@ -413,12 +409,10 @@ export function AssistantProvider({
     for (const finding of blueprint?.findings ?? []) counts[finding.severity] += 1;
     return counts;
   }, [blueprint]);
-
   const neighbours = useMemo(
     () => (fn && graph ? assistantNeighbours(graph, fn) : []),
     [graph, fn]
   );
-
   // The compatibility lane starts on `default` and resolves to the scanned scope
   // id for the same project. Only a different project root is a new conversation.
   const projectKey = scope ? scope.rootDir || scope.id : '';
@@ -428,7 +422,6 @@ export function AssistantProvider({
   useEffect(() => {
     turnsRef.current = turns;
   }, [turns]);
-
   /** Re-reads one scope's durable events, merging them over any live SSE buffer. */
   const refreshScopeEvents = useCallback(
     async (scopeId: string, signal?: AbortSignal) => {
@@ -455,7 +448,6 @@ export function AssistantProvider({
     },
     [scope]
   );
-
   /** Refetches known scopes, and optionally discovers a new assistant scope. */
   const refreshKnownScopes = useCallback(
     async (discover = false) => {
@@ -513,7 +505,6 @@ export function AssistantProvider({
   useEffect(() => {
     refreshKnownScopesRef.current = refreshKnownScopes;
   }, [refreshKnownScopes]);
-
   /** Replaces local/streaming placeholders with the durable archive after Stop/error. */
   const rehydrateSession = useCallback(async (target: ScopeDescriptor, generation: number) => {
     if (target.compatibility) return;
@@ -554,7 +545,6 @@ export function AssistantProvider({
     setAgentFocus(hydratedFocus);
     turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
   }, []);
-
   /** Refetches every primary scope the drawer knows about. */
 
   // Access level is per project session; full is the documented default.
@@ -634,6 +624,13 @@ export function AssistantProvider({
     setAgentFocus(null);
     setReplyToState(null);
   }, [projectKey, cancelActiveTurn]);
+
+  useComposerDraft({
+    scopeId: scope?.id,
+    projectKey,
+    value: { question, mode, access, attachViewport, mentions, include, contextRefs, quotedRanges, replyTo },
+    setters: { setQuestion, setMode, setAccess: setAccessState, setAttachViewport: setAttachViewportState, setMentions, setInclude, setContextRefs, setQuotedRanges, setReplyTo: setReplyToState },
+  });
 
   // Neighbour chips and an app.focus function expire when the selected function changes.
   useEffect(() => {
@@ -1530,6 +1527,7 @@ export function AssistantProvider({
         setError(null);
         try {
           const admitted = await enqueueAssistantMessage(scope, requestPayload, 'queue');
+          clearComposerDraft(scope.id);
           if (admitted.sessionId) setSessionId(admitted.sessionId);
           setPending((previous) => {
             const next = previous.filter((item) => item.id !== admitted.pending.id);
@@ -1574,6 +1572,7 @@ export function AssistantProvider({
       setContextRefs([]);
       setQuotedRanges([]);
       setReplyToState(null);
+      clearComposerDraft(scope.id);
       setBusy(true);
       setError(null);
       // Sending a turn with annotation context marks those annotations as being
@@ -1986,6 +1985,7 @@ export function AssistantProvider({
     setQuotedRanges([]);
     setAgentFocus(null);
     setReplyToState(null);
+    clearComposerDraft(scope.id);
     try {
       const session = await resetAssistantSession(scope);
       setSessionId(session.session.id);

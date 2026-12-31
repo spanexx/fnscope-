@@ -147,6 +147,7 @@ pub(super) fn run_watcher_engine(
                 read_only: true,
                 cancel: cancel.clone(),
                 rescan: Arc::clone(&deps.rescan),
+                retry_on_transport_failure: false,
             };
             crate::agent::opencode::run_turn(manager, input)
         }

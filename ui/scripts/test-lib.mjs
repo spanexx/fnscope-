@@ -365,6 +365,11 @@ const { agentAccessKey, normalizeAgentAccess } = await bundle(
   'src/assistant/access.ts',
   'assistant-access'
 );
+const composerDraft = await bundle('src/assistant/composerDraft.ts', 'composer-draft');
+const { groupSuspendedTurns } = await bundle(
+  'src/assistant/suspendedTurns.ts',
+  'suspended-turns'
+);
 const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
@@ -11296,4 +11301,138 @@ test('code.run keeps the script input, nested calls and result visible', () => {
   assert.match(stream, /step\.tool === 'code_run'/);
   assert.match(stream, /parts\.verb === 'Read' && outputLines <= 24/);
   assert.match(stream, /useState\(run\.matches\.length > 0 && run\.matches\.length <= 8\)/);
+});
+
+test('composer drafts persist per scope with typed attached context and clear safely', () => {
+  const storage = new Map();
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: (key) => storage.delete(key),
+    },
+  };
+  try {
+    assert.equal(composerDraft.readComposerDraft('scope-a'), null);
+    const draft = {
+      question: 'continue the reconciliation work',
+      mode: 'plan',
+      access: 'limited',
+      attachViewport: true,
+      mentions: [{ seq: 3, id: 'fn:target', label: 'target', detail: 'selected function' }],
+      include: ['callee-1'],
+      contextRefs: [
+        { kind: 'function', id: 'target' },
+        { kind: 'annotation', id: 'ann_1' },
+      ],
+      quotedRanges: [
+        { id: 'src/a.ts:4-8', path: 'src/a.ts', startLine: 4, endLine: 8, text: 'const x = 1;' },
+      ],
+      replyTo: { seq: 2, content: 'earlier answer' },
+    };
+    composerDraft.writeComposerDraft('scope-a', draft);
+    assert.deepEqual(composerDraft.readComposerDraft('scope-a'), draft);
+
+    composerDraft.clearComposerDraft('scope-a');
+    assert.equal(composerDraft.readComposerDraft('scope-a'), null);
+    assert.equal(storage.has(composerDraft.composerDraftKey('scope-a')), false);
+
+    storage.set(
+      composerDraft.composerDraftKey('scope-b'),
+      JSON.stringify({
+        question: 'kept',
+        mode: 'bogus',
+        access: 'bogus',
+        attachViewport: 'yes',
+        mentions: [{ id: 1 }, { seq: 2, id: 'ok', label: 'L', detail: 'D' }],
+        include: ['include-me', 7],
+        contextRefs: [
+          { kind: 'bogus', id: 'x' },
+          { kind: 'click', id: 'x' },
+          { kind: 'function', id: 'target' },
+        ],
+        quotedRanges: [{ path: '', text: 'x' }, { path: 'a.ts', startLine: 5, endLine: 2, text: 'line' }],
+        replyTo: { seq: 'bad', content: 'x' },
+      })
+    );
+    const sanitized = composerDraft.readComposerDraft('scope-b');
+    assert.equal(sanitized.question, 'kept');
+    assert.equal(sanitized.mode, undefined);
+    assert.equal(sanitized.access, undefined);
+    assert.equal(sanitized.attachViewport, undefined);
+    assert.deepEqual(sanitized.mentions, [{ seq: 2, id: 'ok', label: 'L', detail: 'D' }]);
+    assert.deepEqual(sanitized.include, ['include-me']);
+    assert.deepEqual(sanitized.contextRefs, [{ kind: 'function', id: 'target' }]);
+    assert.deepEqual(sanitized.quotedRanges, [
+      { id: 'a.ts:5-5', path: 'a.ts', startLine: 5, endLine: 5, text: 'line' },
+    ]);
+    assert.equal(sanitized.replyTo, undefined);
+
+    const empty = {
+      question: '   ',
+      mode: 'build',
+      access: 'full',
+      attachViewport: false,
+      mentions: [],
+      include: [],
+      contextRefs: [],
+      quotedRanges: [],
+      replyTo: null,
+    };
+    composerDraft.writeComposerDraft('scope-empty', empty);
+    assert.equal(storage.has(composerDraft.composerDraftKey('scope-empty')), false);
+    composerDraft.writeComposerDraft('scope-plan', { ...empty, mode: 'plan' });
+    assert.ok(storage.has(composerDraft.composerDraftKey('scope-plan')));
+
+    const source = readFileSync(join(root, 'src/assistant/composerDraft.ts'), 'utf8');
+    assert.match(source, /import type \{ ContextRef, ContextTargetKind \}/);
+    assert.match(source, /import type \{ AssistantMention \}/);
+    assert.match(source, /normalizeQuotedRange, type QuotedFileRange/);
+    assert.match(source, /CONTEXT_KINDS/);
+    const hook = readFileSync(join(root, 'src/assistant/useComposerDraft.ts'), 'utf8');
+    assert.match(hook, /readyScope\.current !== scopeId/);
+    assert.match(hook, /\[scopeId, projectKey\]/);
+    assert.match(hook, /writeComposerDraft\(pending\.scopeId, pending\.value\)/);
+    const provider = readFileSync(join(root, 'src/assistant/AssistantProvider.tsx'), 'utf8');
+    assert.match(provider, /useComposerDraft\(\{/);
+    assert.equal(provider.includes('readComposerDraft'), false);
+    assert.ok((provider.match(/clearComposerDraft\(scope\.id\)/g) ?? []).length >= 3);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test('restart recovery card is visible beside the composer and groups duplicate parked rows', () => {
+  const panel = readFileSync(join(root, 'src/assistant/AssistantPanel.tsx'), 'utf8');
+  const cards = readFileSync(join(root, 'src/assistant/OrchestratorCards.tsx'), 'utf8');
+  const turnsAt = panel.indexOf('turns.map((turn) => renderTurn');
+  const cardAt = panel.indexOf('<SuspendedTurnsCard scope={scope} />');
+  const composerAt = panel.indexOf('<AssistantComposer', turnsAt);
+  assert.ok(turnsAt > 0 && cardAt > turnsAt, 'recovery card must not render above old turns');
+  assert.ok(composerAt > cardAt, 'recovery card sits above the composer, outside the scroll area');
+  assert.equal((panel.match(/<SuspendedTurnsCard/g) ?? []).length, 1);
+  assert.match(
+    panel,
+    /<PendingQuestionsPanel scope=\{scope\} \/>\s*<SuspendedTurnsCard scope=\{scope\} \/>/
+  );
+  assert.match(cards, /groupSuspendedTurns\(turns\)/);
+  assert.match(cards, /data-suspended-turn-count=\{group\.turns\.length\}/);
+  assert.match(cards, /data-suspended-group-count/);
+  assert.match(cards, /max-h-48 shrink-0 overflow-y-auto border-t border-warn\/35/);
+  assert.match(cards, /data-resume-turn=\{turn\.id\}/);
+  assert.match(cards, /data-discard-turn=\{turn\.id\}/);
+  assert.match(cards, /for \(const extra of group\.turns\.slice\(1\)\)/);
+
+  const groups = groupSuspendedTurns([
+    { id: 'trn_new', ownerKind: 'human', ownerKey: 'main', resumeMode: 'confirm_then_continue' },
+    { id: 'trn_old', ownerKind: 'human', ownerKey: 'main', resumeMode: 'confirm_then_continue' },
+    { id: 'trn_watcher', ownerKind: 'watcher', ownerKey: 'watcher:w1', resumeMode: 'read_only_only' },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].key, 'human:main:confirm_then_continue');
+  assert.deepEqual(groups[0].turns.map((turn) => turn.id), ['trn_new', 'trn_old']);
+  assert.equal(groups[0].primary.id, 'trn_new');
+  assert.equal(groups[1].key, 'watcher:watcher:w1:read_only_only');
 });

@@ -141,6 +141,7 @@ async fn answer_in_scope_with_turn(
     scope_id: &str,
     request: assistant::AssistantRequest,
     preacquired: Option<agent::turns::TurnLease>,
+    resume: Option<ResumeTarget>,
 ) -> Response {
     let Some(scope) = state.registry.scope(scope_id) else {
         return unknown_scope(scope_id);
@@ -327,7 +328,6 @@ async fn answer_in_scope_with_turn(
         .filter(|function| active_ids.iter().any(|id| id == &function.id))
         .map(|function| function.file_path.clone())
         .collect();
-
     let store = state.registry.store();
     // One typed assembler builds, dedupes and validates every section before archiving.
     let prepared = match assistant_context::prepare(assistant_context::PrepareInput {
@@ -354,6 +354,7 @@ async fn answer_in_scope_with_turn(
             annotations::mark_sent_in_progress(store_ref, Path::new(root), &request.context_refs);
         }
     }
+    let resume_archive = resume.clone();
     let archived = match store.as_ref() {
         Some(store) => {
             let store = Arc::clone(store);
@@ -374,7 +375,7 @@ async fn answer_in_scope_with_turn(
                 .map(|text| clip_text(text, 400));
             let origin_for_archive = origin.clone();
             match tokio::task::spawn_blocking(move || {
-                persist_ask_start(
+                start_ask_archive(
                     &store,
                     &session_key,
                     session_token_ceiling,
@@ -384,6 +385,7 @@ async fn answer_in_scope_with_turn(
                     reply_to_seq,
                     reply_snippet.as_deref(),
                     origin_for_archive.as_deref(),
+                    resume_archive.as_ref(),
                 )
             })
             .await
@@ -411,8 +413,8 @@ async fn answer_in_scope_with_turn(
             archived.user_seq,
             archived.assistant_seq,
         );
+        crate::agent::recovery::checkpoint_request(&lease, &request);
     }
-
     if watcher_origin {
         // Automatic continuations keep the streak so maxConsecutiveTurns bounds them.
     } else {
@@ -422,7 +424,6 @@ async fn answer_in_scope_with_turn(
             .watcher_presence
             .human_preempt(&scope.id, "Stopped: the human sent a turn.");
     }
-
     // A reply quotes the archived message the user pointed at; the browser's
     // excerpt is only a fallback for the stateless/legacy path.
     let reply_excerpt = request.reply_to_seq.and_then(|seq| {
@@ -469,7 +470,6 @@ async fn answer_in_scope_with_turn(
     });
     let context = assembled.context;
     let summary = assembled.summary;
-
     let (system, history, prompt) = match archived.as_ref() {
         Some(archived) => build_archived_layers(
             archived,
@@ -490,7 +490,6 @@ async fn answer_in_scope_with_turn(
             )
         }
     };
-
     if request.agent_loop {
         if let Some(archived) = archived.as_ref() {
             let Some(store) = store.as_ref() else {
@@ -546,6 +545,7 @@ async fn answer_in_scope_with_turn(
                     read_only: false,
                     cancel: cancel.clone(),
                     rescan: Arc::clone(&state.rescan),
+                    retry_on_transport_failure: resume.is_some(),
                 };
                 let manager = Arc::clone(&state.opencode);
                 let ran = tokio::task::spawn_blocking(move || {
@@ -580,10 +580,15 @@ async fn answer_in_scope_with_turn(
                         })
                         .into_response()
                     }
-                    Ok(Err(error)) => assistant_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("OpenCode sidecar failed: {error}"),
-                    ),
+                    Ok(Err(error)) => {
+                        crate::agent::recovery::handle_sidecar_failure(
+                            state, &scope.id, &request, archived, &lease, &error,
+                        );
+                        assistant_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("OpenCode sidecar failed: {error}"),
+                        )
+                    }
                     Err(error) => assistant_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("OpenCode sidecar task failed: {error}"),
@@ -771,7 +776,6 @@ async fn answer_in_scope_with_turn(
             };
         }
     }
-
     let Some(backend) = backend else {
         return assistant_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -790,7 +794,6 @@ async fn answer_in_scope_with_turn(
         move || answer_backend.answer(&system, &history, &prompt, image.as_deref())
     })
     .await;
-
     let (answer, status, failure) = match answered {
         Ok(Ok(answer)) => (Some(answer), "complete", None),
         Ok(Err(message)) => (
@@ -807,7 +810,6 @@ async fn answer_in_scope_with_turn(
             )),
         ),
     };
-
     let succeeded = failure.is_none();
     if let Some(archived) = archived.as_ref() {
         if let Some(store) = store.as_ref() {
@@ -889,12 +891,10 @@ async fn answer_in_scope_with_turn(
             }
         }
     }
-
     if let Some((status_code, message)) = failure {
         finish_turn_status(&lease, status);
         return assistant_error_archived(status_code, message, archived.as_ref(), status);
     }
-
     let (session_id, user_seq, assistant_seq, assistant_status) = match archived.as_ref() {
         Some(archived) => (
             Some(archived.session_id.clone()),

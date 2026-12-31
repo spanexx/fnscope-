@@ -176,7 +176,7 @@ async fn pump_loop(state: &std::sync::Arc<AppState>, scope_id: &str) -> anyhow::
                     continue;
                 }
             };
-        let _ = crate::answer_in_scope_with_turn(state, scope_id, request, Some(lease)).await;
+        let _ = crate::answer_in_scope_with_turn(state, scope_id, request, Some(lease), None).await;
         stream::publish_inbox_changed(&session.id, remaining_pending(&store, &session.id));
     }
 }

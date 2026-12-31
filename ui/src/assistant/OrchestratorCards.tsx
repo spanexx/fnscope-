@@ -15,6 +15,7 @@ import {
   type OrchestratorWait,
   type SuspendedTurn,
 } from './orchestratorApi';
+import { groupSuspendedTurns } from './suspendedTurns';
 
 function safeRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -223,15 +224,39 @@ export function SuspendedTurnsCard({ scope }: { scope: ScopeDescriptor | null })
       .catch(() => {});
     return () => controller.abort();
   }, [scopeId, scope?.compatibility]);
-  if (!scope || !turns.length) return null;
-  const act = async (turn: SuspendedTurn, resume: boolean) => {
-    setBusyId(turn.id);
+  const groups = useMemo(() => groupSuspendedTurns(turns), [turns]);
+  if (!scope || !groups.length) return null;
+  const act = async (group: (typeof groups)[number], resume: boolean) => {
+    const primary = group.primary;
+    setBusyId(primary.id);
     setError(null);
+    const removed = new Set<string>();
     try {
-      if (resume) await resumeSuspendedTurn(scope, turn.id);
-      else await discardSuspendedTurn(scope, turn.id);
-      setTurns((rows) => rows.filter((row) => row.id !== turn.id));
+      if (resume) {
+        await resumeSuspendedTurn(scope, primary.id);
+        removed.add(primary.id);
+        // Duplicate parked rows are superseded by the resumed representative.
+        for (const extra of group.turns.slice(1)) {
+          await discardSuspendedTurn(scope, extra.id).catch(() => undefined);
+          removed.add(extra.id);
+        }
+      } else {
+        let firstError: unknown = null;
+        for (const turn of group.turns) {
+          try {
+            await discardSuspendedTurn(scope, turn.id);
+            removed.add(turn.id);
+          } catch (caught) {
+            firstError = firstError ?? caught;
+          }
+        }
+        if (firstError) throw firstError;
+      }
+      setTurns((rows) => rows.filter((row) => !removed.has(row.id)));
     } catch (caught) {
+      if (removed.size) {
+        setTurns((rows) => rows.filter((row) => !removed.has(row.id)));
+      }
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setBusyId(null);
@@ -240,48 +265,64 @@ export function SuspendedTurnsCard({ scope }: { scope: ScopeDescriptor | null })
   return (
     <div
       data-suspended-turns
-      className="mb-2 rounded-lg border border-warn/40 bg-warn/10 px-2.5 py-2"
+      className="assistant-col max-h-48 shrink-0 overflow-y-auto border-t border-warn/35 bg-warn/10 px-3 py-2"
     >
       <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-warn">
         <RotateCcw className="h-3 w-3" aria-hidden="true" />
         Interrupted by restart
       </div>
       <div className="mt-1 space-y-1.5">
-        {turns.map((turn) => (
-          <div key={turn.id} data-suspended-turn={turn.id} className="text-[11.5px] leading-4">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-mono text-[10px] text-muted">{turn.id}</span>
-              <span className="rounded border border-line bg-panel px-1 font-mono text-[9px] uppercase text-faint">
-                {turn.ownerKind}
-              </span>
-              <span className="text-faint">{turn.resumeMode || 'confirm_then_continue'}</span>
+        {groups.map((group) => {
+          const turn = group.primary;
+          return (
+            <div
+              key={group.key}
+              data-suspended-turn={turn.id}
+              data-suspended-turn-count={group.turns.length}
+              className="text-[11.5px] leading-4"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-[10px] text-muted">{turn.id}</span>
+                <span className="rounded border border-line bg-panel px-1 font-mono text-[9px] uppercase text-faint">
+                  {turn.ownerKind}
+                </span>
+                <span className="text-faint">{turn.resumeMode || 'confirm_then_continue'}</span>
+                {group.turns.length > 1 ? (
+                  <span
+                    data-suspended-group-count
+                    className="rounded-full border border-warn/40 bg-panel px-1.5 font-mono text-[9px] text-warn"
+                  >
+                    {group.turns.length} parked
+                  </span>
+                ) : null}
+              </div>
+              {turn.checkpointSummary ? (
+                <p className="mt-0.5 text-muted">{turn.checkpointSummary}</p>
+              ) : null}
+              <div className="mt-1 flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={busyId === turn.id}
+                  data-resume-turn={turn.id}
+                  onClick={() => void act(group, true)}
+                  className="rounded-md border border-accent bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-ink disabled:opacity-50"
+                >
+                  Resume
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === turn.id}
+                  data-discard-turn={turn.id}
+                  onClick={() => void act(group, false)}
+                  className="inline-flex items-center gap-1 rounded-md border border-line bg-panel px-2 py-0.5 text-[10.5px] text-muted hover:text-err disabled:opacity-50"
+                >
+                  <Trash2 className="h-2.5 w-2.5" aria-hidden="true" />
+                  Discard
+                </button>
+              </div>
             </div>
-            {turn.checkpointSummary ? (
-              <p className="mt-0.5 text-muted">{turn.checkpointSummary}</p>
-            ) : null}
-            <div className="mt-1 flex gap-1.5">
-              <button
-                type="button"
-                disabled={busyId === turn.id}
-                data-resume-turn={turn.id}
-                onClick={() => void act(turn, true)}
-                className="rounded-md border border-accent bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-ink disabled:opacity-50"
-              >
-                Resume
-              </button>
-              <button
-                type="button"
-                disabled={busyId === turn.id}
-                data-discard-turn={turn.id}
-                onClick={() => void act(turn, false)}
-                className="inline-flex items-center gap-1 rounded-md border border-line bg-panel px-2 py-0.5 text-[10.5px] text-muted hover:text-err disabled:opacity-50"
-              >
-                <Trash2 className="h-2.5 w-2.5" aria-hidden="true" />
-                Discard
-              </button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       {error ? (
         <p role="alert" className="mt-1 text-[11px] text-err">

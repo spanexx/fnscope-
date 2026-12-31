@@ -52,6 +52,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(300);
 /// How often the sidecar is reconciled by polling while SSE is delivering live events.
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(1000);
 
+use super::sidecar_errors::{is_retryable_sidecar_error, sidecar_unavailable};
+
 /// Normalizes a saved runtime preference to `auto`, `opencode` or `builtin`.
 pub fn normalize_preference(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -935,6 +937,8 @@ pub struct OpencodeTurnInput {
     pub cancel: CancelToken,
     /// Coordinator that syncs external edits into SQLite before invalidation.
     pub(crate) rescan: Arc<RescanCoordinator>,
+    /// True when an interrupted turn was re-opened and connection errors should retry.
+    pub retry_on_transport_failure: bool,
 }
 
 /// Sanitizes one path component for a temp config directory.
@@ -1456,20 +1460,18 @@ impl OpenCodeClient {
             agent: ureq::Agent::new_with_config(config),
         }
     }
-
     fn get_json(&self, path: &str) -> anyhow::Result<(u16, Value)> {
         let url = format!("{}{path}", self.base_url);
         let mut response = self
             .agent
             .get(&url)
             .call()
-            .map_err(|error| anyhow::anyhow!("GET {url} failed: {error}"))?;
+            .map_err(|error| sidecar_unavailable(format!("GET {url} failed: {error}")))?;
         let status = response.status().as_u16();
         let body = response.body_mut().read_to_string().unwrap_or_default();
         let value = serde_json::from_str(&body).unwrap_or_else(|_| json!({ "text": body }));
         Ok((status, value))
     }
-
     fn post_json(&self, path: &str, body: &Value) -> anyhow::Result<(u16, Value)> {
         let url = format!("{}{path}", self.base_url);
         let mut response = self
@@ -1477,25 +1479,23 @@ impl OpenCodeClient {
             .post(&url)
             .header("Content-Type", "application/json")
             .send_json(body)
-            .map_err(|error| anyhow::anyhow!("POST {url} failed: {error}"))?;
+            .map_err(|error| sidecar_unavailable(format!("POST {url} failed: {error}")))?;
         let status = response.status().as_u16();
         let body_text = response.body_mut().read_to_string().unwrap_or_default();
         let value =
             serde_json::from_str(&body_text).unwrap_or_else(|_| json!({ "text": body_text }));
         Ok((status, value))
     }
-
     fn post_empty(&self, path: &str) -> anyhow::Result<u16> {
         let url = format!("{}{path}", self.base_url);
         let mut response = self
             .agent
             .post(&url)
             .send_empty()
-            .map_err(|error| anyhow::anyhow!("POST {url} failed: {error}"))?;
+            .map_err(|error| sidecar_unavailable(format!("POST {url} failed: {error}")))?;
         let _ = response.body_mut().read_to_string();
         Ok(response.status().as_u16())
     }
-
     fn messages(&self, session_id: &str) -> anyhow::Result<Vec<Value>> {
         let (status, value) = self.get_json(&format!("/session/{session_id}/message"))?;
         if status != 200 {
@@ -1503,7 +1503,6 @@ impl OpenCodeClient {
         }
         Ok(value.as_array().cloned().unwrap_or_default())
     }
-
     fn message_ids(&self, session_id: &str) -> anyhow::Result<HashSet<String>> {
         Ok(self
             .messages(session_id)?
@@ -1516,7 +1515,6 @@ impl OpenCodeClient {
             })
             .collect())
     }
-
     fn session_busy(&self, session_id: &str) -> anyhow::Result<bool> {
         let (status, value) = self.get_json("/session/status")?;
         if status != 200 {
@@ -1529,7 +1527,6 @@ impl OpenCodeClient {
             == Some("busy");
         Ok(busy)
     }
-
     fn todos(&self, session_id: &str) -> anyhow::Result<Vec<Value>> {
         let (status, value) = self.get_json(&format!("/session/{session_id}/todo"))?;
         if status != 200 {
@@ -1544,7 +1541,6 @@ impl OpenCodeClient {
             .cloned()
             .unwrap_or_default())
     }
-
     fn abort(&self, session_id: &str) -> anyhow::Result<()> {
         let status = self.post_empty(&format!("/session/{session_id}/abort"))?;
         if status >= 400 {
@@ -1659,7 +1655,6 @@ impl Emitter {
     fn new(store: Arc<Store>, session_id: String, scope_id: String) -> Self {
         Self::with_tracer(store, session_id, scope_id, None)
     }
-
     fn with_tracer(
         store: Arc<Store>,
         session_id: String,
@@ -1675,13 +1670,11 @@ impl Emitter {
             wrote: false,
         }
     }
-
     fn trace(&self, stage: &str, message: impl Into<String>, data: Option<Value>) {
         if let Some(tracer) = self.tracer.as_deref() {
             tracer.record(stage, message, data);
         }
     }
-
     fn emit(&mut self, event: AgentEvent) {
         if matches!(event, AgentEvent::WorkspaceInvalidated { .. }) {
             self.wrote = true;
@@ -2463,7 +2456,6 @@ impl TurnState {
             usage,
         }
     }
-
     fn has_new_assistant(&self) -> bool {
         !self.ordered_messages.is_empty()
     }
@@ -2487,7 +2479,6 @@ impl TurnState {
             )
         })
     }
-
     fn final_answer(&self) -> String {
         let mut last_nonempty = String::new();
         let mut last_stop = String::new();
@@ -2518,7 +2509,6 @@ impl TurnState {
             last_nonempty
         }
     }
-
     fn complete_thought(
         &mut self,
         emitter: &mut Emitter,
@@ -2578,7 +2568,6 @@ impl TurnState {
         });
         step_number
     }
-
     fn observe_reasoning_part(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
         let text = part.get("text").and_then(Value::as_str).unwrap_or("");
         let end = part.pointer("/time/end").and_then(Value::as_u64);
@@ -2755,7 +2744,6 @@ impl TurnState {
         }
         self.child_sessions.insert(child_id.to_owned(), child_scope);
     }
-
     fn observe_tool_part(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
         let tool = part
             .get("tool")
@@ -2879,7 +2867,6 @@ impl TurnState {
             });
         }
     }
-
     fn observe_step_finish(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
         let part_id = part.get("id").and_then(Value::as_str).unwrap_or("");
         if !part_id.is_empty() {
@@ -3156,7 +3143,6 @@ pub fn run_turn(
         mode: input.mode.clone(),
         title: "Execution Scope".to_owned(),
     });
-
     let result = run_sidecar_turn(manager, &input, &mut emitter);
     manager.clear_active_tracer(&trace_key);
     let (reason, answer, turn_usage) = match result {
@@ -3180,6 +3166,10 @@ pub fn run_turn(
                 clip_text(&error.to_string(), 600),
                 Some(json!({ "error": error.to_string() })),
             );
+            if input.retry_on_transport_failure && is_retryable_sidecar_error(&error) {
+                manager.clear_active_tracer(&trace_key);
+                return Err(error);
+            }
             (
                 "error",
                 format!("OpenCode sidecar failed: {error}"),
@@ -3880,18 +3870,20 @@ fn run_sidecar_turn(
         .watcher_id
         .as_deref()
         .map(|watcher_id| (watcher_id, input.allowed_tools.as_slice()));
-    let sidecar = manager.ensure_sidecar(
-        &sidecar_key,
-        &input.project_scope_id,
-        &input.root,
-        &input.mcp_base_url,
-        input.provider.as_ref(),
-        &tool_mode,
-        &input.mode,
-        &input.access,
-        Some(input.store.path()),
-        watcher_policy,
-    )?;
+    let sidecar = manager
+        .ensure_sidecar(
+            &sidecar_key,
+            &input.project_scope_id,
+            &input.root,
+            &input.mcp_base_url,
+            input.provider.as_ref(),
+            &tool_mode,
+            &input.mode,
+            &input.access,
+            Some(input.store.path()),
+            watcher_policy,
+        )
+        .map_err(sidecar_unavailable)?;
     let client = OpenCodeClient::new(sidecar.base_url.clone());
     if let Ok((status, catalog)) = client.get_json("/provider") {
         if status == 200 {
@@ -3909,8 +3901,11 @@ fn run_sidecar_turn(
         &input.root,
         opencode_engine_id(&tool_mode),
         tracer.as_deref(),
-    )?;
-    let baseline = client.message_ids(&session_id)?;
+    )
+    .map_err(sidecar_unavailable)?;
+    let baseline = client
+        .message_ids(&session_id)
+        .map_err(sidecar_unavailable)?;
     trace(
         "turn.baseline",
         format!("session={session_id} existingMessages={}", baseline.len()),
@@ -3955,7 +3950,6 @@ fn run_sidecar_turn(
             "providerKeySet": input.provider.as_ref().and_then(|provider| provider.api_key.as_ref()).is_some(),
         })),
     );
-
     // Start the event stream before prompting so very fast providers cannot emit their
     // first reasoning deltas before the listener exists.
     let mut sse_stop: Option<SseStream> = None;
@@ -3978,7 +3972,6 @@ fn run_sidecar_turn(
             );
         }
     }
-
     let (status, response) =
         client.post_json(&format!("/session/{session_id}/prompt_async"), &body)?;
     if status >= 400 {
@@ -3998,7 +3991,6 @@ fn run_sidecar_turn(
         format!("HTTP {status} after {}ms", started.elapsed().as_millis()),
         Some(json!({ "status": status })),
     );
-
     let mut state = TurnState::new(baseline)
         .with_rescan(Arc::clone(&input.rescan), input.project_scope_id.clone());
     let deadline = Instant::now() + TURN_TIMEOUT;
@@ -4166,10 +4158,16 @@ fn run_sidecar_turn(
                                 "sidecarLogTail": clip_text(&tail, 2000),
                             })),
                         );
-                        return Err(anyhow::anyhow!(
-                            "OpenCode messages failed: {error}; sidecar log: {}",
-                            tail
-                        ));
+                        return Err(if is_retryable_sidecar_error(&error) {
+                            sidecar_unavailable(format!(
+                                "OpenCode messages failed: {error}; sidecar log: {tail}"
+                            ))
+                        } else {
+                            anyhow::anyhow!(
+                                "OpenCode messages failed: {error}; sidecar log: {}",
+                                tail
+                            )
+                        });
                     }
                 }
             };
@@ -5594,6 +5592,7 @@ mod tests {
             read_only: false,
             cancel: CancelToken::new(),
             rescan,
+            retry_on_transport_failure: false,
         };
         let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut handled = HashSet::new();
@@ -5715,6 +5714,7 @@ mod tests {
             read_only: true,
             cancel: CancelToken::new(),
             rescan,
+            retry_on_transport_failure: false,
         };
         let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut handled = HashSet::new();
