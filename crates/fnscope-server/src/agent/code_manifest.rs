@@ -25,9 +25,9 @@ const INDEX_HEADER: &str =
     "// [mut]=mutates [ui]=UI-only; str=string bool=boolean num=number obj=object";
 
 /// Build-mode opening: the one tool, the mutation policy and the writing rule.
-const BUILD_INTRO: &str = "Code Mode (build): `[mut]` runs; permissions apply. ONE script/task: `await` calls, ids in locals, return JSON summary, no dumps.";
+const BUILD_INTRO: &str = "Code Mode (build): `[mut]` runs; ONE script; await; JSON.";
 /// Plan-mode opening: identical rule, but mutating calls are pre-denied.
-const PLAN_INTRO: &str = "Code Mode (plan): `[mut]` blocked; reads and `[ui]` run. ONE script/task: `await` calls, ids in locals, return JSON summary, no dumps.";
+const PLAN_INTRO: &str = "Code Mode (plan): `[mut]` blocked; reads/`[ui]`; ONE script; JSON.";
 
 /// Cross-tool scripting rules; schemas live in the index, not in this text.
 const CALL_RULES: &str = "- try/catch risky calls; `err`: kind/hint/message.\n\

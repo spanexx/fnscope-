@@ -127,7 +127,6 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut empty_reply_retries = 0u32;
     let mut raw_trace_retries = 0u32;
     let mut pending_task_nudges = 0u32;
-
     for step in 1..=config.max_steps.max(1) {
         // A cancel between steps must stop before another model call is paid for.
         if config.cancel.is_cancelled() {
@@ -407,7 +406,6 @@ pub fn run<M: AgentModel, S: EventSink>(
                 },
             );
         }
-
         if parallel::can_run_parallel(&calls, registry, &advertised, gate) {
             parallel::run_batch(
                 registry,

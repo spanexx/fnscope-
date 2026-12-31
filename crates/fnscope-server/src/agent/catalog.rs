@@ -588,7 +588,7 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "workspace.read_file",
-            "Read a targeted range of a UTF-8 text file with line numbers. Prefer startLine/endLine (or offset/limit) and read only the lines you need instead of dumping a whole file.",
+            "Read a targeted UTF-8 file range with line numbers. Use startLine/endLine or offset/limit; avoid dumping whole files.",
             object(
                 json!({
                     "path": { "type": "string" },
