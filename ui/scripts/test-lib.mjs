@@ -128,6 +128,10 @@ const { LIVE_OPERATOR_OPEN_EVENT, quoteRevealTarget } = await bundle(
   'src/state/quoteReveal.ts',
   'quote-reveal'
 );
+const { isBrowserChromeShortcut, isEditableTarget, blockBrowserChromeShortcut } = await bundle(
+  'src/state/webviewGuards.ts',
+  'webview-guards'
+);
 const { functionLineRange, revealForFunction } = await bundle(
   'src/files/editorReveal.ts',
   'editor-reveal'
@@ -12344,4 +12348,40 @@ test('assistant stop errors propagate instead of the generic no-answer copy', ()
   const banner = read('src/assistant/StopBanner.tsx');
   assert.match(banner, /data-stop-banner/);
   assert.match(banner, /data-stop-detail/);
+});
+
+test('browser chrome shortcuts are blocked in desktop windows without breaking app shortcuts', () => {
+  assert.equal(isBrowserChromeShortcut({ key: 'j', ctrlKey: true }), true);
+  assert.equal(isBrowserChromeShortcut({ key: 'J', metaKey: true }), true);
+  assert.equal(isBrowserChromeShortcut({ key: 'j', ctrlKey: true, shiftKey: true }), true);
+  assert.equal(isBrowserChromeShortcut({ key: 'F12' }), true);
+  assert.equal(isBrowserChromeShortcut({ key: 'ArrowLeft', altKey: true }), true);
+  assert.equal(isBrowserChromeShortcut({ key: 'k', ctrlKey: true }), false);
+  assert.equal(isBrowserChromeShortcut({ key: 'j' }), false);
+  assert.equal(isEditableTarget(null), false);
+  const calls = { prevented: 0, stopped: 0 };
+  const event = (overrides) => ({
+    key: 'j',
+    ctrlKey: true,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    preventDefault: () => { calls.prevented += 1; },
+    stopPropagation: () => { calls.stopped += 1; },
+    ...overrides,
+  });
+  assert.equal(blockBrowserChromeShortcut(event({}), { allowCtrlJ: true }), false);
+  assert.equal(calls.prevented, 0);
+  assert.equal(blockBrowserChromeShortcut(event({ key: 'ArrowLeft', ctrlKey: false, altKey: true }), { allowAltHistory: true }), false);
+  assert.equal(blockBrowserChromeShortcut(event({ key: 'p' })), true);
+  assert.equal(calls.prevented, 1);
+  assert.equal(calls.stopped, 1);
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const windowSource = read('src/apiworkbench/workspaceWindow.tsx');
+  assert.match(windowSource, /import WebviewGuard from '\.\.\/components\/WebviewGuard'/);
+  assert.match(windowSource, /<WebviewGuard \/>/);
+  const menu = read('src/components/AppMenuBar.tsx');
+  assert.match(menu, /blockBrowserChromeShortcut\(event, \{ allowCtrlJ: true, allowAltHistory: true \}\)/);
+  const guard = read('src/components/WebviewGuard.tsx');
+  assert.match(guard, /installWebviewShortcutGuard\(\{ blockContextMenu: true \}\)/);
 });
