@@ -31,6 +31,8 @@ use crate::tool::{DispatchObserver, ToolDispatcher, ToolObservation};
 use crate::tools::{ToolCall, ToolRegistry};
 use discovery::{core_tools, discover_schemas};
 use guard::{alternating, call_signature, trailing_repeat};
+#[cfg(test)]
+use labels::describe_permission;
 use labels::{invalidated_paths, is_workspace_mutation, thought_summary};
 use observers::{ControllerObserver, FlowControllerObserver};
 use serde_json::{json, Value};
