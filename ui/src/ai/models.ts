@@ -56,6 +56,45 @@ export function sourceModelsFor(
   return [...models];
 }
 
+/**
+ * OpenCode-native rows offered for the active runtime, independent of saved
+ * provider profiles; Built-in and external engines expose none.
+ */
+export function runtimeModelOptions(
+  models: readonly AgentModelOption[],
+  engineId: string | null | undefined,
+  selectedModel?: string,
+  includeSelected?: boolean
+): AgentModelOption[] {
+  const engine = (engineId ?? '').trim();
+  if (isExternalEngine(engineId) || engine === 'builtin') return [];
+  const available = dedupeModelOptions(
+    models.filter((option) => modelSourceOf(option) === 'opencode')
+  );
+  const selectedId = (selectedModel ?? '').trim();
+  if (
+    includeSelected !== false &&
+    selectedId &&
+    !available.some((option) => option.id === selectedId)
+  ) {
+    const existing = models.find((option) => option.id === selectedId);
+    available.unshift(
+      existing
+        ? { ...existing, source: 'opencode' }
+        : {
+            id: selectedId,
+            label: selectedId,
+            provider: 'OpenCode',
+            source: 'opencode',
+            free: false,
+            vision: false,
+            thinking: [],
+          }
+    );
+  }
+  return available;
+}
+
 /** Case-insensitive substring match on id, label and provider group. */
 export function filterModels(
   models: readonly AgentModelOption[],

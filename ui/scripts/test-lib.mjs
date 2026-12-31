@@ -605,6 +605,7 @@ const {
   readRecentModels,
   reasoningIsDefaultOnly,
   recordRecentModel,
+  runtimeModelOptions,
   selectionForModel,
   sourceModelsFor,
   stepComposerIndex,
@@ -9186,6 +9187,82 @@ test('composer profile tabs only expose models that belong to the active profile
   assert.equal(plainGroups.some((group) => group.label === 'OPENCODE'), false);
 });
 
+test('composer runtime tab exposes OpenCode models independent of saved profiles', () => {
+  const catalog = [
+    {
+      id: 'opencode/deepseek-v4.1-flash-free',
+      label: 'DeepSeek V4.1 Flash 1214 Free',
+      provider: 'OpenCode',
+      source: 'opencode',
+      free: true,
+      vision: false,
+      thinking: ['low', 'high'],
+    },
+    {
+      id: 'opencode/deepseek-v4.1-flash-free',
+      label: 'Duplicate opencode row',
+      provider: 'OpenCode',
+      source: 'opencode',
+      free: true,
+      vision: false,
+      thinking: [],
+    },
+    {
+      id: 'gpt-4o-mini',
+      label: 'GPT-4o mini',
+      provider: 'api.openai.com',
+      source: 'provider',
+      free: false,
+      vision: true,
+      thinking: ['low', 'high'],
+    },
+  ];
+
+  // OpenCode runtime returns only OpenCode-native rows, deduped; provider rows stay out.
+  const runtime = runtimeModelOptions(catalog, 'opencode');
+  assert.deepEqual(runtime.map((option) => option.id), ['opencode/deepseek-v4.1-flash-free']);
+  assert.equal(runtime.every((option) => option.source === 'opencode'), true);
+
+  // Built-in and external engines never expose OpenCode-native runtime rows.
+  assert.deepEqual(runtimeModelOptions(catalog, 'builtin'), []);
+  assert.deepEqual(runtimeModelOptions(catalog, 'codex'), []);
+
+  // A selected OpenCode id missing from the catalog still appears as an OpenCode row.
+  const selected = runtimeModelOptions(catalog, 'opencode', 'opencode/new-model');
+  assert.equal(selected[0].id, 'opencode/new-model');
+  assert.equal(selected[0].source, 'opencode');
+  assert.equal(selected[0].provider, 'OpenCode');
+  assert.deepEqual(
+    runtimeModelOptions(catalog, 'opencode', 'opencode/new-model', false).map(
+      (option) => option.id
+    ),
+    ['opencode/deepseek-v4.1-flash-free']
+  );
+
+  // Runtime rows group by real provider labels, not the selected profile's name.
+  const runtimeGroups = composerModelGroups(runtime, null);
+  assert.deepEqual(runtimeGroups.map((group) => group.label), ['OpenCode']);
+  assert.equal(runtimeGroups.some((group) => group.label === 'OPENCODE'), false);
+
+  // composerPickerModels synthesized fallback preserves the saved OpenCode source.
+  const fallback = composerPickerModels({
+    models: [],
+    engineId: 'opencode',
+    selectedModel: 'opencode/offline-model',
+    selectedSource: 'opencode',
+  });
+  assert.equal(fallback[0].id, 'opencode/offline-model');
+  assert.equal(fallback[0].source, 'opencode');
+  assert.equal(fallback[0].provider, 'OpenCode');
+  const providerFallback = composerPickerModels({
+    models: [],
+    engineId: 'opencode',
+    selectedModel: 'offline-provider-model',
+  });
+  assert.equal(providerFallback[0].source, 'provider');
+  assert.equal(providerFallback[0].provider, 'Current');
+});
+
 test('composer trigger, keyboard wrap and popover placement stay consistent', () => {
   const option = {
     id: 'opencode/hy4.1-flash-free',
@@ -9274,6 +9351,13 @@ test('composer model popover markup is single-column, opaque and shared by both 
   assert.match(control, /composerPickerModels/);
   assert.match(control, /findActiveProfile/);
   assert.match(browser, /profileActive:\s*isActiveProfile/);
+  assert.match(browser, /runtimeModelOptions/);
+  assert.match(browser, /showRuntimeTab = profiles\.length > 0 && runtimeRows\.length > 0/);
+  assert.match(browser, /useState\(modelSource === 'opencode'\)/);
+  assert.match(browser, /aria-selected=\{runtimeActive\}/);
+  assert.match(browser, /<span>OpenCode<\/span>/);
+  assert.match(browser, /composerModelGroups\(filtered, runtimeActive \? null : tabProfile\?\.name \?\? null\)/);
+  assert.match(browser, /setRuntimeTab\(true\)/);
   assert.match(browser, /available\.find\(\(option\) => option\.id === selectedModel\)/);
   assert.equal(browser.includes('type="checkbox"'), false);
   assert.equal(browser.includes('Default >'), false);
@@ -9315,6 +9399,17 @@ test('composer model popover markup is single-column, opaque and shared by both 
   assert.match(app, /onOpenSettings=\{openAiSettings\}/);
   assert.match(app, /initialTab=\{aiSettingsTab\}/);
   assert.match(dialog, /\}, \[open, initialTab\]\);/);
+
+  // AI Settings labels an OpenCode selection honestly and keeps its source on the combobox.
+  const combobox = read('src/ai/ModelCombobox.tsx');
+  assert.match(
+    dialog,
+    /provider: modelSource === 'opencode' \? 'OpenCode' : activeProfile\?\.name \|\| 'Current'/
+  );
+  assert.match(dialog, /selectedThinking=\{thinking\} selectedSource=\{modelSource\}/);
+  assert.match(combobox, /selectedSource = ''/);
+  assert.match(combobox, /const selectedOpenCode = selectedSource === 'opencode'/);
+  assert.match(combobox, /source: selectedOpenCode \? 'opencode' : 'provider'/);
 });
 
 test('watcher workspace selection prefers opener, sticker target and first profile', () => {

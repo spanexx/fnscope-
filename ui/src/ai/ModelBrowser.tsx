@@ -10,6 +10,7 @@ import {
   isExternalEngine,
   modelSourceOf,
   reasoningIsDefaultOnly,
+  runtimeModelOptions,
   selectionForModel,
   stepComposerIndex,
   variantLabel,
@@ -70,12 +71,25 @@ export default function ModelBrowser({
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [pendingProfileId, setPendingProfileId] = useState<string | null>(null);
+  const [runtimeTab, setRuntimeTab] = useState(modelSource === 'opencode');
   const activeProfile = findActiveProfile(profiles, activeProfileId);
   const pendingProfile = pendingProfileId
     ? profiles.find((profile) => profile.id === pendingProfileId) ?? null
     : null;
   const tabProfile = pendingProfile ?? activeProfile;
   const switching = pendingProfileId !== null && pendingProfileId !== activeProfile?.id;
+  const runtimeRows = useMemo(
+    () =>
+      runtimeModelOptions(
+        models,
+        engineId,
+        selectedModel,
+        modelSource === 'opencode'
+      ),
+    [models, engineId, selectedModel, modelSource]
+  );
+  const showRuntimeTab = profiles.length > 0 && runtimeRows.length > 0;
+  const runtimeActive = runtimeTab && showRuntimeTab;
 
   useEffect(() => {
     setPendingProfileId(null);
@@ -87,6 +101,7 @@ export default function ModelBrowser({
   }, []);
 
   const available = useMemo(() => {
+    if (runtimeActive) return runtimeRows;
     const isActiveProfile = Boolean(tabProfile && tabProfile.id === activeProfile?.id && !switching);
     const includeSelected =
       !tabProfile || (isActiveProfile && modelSource !== 'opencode');
@@ -95,15 +110,26 @@ export default function ModelBrowser({
       engineId,
       profile: tabProfile,
       selectedModel,
+      selectedSource: modelSource,
       includeSelected,
       profileActive: isActiveProfile,
     });
-  }, [models, engineId, tabProfile, activeProfile?.id, switching, modelSource, selectedModel]);
+  }, [
+    runtimeActive,
+    runtimeRows,
+    models,
+    engineId,
+    tabProfile,
+    activeProfile?.id,
+    switching,
+    modelSource,
+    selectedModel,
+  ]);
 
   const filtered = useMemo(() => filterModels(available, query), [available, query]);
   const groups = useMemo(
-    () => composerModelGroups(filtered, tabProfile?.name ?? null),
-    [filtered, tabProfile?.name]
+    () => composerModelGroups(filtered, runtimeActive ? null : tabProfile?.name ?? null),
+    [filtered, runtimeActive, tabProfile?.name]
   );
   const [activeIndex, setActiveIndex] = useState(() =>
     Math.max(0, available.findIndex((option) => option.id === selectedModel))
@@ -111,7 +137,7 @@ export default function ModelBrowser({
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query, tabProfile?.id]);
+  }, [query, tabProfile?.id, runtimeActive]);
 
   const safeIndex = filtered.length ? Math.min(activeIndex, filtered.length - 1) : -1;
   const highlighted = safeIndex >= 0 ? filtered[safeIndex] : undefined;
@@ -128,9 +154,10 @@ export default function ModelBrowser({
 
   function switchProfile(profile: ProviderProfile) {
     if (switching) return;
-    if (profile.id === tabProfile?.id && !pendingProfileId) return;
+    if (!runtimeActive && profile.id === tabProfile?.id && !pendingProfileId) return;
     if (!onActivateProfile) return;
     setQuery('');
+    setRuntimeTab(false);
     setPendingProfileId(profile.id);
     try {
       const result = onActivateProfile(profile.id, profile.model || undefined);
@@ -208,7 +235,7 @@ export default function ModelBrowser({
               className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {profiles.map((profile) => {
-                const isActive = profile.id === tabProfile?.id;
+                const isActive = !runtimeActive && profile.id === tabProfile?.id;
                 return (
                   <button
                     key={profile.id}
@@ -234,6 +261,32 @@ export default function ModelBrowser({
                   </button>
                 );
               })}
+              {showRuntimeTab ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={runtimeActive}
+                  disabled={switching}
+                  onClick={() => {
+                    setQuery('');
+                    setRuntimeTab(true);
+                  }}
+                  className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:cursor-wait ${
+                    runtimeActive ? 'font-medium text-ink' : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  {runtimeActive ? (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                  ) : null}
+                  <span>OpenCode</span>
+                  {runtimeActive ? (
+                    <span
+                      className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-accent"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                </button>
+              ) : null}
             </div>
           ) : (
             <span className="min-w-0 flex-1 px-3 text-[11px] font-medium text-muted">Models</span>

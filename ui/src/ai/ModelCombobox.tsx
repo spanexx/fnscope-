@@ -22,6 +22,8 @@ interface ModelComboboxProps {
   models: AgentModelOption[];
   selectedModel: string;
   selectedThinking?: string;
+  /** Saved model source hint for a selected id absent from the runtime list. */
+  selectedSource?: string;
   engineId?: string | null;
   disabled?: boolean;
   /** Accessible label and empty-selection prompt, e.g. for an inherited watcher model. */
@@ -34,6 +36,7 @@ export default function ModelCombobox({
   models,
   selectedModel,
   selectedThinking = 'default',
+  selectedSource = '',
   engineId = null,
   disabled = false,
   ariaLabel = 'Active model',
@@ -54,24 +57,34 @@ export default function ModelCombobox({
   } | null>(null);
 
   const external = isExternalEngine(engineId);
+  const selectedOpenCode = selectedSource === 'opencode';
   const available = useMemo(() => {
     const listed = dedupeModelOptions(sourceModelsFor(models, engineId));
-    if (selectedModel && !listed.some((option) => option.id === selectedModel)) {
+    const matchIndex = selectedModel
+      ? listed.findIndex((option) => option.id === selectedModel)
+      : -1;
+    if (matchIndex >= 0) {
+      if (selectedOpenCode && listed[matchIndex].source !== 'opencode') {
+        listed[matchIndex] = { ...listed[matchIndex], source: 'opencode' };
+      }
+    } else if (selectedModel) {
       const current = models.find((option) => option.id === selectedModel);
-      listed.unshift(
-        current ?? {
+      if (current) {
+        listed.unshift(selectedOpenCode ? { ...current, source: 'opencode' } : current);
+      } else {
+        listed.unshift({
           id: selectedModel,
           label: selectedModel,
-          provider: '',
-          source: 'provider',
+          provider: selectedOpenCode ? 'OpenCode' : '',
+          source: selectedOpenCode ? 'opencode' : 'provider',
           free: false,
           vision: false,
           thinking: [],
-        }
-      );
+        });
+      }
     }
     return listed;
-  }, [models, engineId, selectedModel]);
+  }, [models, engineId, selectedModel, selectedOpenCode]);
   const filtered = useMemo(() => filterModels(available, query), [available, query]);
   const activeRow = activeIndex < filtered.length ? filtered[activeIndex] : filtered[0];
   const selectedOption = available.find((option) => option.id === selectedModel);
@@ -79,8 +92,8 @@ export default function ModelCombobox({
     selectedOption ?? {
       id: selectedModel,
       label: selectedModel,
-      provider: '',
-      source: 'provider',
+      provider: selectedOpenCode ? 'OpenCode' : '',
+      source: selectedOpenCode ? 'opencode' : 'provider',
       free: false,
       vision: false,
       thinking: [],

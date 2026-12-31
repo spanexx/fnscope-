@@ -364,7 +364,7 @@ export default function AiSettingsDialog({
       base.unshift({
         id: model,
         label: model,
-        provider: activeProfile?.name || 'Current',
+        provider: modelSource === 'opencode' ? 'OpenCode' : activeProfile?.name || 'Current',
         source: modelSource === 'opencode' ? 'opencode' : 'provider',
         free: false,
         vision: false,
@@ -687,7 +687,7 @@ export default function AiSettingsDialog({
                 <ModelCombobox
                   models={browserModels}
                   selectedModel={model}
-                  selectedThinking={thinking}
+                  selectedThinking={thinking} selectedSource={modelSource}
                   engineId={effectiveEngineId}
                   disabled={busy}
                   onChoose={(choice) => {

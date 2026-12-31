@@ -57,6 +57,7 @@ export default function ComposerModelControl({
     engineId,
     profile: activeProfile,
     selectedModel,
+    selectedSource: modelSource,
     includeSelected: !activeProfile || modelSource !== 'opencode',
     profileActive: true,
   });

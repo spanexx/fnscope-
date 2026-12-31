@@ -53,6 +53,8 @@ export function composerPickerModels(input: {
   engineId?: string | null;
   profile?: Pick<ProviderProfile, 'name' | 'model' | 'models'> | null;
   selectedModel?: string;
+  /** Saved source hint for synthesizing a missing selected row. */
+  selectedSource?: string;
   /** False while a non-active profile tab is pending activation. */
   includeSelected?: boolean;
   /** True when the profile is the currently active provider (not a pending tab preview). */
@@ -94,12 +96,13 @@ export function composerPickerModels(input: {
   const available = dedupeModelOptions(sourceModelsFor(input.models, input.engineId));
   if (includeSelected && selectedId && !available.some((option) => option.id === selectedId)) {
     const existing = input.models.find((option) => option.id === selectedId);
+    const selectedOpenCode = input.selectedSource === 'opencode';
     available.unshift(
       existing ?? {
         id: selectedId,
         label: selectedId,
-        provider: 'Current',
-        source: 'provider',
+        provider: selectedOpenCode ? 'OpenCode' : 'Current',
+        source: selectedOpenCode ? 'opencode' : 'provider',
         free: false,
         vision: false,
         thinking: [],
