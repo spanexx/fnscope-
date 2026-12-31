@@ -88,7 +88,7 @@ import {
   renderSessionMarkdown,
 } from './exportSession';
 import { scrollElementIntoViewInList, scrollLockState } from './scroll';
-import { PendingQuestionsPanel, SuspendedTurnsCard, WaitStrip } from './OrchestratorCards';
+import { AnsweredQuestions, PendingQuestionsPanel, SuspendedTurnsCard, WaitStrip } from './OrchestratorCards';
 import { useAssistantClickAway } from './useAssistantClickAway';
 export interface AssistantPanelProps {
   /** Whether the persistent right dock is visible. */
@@ -1213,7 +1213,7 @@ export default function AssistantPanel({
               ) : null}
 
               {orderedTurns.map((turn) => renderTurn(turn, scopes.get(turn.id)))}
-
+              <AnsweredQuestions scope={scope} />
               <SwitchNoticeList notices={switchNotices} />
 
               {busy &&

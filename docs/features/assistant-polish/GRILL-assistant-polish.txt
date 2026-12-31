@@ -1,0 +1,76 @@
+Assistant polish - GRILL (locked)
+
+Status: Locked
+Date: 2026-12-31
+Slug: assistant-polish
+Source: operator prompt (2026-12-31), four UI requests on the assistant surface.
+
+D1 [agent decision] Code Mode run cards start collapsed; the summary row stays visible
+and clicking toggles the script, nested calls, result and logs.
+WHY: the operator asked to "make code run close by default, user can open if they want
+to see"; the existing card forced every run open and flooded the timeline.
+SOURCE: operator request 1 (2026-12-31); ui/src/assistant/CodeRunCard.tsx used
+`<details open>`. Failed/error rows keep the error summary and text-err styling visible.
+
+D2 [agent decision] Answered or rejected structured questions leave a subtle, muted
+timeline output in the transcript: a small check icon, "Answered · <short label>" (or
+"Dismissed · <short label>") and the chosen/free-text answer(s) per question tab.
+WHY: the operator said they "expect to see a sort of my answer to the question in a
+subtle output" after answering with the question tool; the dock vanished without a
+trace. The durable `/assistant/questions` route already returns all rows with status,
+turnId, questions and answers, so the history persists after reload and covers multiple
+questions and tabs.
+SOURCE: operator request 2 (2026-12-31); ui/src/assistant/QuestionDock.tsx and
+crates/fnscope-server/src/routes/question_routes.rs. The transcript refreshes from the
+durable route on mount, on a 4s poll and on a `fnscope:questions-updated` settle event.
+
+D3 [agent decision] Keep the existing compaction visual unchanged and verify it is
+reachable from the timeline.
+WHY: the operator asked "did you implement the compact visual?". The compact divider
+already existed: CompactionDivider renders queued/started/failed rows and a collapsed
+completed summary that expands on click, wired through agentEvents.ts and
+AssistantStream.tsx, with pending `/compact` handled in PendingQueue.tsx. No redesign.
+SOURCE: operator request 3 (2026-12-31); ui/src/assistant/CompactionDivider.tsx,
+ui/src/assistant/AssistantStream.tsx, ui/src/assistant/agentEvents.ts,
+ui/src/assistant/PendingQueue.tsx and ui/scripts/test-lib.mjs render tests.
+
+D4 [agent decision] Add a small read-only "Active subagents" section to the left
+assistant side rail, visible in wide/detached panels while subagent sessions exist.
+It lists running/queued subagents with compact status, name, current scope and latest
+child-scope activity; suspended/idle/completed/failed rows are excluded; the section is
+hidden when no subagent session exists and shows a compact empty state only while
+dormant subagents exist.
+WHY: the operator wants "subagents active visible at the left side bar" without building
+the future orchestrator dashboard yet.
+SOURCE: operator request 4 (2026-12-31); ui/src/assistant/AssistantSideRail.tsx,
+ui/src/api.ts fetchAgentSessions, AgentSessionView.sessionKind === 'subagent' and
+turn.childScopes / Observation.childScopeId.
+
+D5 [agent decision] Bound the subagents card with the rail max-height convention
+(`max-h-[184px] min-h-0 shrink-0 flex-col rounded-xl border ...`), the existing
+RailScroll scroller and a hard 8-row projection cap.
+WHY: the operator explicitly said "make sure to maintain the max hieght rules" and the
+rail sections must never grow unbounded or push the transcript.
+SOURCE: operator request 4 (2026-12-31); existing Tasks/Watchers/Blueprint State cards
+in AssistantSideRail.tsx (max-h-[196px], max-h-[204px], max-h-[212px]).
+
+D6 [agent decision] Implement the subagents rail as a black-box module: a pure
+`subagentRail.ts` projection facade (sessions + turns/childScopes -> sorted active rows
+and bounded summary, no React/DOM), a presentational `ActiveSubagents.tsx` body, and
+data-fetch/section ownership left in AssistantSideRail.tsx.
+WHY: the operator asked to "use the blackbox skills" while keeping the future
+orchestrator dashboard separate; a pure facade keeps the projection testable and the
+component replaceable.
+SOURCE: operator request 4 (2026-12-31); docs/concepts/assistant-sidebar-subagents.md.
+
+D7 [agent decision] Do not edit Rust crates, docs/drift.md or .reports/; keep ceiling
+files AssistantPanel.tsx and AssistantStream.tsx at their exact debt line counts.
+WHY: this is a UI-only polish job in a disjoint worktree; another agent owns Rust files
+and the modularity ratchet forbids raising ceilings or shrinking without tightening the
+manifest.
+SOURCE: worktree job assignment (2026-12-31); scripts/check-modularity.sh and
+scripts/modularity-debt.txt.
+
+Open items
+- None for this polish pack. Future orchestrator dashboard (controls, navigation,
+  steering) remains intentionally out of scope.
