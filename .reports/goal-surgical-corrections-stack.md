@@ -65,3 +65,17 @@ all four surfaces, and **not merged** without explicit human approval.
   fnscope-server` passed; `read_file_accepts_start_and_end_line_ranges` passed; UI `271 passed,
   0 failed`; `UI_CHECK_OK (328 source files)`; `bash ui/build.sh` passed.
 - Next: commit + push + PR, then start parallel correction 3/4/5 worktrees.
+
+### 2026-12-31 — corrections 3-5 + local verification gate
+
+- PR #153 `fix/code-run-tools`: pushed `8dc0b90` after `verify-local.sh` → `LOCAL_VERIFY_OK
+  tree=a335d91ac4edfa5f456684268ab5ca574649255a`; pre-push hook accepted with
+  `LOCAL_VERIFY_STAMP_OK`. Includes clean-source `ui/dist` stamp fix, culture-gate hooks/docs,
+  controller test import, and Code Mode manifest budget fit.
+- Local branches committed by subagents: `fix/restart-resume` `dd33f12`; `feat/assistant-compaction`
+  backend `9ca7e66` + UI `5f01f35`; `fix/assistant-reliability` loop `0c756e4`, REPL `bcd6dbf`,
+  OpenCode errors `4bae429`, stop-reason UI `ae2e748`, question routing `e13bf6e`; runtime UX
+  composer models `f53a0a7` + API operator `e8f544f`. Integrated sequentially into
+  `fix/runtime-ui`; conflicts resolved and `MODULARITY_OK` (875 files, 58 debt entries).
+- Next: full local verification on `fix/runtime-ui`, push stacked PRs with stamps, browser lane,
+  critic check, four-surface install.

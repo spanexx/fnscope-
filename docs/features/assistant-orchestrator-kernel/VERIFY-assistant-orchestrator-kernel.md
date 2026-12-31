@@ -70,3 +70,19 @@ must be recorded here; a passing unit test alone is not enough for UI/runtime cl
 - `bash ui/build.sh` → rebuilt `ui/dist`; `npm --prefix ui run check` → `UI_CHECK_OK (328 source files)`.
 - Modularity debt tightened: `controller/mod.rs` 905 → 851, `agentEvents.ts` 719 → 662,
   `streamFormat.ts` 852 → 791, `catalog.rs` 1043 → 1032; new sibling modules remain under 450 lines.
+- CI fix + culture gate on `fix/code-run-tools` (`8dc0b90`, PR #153): clean-source bundle stamp
+  rebuilt; `.githooks/pre-push` blocks pushes without a `verify-local.sh` stamp matching clean
+  `HEAD^{tree}`; `scripts/verify-local.sh` mirrors CI Verify locally; `check-culture.sh` enforces
+  the hook/docs; `LOCAL_VERIFY_OK tree=a335d91a…` and push accepted with
+  `LOCAL_VERIFY_STAMP_OK`.
+
+### Surgical corrections 3-5 — integrated top branch (`fix/runtime-ui`, local commits)
+
+- `cargo fmt --all -- --check`, `cargo check`, targeted recovery/compaction/REPL/OpenCode/model/
+  question tests and full `cargo test --workspace` are run by `scripts/verify-local.sh` on the
+  integrated branch before any push.
+- UI evidence from subagent worktrees: compaction UI 275 pass; composer/API operator 272 pass;
+  stop-reason 274 pass; restart persistence 273 pass; each rebuilt `ui/dist`, passed
+  `check-ui` and `check-modularity.sh`.
+- Hub integration resolves `lib.rs`/`agent_sessions.rs`/UI conflict merges and re-runs
+  `MODULARITY_OK` (875 files, 58 debt entries) before final surface install.

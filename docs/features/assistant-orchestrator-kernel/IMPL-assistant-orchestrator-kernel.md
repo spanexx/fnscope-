@@ -65,3 +65,14 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
   (`controller/outcome.rs`); shared runner, MCP and prompt git children hide console windows;
   observers/outcome/parallel and catalog schema shapes were split to keep capped files under
   their debt ceilings and tighten the manifest; `ui/dist` rebuilt.
+- 2026-12-31 (surgical corrections 3-5): restart recovery checkpoints the request on the turn
+  lease, auto-resumes parked human turns, bounds sidecar retries, persists composer drafts and
+  moves suspended-turn recovery cards beside the composer; OpenCode-style compaction parses
+  context windows, adds schema-36 `assistant_compactions`, checkpoints prompt layers, emits
+  compaction events and renders collapsed `Compacted` summaries with `/compact` queueing and
+  Memory settings; reliability fixes replay prior tool calls, stop reusing empty-reply text as
+  a final answer, harden the QuickJS REPL scanner/snapshot/worker isolation, surface provider/
+  sidecar stop reasons in API + UI, register `question.ask`/wait tools before discovery in MCP/
+  Code Mode while denying OpenCode's native question tool; composer exposes OpenCode runtime
+  models and the API workspace mounts the Live Operator/assistant in both overlay and detached
+  windows.
