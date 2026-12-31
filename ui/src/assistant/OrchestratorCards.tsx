@@ -1,21 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Clock, HelpCircle, Loader2, RotateCcw, Trash2, Users } from 'lucide-react';
+import { ChevronRight, Clock, HelpCircle, RotateCcw, Trash2, Users } from 'lucide-react';
 import type { ScopeDescriptor } from '../api';
 import type { ScopeEventStep } from './agentEvents';
 import CodeRunCard from './CodeRunCard';
 import {
-  answerOrchestratorQuestion,
   cancelOrchestratorWait,
   discardSuspendedTurn,
-  fetchOrchestratorQuestions,
   fetchOrchestratorWaits,
   fetchSuspendedTurns,
   resumeSuspendedTurn,
-  type OrchestratorQuestion,
   type OrchestratorWait,
   type SuspendedTurn,
 } from './orchestratorApi';
 import { groupSuspendedTurns } from './suspendedTurns';
+export { PendingQuestionsPanel } from './QuestionDock';
 
 function safeRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -25,124 +23,6 @@ function safeRecord(value: unknown): Record<string, unknown> {
 
 function safeText(value: unknown): string {
   return typeof value === 'string' ? value : '';
-}
-
-/** Structured user questions: options plus free text; answers resume the session. */
-export function PendingQuestionsPanel({ scope }: { scope: ScopeDescriptor | null }) {
-  const [questions, setQuestions] = useState<OrchestratorQuestion[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const scopeId = scope?.id ?? '';
-
-  useEffect(() => {
-    if (!scope || scope.compatibility) {
-      setQuestions([]);
-      return undefined;
-    }
-    const controller = new AbortController();
-    const load = () => {
-      fetchOrchestratorQuestions(scope, controller.signal)
-        .then((rows) => {
-          if (!controller.signal.aborted) setQuestions(rows.filter((row) => row.status === 'pending'));
-        })
-        .catch(() => {
-          // Older servers lack the route; the panel simply stays hidden.
-        });
-    };
-    load();
-    const timer = window.setInterval(load, 4000);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-    };
-  }, [scopeId, scope?.compatibility]);
-
-  const pending = useMemo(() => questions.filter((row) => row.status === 'pending'), [questions]);
-  if (!scope || !pending.length) return null;
-
-  const submit = async (question: OrchestratorQuestion, answer: string, choice?: string) => {
-    const trimmed = answer.trim();
-    if (!trimmed && !choice) return;
-    setBusyId(question.id);
-    setError(null);
-    try {
-      await answerOrchestratorQuestion(scope, question.id, trimmed, choice);
-      setQuestions((rows) => rows.filter((row) => row.id !== question.id));
-      setDrafts((rows) => ({ ...rows, [question.id]: '' }));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  return (
-    <div
-      data-pending-questions
-      className="assistant-col shrink-0 border-t border-accent/25 bg-accent/[0.04] px-3 py-2"
-    >
-      {pending.map((question) => {
-        const draft = drafts[question.id] ?? '';
-        const busy = busyId === question.id;
-        return (
-          <div key={question.id} data-question-card={question.id} className="space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-accent">
-              <HelpCircle className="h-3 w-3" aria-hidden="true" />
-              {question.question.header || 'Question'}
-            </div>
-            <p className="text-[12.5px] leading-5 text-ink">{question.question.question}</p>
-            {question.question.options?.length ? (
-              <div className="flex flex-wrap gap-1.5" data-question-options>
-                {question.question.options.map((option) => (
-                  <button
-                    key={option.label}
-                    type="button"
-                    disabled={busy}
-                    data-question-option={option.label}
-                    title={option.description || option.label}
-                    onClick={() => void submit(question, option.label, option.label)}
-                    className="rounded-md border border-accent/40 bg-accent/10 px-2 py-1 text-[11.5px] font-medium text-ink transition-colors hover:bg-accent/20 disabled:opacity-50"
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <div className="flex gap-1.5">
-              <input
-                data-question-input
-                value={draft}
-                disabled={busy}
-                onChange={(event) =>
-                  setDrafts((rows) => ({ ...rows, [question.id]: event.target.value }))
-                }
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') void submit(question, draft);
-                }}
-                placeholder="Type your own answer..."
-                className="min-w-0 flex-1 rounded-md border border-line bg-panel px-2 py-1 text-[12px] text-ink outline-none focus:border-line-strong"
-              />
-              <button
-                type="button"
-                disabled={busy || !draft.trim()}
-                data-question-submit
-                onClick={() => void submit(question, draft)}
-                className="rounded-md border border-accent bg-accent px-2.5 py-1 text-[11.5px] font-medium text-accent-ink disabled:opacity-50"
-              >
-                {busy ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : 'Send'}
-              </button>
-            </div>
-          </div>
-        );
-      })}
-      {error ? (
-        <p role="alert" className="mt-1 text-[11px] leading-4 text-err">
-          {error}
-        </p>
-      ) : null}
-    </div>
-  );
 }
 
 /** Compact strip of active persistent waits with one-click cancel. */

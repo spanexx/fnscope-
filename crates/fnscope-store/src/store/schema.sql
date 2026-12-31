@@ -656,6 +656,7 @@ CREATE TABLE IF NOT EXISTS ask_user_questions (
     status TEXT NOT NULL DEFAULT 'pending',
     answer_text TEXT,
     answer_choice TEXT,
+    answers_json TEXT,
     created_at TEXT NOT NULL,
     answered_at TEXT
 );

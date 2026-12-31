@@ -76,34 +76,7 @@ impl Tool for OrchestratorTool {
                 "Cancel one active wait by waitId.",
                 &[("waitId", "string", true)],
             ),
-            _ => ToolSpec {
-                name: self.name.to_owned(),
-                description: "Ask the user a structured question with options and optional free \
-                    text. The turn may finish; the UI resumes this session with the answer."
-                    .to_owned(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "question": { "type": "string" },
-                        "header": { "type": "string" },
-                        "options": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "label": { "type": "string" },
-                                    "description": { "type": "string" }
-                                },
-                                "required": ["label"],
-                                "additionalProperties": false
-                            }
-                        },
-                        "multiple": { "type": "boolean" }
-                    },
-                    "required": ["question"],
-                    "additionalProperties": false
-                }),
-            },
+            _ => super::question_tool::spec(self.name),
         }
     }
 
@@ -112,7 +85,7 @@ impl Tool for OrchestratorTool {
             "wait.for" => self.wait_for(call),
             "wait.list" => self.wait_list(),
             "wait.cancel" => self.wait_cancel(call),
-            _ => self.ask(call),
+            _ => super::question_tool::execute(&self.ctx, call),
         }
     }
 }
@@ -239,89 +212,6 @@ impl OrchestratorTool {
             Ok(false) => ToolResult::failed(format!("wait {} is no longer active", wait.id)),
             Err(error) => ToolResult::failed(format!("could not cancel wait: {error}")),
         }
-    }
-
-    fn ask(&self, call: &ToolCall) -> ToolResult {
-        let Some(question) = text_arg(call, "question") else {
-            return ToolResult::failed("question.ask requires question");
-        };
-        let options: Vec<Value> = call
-            .args
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|row| {
-                        let label = row
-                            .get("label")
-                            .and_then(Value::as_str)
-                            .or_else(|| row.as_str())
-                            .map(str::trim)
-                            .filter(|label| !label.is_empty())?;
-                        let mut option = json!({ "label": label });
-                        if let Some(description) = row
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty())
-                        {
-                            option["description"] = Value::String(description.to_owned());
-                        }
-                        Some(option)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let header = text_arg(call, "header").unwrap_or_else(|| "Question".to_owned());
-        let multiple = call
-            .args
-            .get("multiple")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let payload = json!({
-            "header": header,
-            "question": question,
-            "options": options,
-            "multiple": multiple,
-            "freeText": true,
-        });
-        let Some(turn_id) = self.ctx.turn_id.as_deref() else {
-            return ToolResult::failed("question.ask requires an active durable turn");
-        };
-        let record = match self.ctx.store.create_ask_user_question(
-            &self.ctx.project_scope_id,
-            &self.ctx.session_id,
-            turn_id,
-            &payload,
-        ) {
-            Ok(record) => record,
-            Err(error) => {
-                return ToolResult::failed(format!("could not persist question: {error}"))
-            }
-        };
-        let event_payload = json!({
-            "questionId": record.id,
-            "turnId": turn_id,
-            "question": payload,
-        });
-        if let Ok(stored) = self.ctx.store.append_agent_event(
-            &self.ctx.session_id,
-            &self.ctx.scope_id,
-            "QuestionAsked",
-            None,
-            &event_payload.to_string(),
-        ) {
-            crate::agent::stream::publish(&self.ctx.session_id, &stored);
-        }
-        ToolResult::done(
-            format!("Asked user: {question}"),
-            json!({
-                "questionId": record.id,
-                "status": "pending",
-                "question": payload,
-                "instruction": "Wait for the user's answer; end the turn with a short note."
-            }),
-        )
     }
 }
 

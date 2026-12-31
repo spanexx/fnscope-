@@ -1,17 +1,13 @@
 import { isRecord, requestJsonDetailed } from '../api/http';
 import type { ScopeDescriptor } from '../api';
+import {
+  normalizeQuestionRow,
+  type OrchestratorQuestion,
+  type QuestionOption,
+  type QuestionPrompt,
+} from './questionModel';
 
-export interface OrchestratorQuestion {
-  id: string;
-  turnId: string;
-  question: {
-    header?: string;
-    question: string;
-    options?: Array<{ label: string; description?: string }>;
-    multiple?: boolean;
-  };
-  status: string;
-}
+export type { OrchestratorQuestion, QuestionOption, QuestionPrompt };
 
 export interface OrchestratorWait {
   waitId: string;
@@ -41,51 +37,35 @@ export async function fetchOrchestratorQuestions(
   if (scope.compatibility) return [];
   const raw = await requestJsonDetailed(scopeApi(scope, '/assistant/questions'), { signal });
   if (!isRecord(raw) || !Array.isArray(raw.questions)) return [];
-  return raw.questions.flatMap((row) => {
-    if (!isRecord(row) || typeof row.id !== 'string' || typeof row.question !== 'object') return [];
-    const question = row.question as Record<string, unknown>;
-    if (typeof question.question !== 'string') return [];
-    return [
-      {
-        id: row.id,
-        turnId: typeof row.turnId === 'string' ? row.turnId : '',
-        status: typeof row.status === 'string' ? row.status : 'pending',
-        question: {
-          header: typeof question.header === 'string' ? question.header : undefined,
-          question: question.question,
-          multiple: question.multiple === true,
-          options: Array.isArray(question.options)
-            ? question.options.flatMap((option) => {
-                if (!isRecord(option) || typeof option.label !== 'string') return [];
-                return [
-                  {
-                    label: option.label,
-                    description:
-                      typeof option.description === 'string' ? option.description : undefined,
-                  },
-                ];
-              })
-            : [],
-        },
-      },
-    ];
-  });
+  return raw.questions
+    .map(normalizeQuestionRow)
+    .filter((row): row is OrchestratorQuestion => row !== null);
 }
 
-/** Answers one pending question and resumes the session with that answer. */
+/** Answers a pending question request (ordered string arrays, OpenCode parity). */
 export async function answerOrchestratorQuestion(
   scope: ScopeDescriptor,
   questionId: string,
-  answer: string,
-  choice?: string
+  answers: string[][]
 ): Promise<void> {
   await requestJsonDetailed(
     scopeApi(scope, `/assistant/questions/${encodeURIComponent(questionId)}/answer`),
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answer, choice }),
+      body: JSON.stringify({ answers }),
     }
+  );
+}
+
+/** Dismisses a pending question request without answering it. */
+export async function rejectOrchestratorQuestion(
+  scope: ScopeDescriptor,
+  questionId: string
+): Promise<void> {
+  await requestJsonDetailed(
+    scopeApi(scope, `/assistant/questions/${encodeURIComponent(questionId)}/reject`),
+    { method: 'POST' }
   );
 }
 

@@ -357,6 +357,11 @@ impl Store {
                 "active_strategy_id",
                 "ALTER TABLE project_goal_state ADD COLUMN active_strategy_id TEXT NOT NULL DEFAULT 'feature-pipeline'",
             ),
+            (
+                "ask_user_questions",
+                "answers_json",
+                "ALTER TABLE ask_user_questions ADD COLUMN answers_json TEXT",
+            ),
         ] {
             if !columns_for(table)?.iter().any(|name| name == column) {
                 connection.execute_batch(ddl)?;

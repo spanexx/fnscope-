@@ -10,6 +10,7 @@ mod file_routes;
 mod file_scan;
 mod invoke_routes;
 mod orchestrator_routes;
+mod question_routes;
 mod repo_search;
 mod schema_routes;
 mod terminal_routes;

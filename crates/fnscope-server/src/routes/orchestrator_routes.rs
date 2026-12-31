@@ -30,17 +30,13 @@ pub(crate) fn kernel_router() -> Router<Arc<AppState>> {
             "/api/scopes/{id}/turns/{turn_id}/resume",
             post(resume_suspended_turn),
         )
-        .route("/api/scopes/{id}/assistant/questions", get(list_questions))
-        .route(
-            "/api/scopes/{id}/assistant/questions/{question_id}/answer",
-            post(answer_question),
-        )
         .route("/api/scopes/{id}/assistant/waits", get(list_waits))
         .route(
             "/api/scopes/{id}/assistant/waits/{wait_id}/cancel",
             post(cancel_wait),
         )
         .route("/api/waits/event", post(publish_wait_event))
+        .merge(super::question_routes::router())
 }
 
 #[derive(Deserialize)]
@@ -282,124 +278,6 @@ pub(crate) async fn resume_suspended_turn(
         question,
         mode: "build".to_owned(),
         access: "limited".to_owned(),
-        agent_loop: true,
-        ..AssistantRequest::default()
-    };
-    crate::answer_via_task(&state, &scope.id, request).await
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AnswerQuestionBody {
-    #[serde(default)]
-    pub answer: String,
-    #[serde(default)]
-    pub choice: Option<String>,
-}
-
-/// GET /api/scopes/{id}/assistant/questions - durable structured questions for this scope.
-pub(crate) async fn list_questions(
-    State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let scope = match resolve_scope(&state, &id) {
-        Ok(scope) => scope,
-        Err(response) => return response,
-    };
-    let store = match store_for(&state, &scope) {
-        Ok(store) => store,
-        Err(response) => return response,
-    };
-    let key = crate::session::session_scope_key(&scope);
-    let Ok(session) = store.get_or_create_assistant_session(&key) else {
-        return crate::assistant_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "could not resolve the assistant session".to_owned(),
-        );
-    };
-    match store.list_ask_user_questions(&session.id) {
-        Ok(rows) => {
-            let questions: Vec<_> = rows
-                .into_iter()
-                .map(|row| {
-                    json!({
-                        "id": row.id,
-                        "sessionId": row.assistant_session_id,
-                        "turnId": row.turn_id,
-                        "question": serde_json::from_str::<serde_json::Value>(&row.question_json).unwrap_or(serde_json::Value::Null),
-                        "status": row.status,
-                        "answer": row.answer_text,
-                        "choice": row.answer_choice,
-                        "createdAt": row.created_at,
-                        "answeredAt": row.answered_at,
-                    })
-                })
-                .collect();
-            Json(json!({ "questions": questions })).into_response()
-        }
-        Err(error) => crate::assistant_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("could not list questions: {error}"),
-        ),
-    }
-}
-
-/// POST /api/scopes/{id}/assistant/questions/{question_id}/answer - resume from the answer.
-pub(crate) async fn answer_question(
-    State(state): State<Arc<AppState>>,
-    AxumPath((id, question_id)): AxumPath<(String, String)>,
-    Json(body): Json<AnswerQuestionBody>,
-) -> Response {
-    let scope = match resolve_scope(&state, &id) {
-        Ok(scope) => scope,
-        Err(response) => return response,
-    };
-    let store = match store_for(&state, &scope) {
-        Ok(store) => store,
-        Err(response) => return response,
-    };
-    let Some(question) = store.get_ask_user_question(&question_id).ok().flatten() else {
-        return crate::assistant_error(StatusCode::NOT_FOUND, "unknown question".to_owned());
-    };
-    let key = crate::session::session_scope_key(&scope);
-    if question.project_scope_id != key || question.status != "pending" {
-        return crate::assistant_error(
-            StatusCode::CONFLICT,
-            "question is not pending for this scope".to_owned(),
-        );
-    }
-    let answer = body.answer.trim();
-    let choice = body
-        .choice
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if answer.is_empty() && choice.is_none() {
-        return crate::assistant_error(
-            StatusCode::BAD_REQUEST,
-            "answer or choice is required".to_owned(),
-        );
-    }
-    if let Err(error) = store.answer_ask_user_question(&question_id, answer, choice) {
-        return crate::assistant_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("could not record the answer: {error}"),
-        );
-    }
-    let prompt = format!(
-        "The user answered question {question_id} from the paused turn {}.\nQuestion: {}\nAnswer: {}",
-        question.turn_id,
-        question.question_json,
-        if answer.is_empty() {
-            choice.unwrap_or_default().to_owned()
-        } else {
-            answer.to_owned()
-        }
-    );
-    let request = AssistantRequest {
-        question: prompt,
-        mode: "build".to_owned(),
-        access: "full".to_owned(),
         agent_loop: true,
         ..AssistantRequest::default()
     };

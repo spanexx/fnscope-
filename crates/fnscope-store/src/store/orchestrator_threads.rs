@@ -33,6 +33,7 @@ pub struct AskUserQuestionRecord {
     pub status: String,
     pub answer_text: Option<String>,
     pub answer_choice: Option<String>,
+    pub answers_json: Option<String>,
     pub created_at: String,
     pub answered_at: Option<String>,
 }
@@ -76,21 +77,6 @@ fn map_wait(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionWaitRecord> {
         due_at: row.get(8)?,
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
-    })
-}
-
-fn map_question(row: &rusqlite::Row<'_>) -> rusqlite::Result<AskUserQuestionRecord> {
-    Ok(AskUserQuestionRecord {
-        id: row.get(0)?,
-        project_scope_id: row.get(1)?,
-        assistant_session_id: row.get(2)?,
-        turn_id: row.get(3)?,
-        question_json: row.get(4)?,
-        status: row.get(5)?,
-        answer_text: row.get(6)?,
-        answer_choice: row.get(7)?,
-        created_at: row.get(8)?,
-        answered_at: row.get(9)?,
     })
 }
 
@@ -202,98 +188,6 @@ impl Store {
             "UPDATE session_waits SET status = ?2, wake_payload_json = ?3, updated_at = ?4
              WHERE id = ?1 AND status = 'waiting'",
             params![id, status, payload, &now],
-        )?;
-        Ok(changed > 0)
-    }
-
-    /// Persists one structured question for the current turn.
-    pub fn create_ask_user_question(
-        &self,
-        project_scope_id: &str,
-        assistant_session_id: &str,
-        turn_id: &str,
-        question: &Value,
-    ) -> Result<AskUserQuestionRecord> {
-        let id = new_assistant_id("ask");
-        let now = Utc::now().to_rfc3339();
-        let question_json = question.to_string();
-        let connection = self.lock();
-        connection.execute(
-            "INSERT INTO ask_user_questions
-                 (id, project_scope_id, assistant_session_id, turn_id, question_json,
-                  status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
-            params![
-                &id,
-                project_scope_id,
-                assistant_session_id,
-                turn_id,
-                &question_json,
-                &now
-            ],
-        )?;
-        Ok(AskUserQuestionRecord {
-            id,
-            project_scope_id: project_scope_id.to_owned(),
-            assistant_session_id: assistant_session_id.to_owned(),
-            turn_id: turn_id.to_owned(),
-            question_json,
-            status: "pending".to_owned(),
-            answer_text: None,
-            answer_choice: None,
-            created_at: now,
-            answered_at: None,
-        })
-    }
-
-    /// Lists questions for one session, oldest-first.
-    pub fn list_ask_user_questions(
-        &self,
-        assistant_session_id: &str,
-    ) -> Result<Vec<AskUserQuestionRecord>> {
-        let connection = self.lock();
-        let mut statement = connection.prepare(
-            "SELECT id, project_scope_id, assistant_session_id, turn_id, question_json,
-                    status, answer_text, answer_choice, created_at, answered_at
-             FROM ask_user_questions WHERE assistant_session_id = ?1
-             ORDER BY created_at ASC, id ASC",
-        )?;
-        let rows = statement.query_map([assistant_session_id], map_question)?;
-        let mut questions = Vec::new();
-        for row in rows {
-            questions.push(row?);
-        }
-        Ok(questions)
-    }
-
-    /// Reads one question by id.
-    pub fn get_ask_user_question(&self, id: &str) -> Result<Option<AskUserQuestionRecord>> {
-        let connection = self.lock();
-        Ok(connection
-            .query_row(
-                "SELECT id, project_scope_id, assistant_session_id, turn_id, question_json,
-                        status, answer_text, answer_choice, created_at, answered_at
-                 FROM ask_user_questions WHERE id = ?1",
-                [id],
-                map_question,
-            )
-            .optional()?)
-    }
-
-    /// Records an answer once; returns false if already answered or missing.
-    pub fn answer_ask_user_question(
-        &self,
-        id: &str,
-        answer_text: &str,
-        answer_choice: Option<&str>,
-    ) -> Result<bool> {
-        let now = Utc::now().to_rfc3339();
-        let connection = self.lock();
-        let changed = connection.execute(
-            "UPDATE ask_user_questions SET status = 'answered', answer_text = ?2,
-                 answer_choice = ?3, answered_at = ?4
-             WHERE id = ?1 AND status = 'pending'",
-            params![id, answer_text, answer_choice, &now],
         )?;
         Ok(changed > 0)
     }

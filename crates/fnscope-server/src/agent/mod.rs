@@ -37,6 +37,8 @@ pub mod permission;
 mod plan_traceability_tests;
 pub mod process;
 pub mod prompt_assembler;
+pub(crate) mod question_payload;
+mod question_tool;
 pub mod recovery;
 pub mod run;
 pub mod runs;

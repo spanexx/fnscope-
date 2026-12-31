@@ -79,6 +79,14 @@ const { highlightJson, jsonSummary, parseJsonText } = await bundle(
   'json-preview'
 );
 const {
+  normalizeQuestionRow,
+  questionAnswer,
+  pickQuestionOption,
+  answersForRequest,
+  questionProgressLabel,
+  clampQuestionTab,
+} = await bundle('src/assistant/questionModel.ts', 'question-model');
+const {
   blankArrayItem,
   deleteAt,
   getAt,
@@ -11018,8 +11026,12 @@ test('assistant UI upgrade source keeps the header popover, modal guards and res
   assert.match(panel, /WaitStrip/);
   assert.match(stream, /OrchestratorToolCard/);
   const cards = read('src/assistant/OrchestratorCards.tsx');
-  assert.match(cards, /data-pending-questions/);
-  assert.match(cards, /data-question-option/);
+  const dock = read('src/assistant/QuestionDock.tsx');
+  assert.match(dock, /data-pending-questions/);
+  assert.match(dock, /data-question-option/);
+  assert.match(dock, /data-question-progress/);
+  assert.match(dock, /data-question-option/);
+  assert.match(dock, /answersForRequest\(/);
   assert.match(cards, /data-suspended-turns/);
   assert.match(cards, /data-orchestrator-card/);
   assert.match(cards, /data-wait-strip/);
@@ -11895,6 +11907,94 @@ test('composer drafts persist per scope with typed attached context and clear sa
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   }
+});
+
+test('question dock follows OpenCode question schema, grouping and answer semantics', () => {
+  const request = normalizeQuestionRow({
+    id: 'ask_1',
+    turnId: 'trn_1',
+    status: 'pending',
+    questions: [
+      {
+        header: 'HTTP LAYER DELIVERABLE',
+        question: 'Ship the HTTP layer?',
+        options: [
+          { label: 'Yes', description: 'Deliver the route' },
+          { label: 'No', description: 'Stop here' },
+        ],
+      },
+      {
+        header: 'STARTUP SEED',
+        question: 'Which seed sources?',
+        code: 'ignored',
+        multiple: true,
+        options: [{ label: 'Users', description: '' }],
+      },
+    ],
+  });
+  assert.ok(request);
+  assert.equal(request.questions.length, 2);
+  assert.equal(request.questions[0].multiple, false);
+  assert.equal(request.questions[0].custom, true);
+  assert.equal(request.questions[1].multiple, true);
+  assert.equal(request.questions[0].options[0].description, 'Deliver the route');
+
+  const legacy = normalizeQuestionRow({
+    id: 'ask_2',
+    turnId: 'trn_2',
+    status: 'pending',
+    question: {
+      header: 'Pick',
+      question: 'Legacy?',
+      options: [{ label: 'A' }],
+      freeText: true,
+    },
+  });
+  assert.ok(legacy);
+  assert.equal(legacy.questions.length, 1);
+  assert.equal(legacy.questions[0].options[0].description, '');
+  assert.equal(legacy.questions[0].custom, true);
+  assert.equal(normalizeQuestionRow({ id: 'bad', question: { header: 'H' } }), null);
+
+  assert.deepEqual(pickQuestionOption(['A'], 'B', false), ['B']);
+  assert.deepEqual(pickQuestionOption(['A'], 'B', true), ['A', 'B']);
+  assert.deepEqual(pickQuestionOption(['A', 'B'], 'A', true), ['B']);
+  assert.deepEqual(questionAnswer(['A'], '', false, false), ['A']);
+  assert.deepEqual(questionAnswer([], ' custom ', true, false), ['custom']);
+  assert.deepEqual(questionAnswer(['A'], ' custom ', true, true), ['A', 'custom']);
+  assert.deepEqual(
+    answersForRequest(
+      request.questions,
+      [['Yes'], ['Users']],
+      ['', 'Teams'],
+      [false, true]
+    ),
+    [['Yes'], ['Users', 'Teams']]
+  );
+  assert.equal(questionProgressLabel(1, 2), 'Question 2 of 2');
+  assert.equal(clampQuestionTab(9, 2), 1);
+  assert.equal(clampQuestionTab(-1, 2), 0);
+
+  const dock = readFileSync(join(root, 'src/assistant/QuestionDock.tsx'), 'utf8');
+  assert.match(dock, /data-question-progress/);
+  assert.match(dock, /data-question-header/);
+  assert.match(dock, /data-question-tab=\{index\}/);
+  assert.match(dock, /data-question-option=\{option\.label\}/);
+  assert.match(dock, /role=\{question\.multiple \? 'checkbox' : 'radio'\}/);
+  assert.match(dock, /aria-checked=\{optionPicked\}/);
+  assert.match(dock, /Type your own answer/);
+  assert.match(dock, /data-question-back/);
+  assert.match(dock, /data-question-next/);
+  assert.match(dock, /data-question-submit/);
+  assert.match(dock, /data-question-reject/);
+  assert.match(dock, /settle\('reject'\)/);
+  assert.match(dock, /question\.options\.map/);
+  assert.match(dock, /const active = useMemo/);
+  assert.match(dock, /if \(!scope \|\| !active \|\| !question\) return null/);
+  const api = readFileSync(join(root, 'src/assistant/orchestratorApi.ts'), 'utf8');
+  assert.match(api, /normalizeQuestionRow/);
+  assert.match(api, /JSON\.stringify\(\{ answers \}\)/);
+  assert.match(api, /\/questions\/\$\{encodeURIComponent\(questionId\)\}\/reject/);
 });
 
 test('restart recovery card is visible beside the composer and groups duplicate parked rows', () => {

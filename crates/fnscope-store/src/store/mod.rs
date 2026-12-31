@@ -8,6 +8,7 @@ mod annotation_helpers;
 mod annotation_mutations;
 mod annotations;
 pub(crate) mod api_workbench;
+mod ask_user_questions;
 mod assistant_compactions;
 mod assistant_helpers;
 mod assistant_session_meta;
