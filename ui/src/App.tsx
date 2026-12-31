@@ -1433,7 +1433,7 @@ function WorkspaceApp() {
   else if (graph) {
     if (graph.functions.length > 0) status = 'ready';
     else if (!schemasLoaded) status = 'loading';
-    else status = schemas.length > 0 || drafts.length > 0 ? 'ready' : 'empty';
+    else status = schemas.length > 0 || drafts.length > 0 || workspaceFiles.length > 0 || workspaceDirectories.length > 0 ? 'ready' : 'empty';
   } else if (boot.status === 'ready' && !scope) status = 'ready';
 
   const error: ExplorerError | null =

@@ -10214,6 +10214,12 @@ test('file management helpers and explorer actions create rename delete across w
   assert.match(explorer, /onCreateFolder/);
   assert.match(explorer, /onRenameFile/);
   assert.match(explorer, /onDeleteFile/);
+  assert.match(explorer, /title="No files yet"/);
+  assert.match(explorer, /New file/);
+  assert.match(explorer, /New folder/);
+  assert.match(explorer, /inlineInput=\{inlineNode\}/);
+  assert.match(explorer, /onClick=\{\(\) => openCreate\('file'\)\}/);
+  assert.match(app, /workspaceFiles\.length > 0 \|\| workspaceDirectories\.length > 0/);
   assert.equal(explorer.includes('FileActionDialog'), false);
   assert.match(tree, /data-file-rename=/);
   assert.match(tree, /data-file-delete=/);
