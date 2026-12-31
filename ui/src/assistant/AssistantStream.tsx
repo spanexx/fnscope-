@@ -39,6 +39,7 @@ import {
 } from './agentEvents';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { OrchestratorToolCard } from './OrchestratorCards';
+import { StopBanner } from './StopBanner';
 import type { ExecutionScopeMeta } from './scopes';
 import type { Turn } from './AssistantProvider';
 
@@ -599,7 +600,6 @@ function ToolRow({
     </li>
   );
 }
-
 function ChildScopeBlock({
   step,
   turn,
@@ -627,7 +627,6 @@ function ChildScopeBlock({
     </details>
   );
 }
-
 function PermissionCard({
   step,
   scopeId,
@@ -718,6 +717,7 @@ function StepRow({
   if (step.kind === 'ThoughtStarted' || step.kind === 'ThoughtCompleted' || step.kind === 'ThoughtSummary') {
     return <ThoughtRow step={step} nowMs={nowMs} />;
   }
+  if (step.stop) return <StopBanner step={step} />;
   const parts = normalizeToolVerb(step.label);
   const search = parseSearchRun(step);
   if (parts.verb !== 'Shell' && search) {

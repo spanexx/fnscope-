@@ -86,6 +86,8 @@ export interface ScopeEventStep {
   summary?: string;
   /** Structured compaction payload rendered by `CompactionDivider`. */
   compaction?: CompactionView;
+  /** True for an engine-wide stop error rather than a failed tool call. */
+  stop?: boolean;
 }
 
 /** Converts one event to a row, or null when it belongs elsewhere. */
@@ -233,7 +235,8 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
     }
     case 'ActionFailed': {
       const error = text(payload.error) || 'Action failed';
-      return { id, kind: event.kind, label: 'Action failed', detail: error, state: 'failed' };
+      const engine = (event.callId ?? '').toLowerCase() === 'engine';
+      return { id, kind: event.kind, label: engine ? 'Stopped' : 'Action failed', detail: error, state: 'failed', ...(engine ? { stop: true } : {}) };
     }
     case 'CompactionQueued':
     case 'CompactionStarted':

@@ -298,13 +298,14 @@ export function hydrateConversation(
     const content =
       message.role === 'user' ? stripActiveContext(message.content) : message.content;
     // Keep an in-progress streaming turn: its scope events may include the
-    // pending approval card. Empty finished/interrupted placeholders stay hidden
-    // unless the caller is about to attach persisted scope events and prune.
+    // pending approval card. Stopped/error turns stay so reload shows the
+    // reason; only empty normal placeholders are hidden.
     if (
       message.role === 'assistant' &&
       !content.trim() &&
       !message.actions?.length &&
       message.status !== 'streaming' &&
+      !stoppedStatus(message.status) &&
       !(includeEmptyInterrupted && message.status === 'interrupted')
     ) {
       continue;
@@ -314,13 +315,23 @@ export function hydrateConversation(
   return { turns, nextId, focusSeq };
 }
 
+/** Archived assistant statuses that stopped without finishing normally. */
+function stoppedStatus(status: AssistantMessageStatus | undefined): boolean {
+  return (
+    status === 'interrupted' ||
+    status === 'cancelled' ||
+    status === 'error' ||
+    status === 'failed'
+  );
+}
+
 /**
- * Drops empty interrupted assistant rows only after scope events are attached;
- * an interrupted turn with a visible thought/tool trace must remain renderable.
+ * Drops empty stopped assistant rows only after scope events are attached;
+ * a stopped turn with error prose or a visible trace must remain renderable.
  */
 export function pruneEmptyInterruptedTurns(turns: Turn[]): Turn[] {
   return turns.filter((turn) => {
-    if (turn.role !== 'assistant' || turn.status !== 'interrupted') return true;
+    if (turn.role !== 'assistant' || !stoppedStatus(turn.status)) return true;
     return Boolean(
       turn.content.trim() ||
         turn.actions?.length ||

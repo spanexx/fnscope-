@@ -294,7 +294,10 @@ export type AssistantMessageStatus =
   | 'streaming'
   | 'awaiting_confirmation'
   | 'complete'
-  | 'interrupted';
+  | 'interrupted'
+  | 'cancelled'
+  | 'error'
+  | 'failed';
 
 /** Session metadata returned by the archive route. */
 export interface AssistantSessionView {
@@ -407,6 +410,8 @@ export interface AssistantResponse {
   turnId?: string;
   answer?: string;
   error?: string;
+  /** Additive stop reason (`final`, `cancelled`, `step_limit`, `error`, ...). */
+  reason?: string;
   context?: AssistantContextSummary;
   /** Validated instructions the UI may execute; absent on older servers. */
   actions?: AssistantAction[];

@@ -338,6 +338,10 @@ const {
   toggleCollapsedScope,
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
 const {
+  assistantResponseError,
+  isNonFinalReason,
+} = await bundle('src/assistant/assistantOutcome.ts', 'assistant-outcome');
+const {
   hasUnresolvedFailures,
   mergeEventLists,
   pendingPermissions,
@@ -1669,6 +1673,7 @@ test('hydration keeps an in-progress streaming turn so pending approvals survive
     [
       [5, 'user', 'complete'],
       [6, 'assistant', 'streaming'],
+      [7, 'assistant', 'interrupted'],
     ]
   );
 
@@ -1719,6 +1724,50 @@ test('hydration keeps an in-progress streaming turn so pending approvals survive
     [8, 9],
     'a stopped turn keeps its visible thought/tool trace'
   );
+});
+
+test('hydration keeps archived error turns so reload shows why the assistant stopped', () => {
+  const view = {
+    id: 'as1',
+    scopeId: 'project-aa4316ec85a1a5c7',
+    createdAt: '',
+    updatedAt: '',
+    compactionMode: 'deterministic',
+    tokenCeiling: 50000,
+    focusSeq: 0,
+  };
+  const messages = [
+    { id: 'am1', seq: 1, ref: 'm1', role: 'user', content: 'go', status: 'complete', createdAt: '' },
+    {
+      id: 'am2',
+      seq: 2,
+      ref: 'm2',
+      role: 'assistant',
+      content: 'Provider quota exceeded',
+      status: 'error',
+      createdAt: '',
+    },
+    { id: 'am3', seq: 3, ref: 'm3', role: 'assistant', content: '', status: 'failed', createdAt: '' },
+    { id: 'am4', seq: 4, ref: 'm4', role: 'assistant', content: '', status: 'complete', createdAt: '' },
+  ];
+  const hydrated = hydrateConversation({ session: view, messages });
+  assert.deepEqual(
+    hydrated.turns.map((turn) => [turn.seq, turn.role, turn.status]),
+    [
+      [1, 'user', 'complete'],
+      [2, 'assistant', 'error'],
+      [3, 'assistant', 'failed'],
+    ]
+  );
+  assert.equal(hydrated.turns[1].content, 'Provider quota exceeded');
+  assert.deepEqual(
+    pruneEmptyInterruptedTurns(hydrated.turns).map((turn) => turn.seq),
+    [1, 2],
+    'an empty failed row without a trace is pruned after events load'
+  );
+  const focused = hydrateConversation({ session: { ...view, focusSeq: 2 }, messages });
+  assert.deepEqual(focused.turns.map((turn) => turn.seq), [3]);
+  assert.equal(focused.focusSeq, 2);
 });
 
 test('watcher turns hydrate with origin and reconcile into a live placeholder', () => {
@@ -2157,6 +2206,96 @@ test('execution scopes number each tool batch and seal only when every step sett
   assert.equal(eventScope.summary, 'Used 1 Read');
   // The server-side blueprint audit keeps the Blueprint category in the header.
   assert.equal(toolCategory('workspace.checkBlueprint'), 'Blueprint');
+});
+
+test('sealed scope footer and live status explain why the assistant stopped', () => {
+  const providerError = 'Provider quota exceeded: reset in 12m';
+  const events = [
+    { seq: 1, kind: 'ActionProposed', callId: 'c1', payload: { tool: 'workspace.read_file' }, createdAt: '' },
+    { seq: 2, kind: 'Observation', callId: 'c1', payload: { ok: true }, createdAt: '' },
+    { seq: 3, kind: 'ActionFailed', callId: 'engine', payload: { error: providerError, retryable: false }, createdAt: '' },
+    { seq: 4, kind: 'ScopeSealed', payload: { reason: 'error' }, createdAt: '' },
+  ];
+  const meta = executionScopeEventMeta(events, 's4');
+  assert.equal(meta.state, 'sealed');
+  assert.equal(meta.phase, 'issues');
+  assert.equal(meta.stop.kind, 'error');
+  assert.match(meta.footer, /^Stopped: Provider quota exceeded/);
+  const turn = { id: 4, role: 'assistant', content: '', seq: 4, status: 'error', events };
+  const live = deriveLiveStatus([turn], 1e12);
+  assert.equal(live.phase, 'issues');
+  assert.match(live.label, /Provider quota exceeded/);
+  assert.match(live.stop.footer, /Provider quota exceeded/);
+
+  const cancelled = executionScopeEventMeta(
+    [{ seq: 1, kind: 'ScopeSealed', payload: { reason: 'cancelled' }, createdAt: '' }],
+    's5',
+    true,
+    'interrupted'
+  );
+  const stepLimit = executionScopeEventMeta(
+    [{ seq: 1, kind: 'ScopeSealed', payload: { reason: 'step_limit' }, createdAt: '' }],
+    's6',
+    true,
+    'interrupted'
+  );
+  assert.equal(cancelled.phase, 'issues');
+  assert.equal(cancelled.footer, 'Stopped: Cancelled');
+  assert.equal(stepLimit.footer, 'Stopped: Step limit');
+  assert.notEqual(cancelled.footer, stepLimit.footer);
+  const cancelledLive = deriveLiveStatus(
+    [
+      {
+        id: 5,
+        role: 'assistant',
+        content: '',
+        seq: 5,
+        status: 'interrupted',
+        events: [{ seq: 1, kind: 'ScopeSealed', payload: { reason: 'cancelled' }, createdAt: '' }],
+      },
+    ],
+    1e12
+  );
+  const stepLive = deriveLiveStatus(
+    [
+      {
+        id: 6,
+        role: 'assistant',
+        content: '',
+        seq: 6,
+        status: 'interrupted',
+        events: [{ seq: 1, kind: 'ScopeSealed', payload: { reason: 'step_limit' }, createdAt: '' }],
+      },
+    ],
+    1e12
+  );
+  assert.equal(cancelledLive.label, 'Stopped: Cancelled');
+  assert.equal(stepLive.label, 'Stopped: Step limit');
+
+  const completed = executionScopeEventMeta(
+    [{ seq: 1, kind: 'ScopeSealed', payload: { reason: 'final' }, createdAt: '' }],
+    's7',
+    true,
+    'complete'
+  );
+  assert.equal(completed.phase, 'complete');
+  assert.equal(completed.footer, 'Scope sealed \u00b7 Exited');
+
+  // A later success of the same tool corrects an earlier failure.
+  const corrected = executionScopeEventMeta(
+    [
+      { seq: 1, kind: 'ActionProposed', callId: 'c1', payload: { tool: 'workspace.read_file' }, createdAt: '' },
+      { seq: 2, kind: 'ActionFailed', callId: 'c1', payload: { error: 'old transient' }, createdAt: '' },
+      { seq: 3, kind: 'ActionProposed', callId: 'c2', payload: { tool: 'workspace.read_file' }, createdAt: '' },
+      { seq: 4, kind: 'Observation', callId: 'c2', payload: { ok: true }, createdAt: '' },
+      { seq: 5, kind: 'ScopeSealed', payload: { reason: 'final' }, createdAt: '' },
+    ],
+    's8',
+    true,
+    'complete'
+  );
+  assert.equal(corrected.phase, 'complete');
+  assert.equal(corrected.footer, 'Scope sealed \u00b7 Exited');
 });
 
 test('a scope dropdown closes and reopens without mutating the previous set', () => {  const empty = new Set();
@@ -2957,7 +3096,8 @@ test('an interrupted archived turn is sealed instead of spinning forever', () =>
   // The archive says the turn was interrupted: it must render sealed.
   const terminal = executionScopeEventMeta(events, 's2', true);
   assert.equal(terminal.state, 'sealed');
-  assert.equal(terminal.footer, 'Scope sealed \u00b7 Exited');
+  assert.equal(terminal.footer, 'Stopped: Interrupted');
+  assert.equal(terminal.phase, 'issues');
   const turn = {
     id: 1,
     role: 'assistant',
@@ -6649,8 +6789,23 @@ test('a stuck turn needs attention instead of a clean completion', () => {
   const events = [agentEvent(1, 'ScopeSealed', { reason: 'step_limit' }, 1000)];
   const status = deriveLiveStatus([liveTurn(6, events, 'interrupted')], LIVE_NOW + 2000);
   assert.equal(status.phase, 'issues');
-  assert.equal(status.label, 'Needs attention');
+  assert.equal(status.label, 'Stopped: Step limit');
   assert.equal(status.badge, 'Needs attention');
+  const quota = deriveLiveStatus(
+    [
+      liveTurn(
+        8,
+        [
+          agentEvent(1, 'ActionFailed', { error: 'quota exceeded' }, 900, 'engine'),
+          agentEvent(2, 'ScopeSealed', { reason: 'error' }, 1000),
+        ],
+        'error'
+      ),
+    ],
+    LIVE_NOW + 2000
+  );
+  assert.equal(quota.phase, 'issues');
+  assert.match(quota.label, /quota exceeded/);
 });
 
 test('no live turn means no ticker at all', () => {
@@ -11780,4 +11935,38 @@ test('compaction divider renders queued, running, collapsed/expanded summary and
   assert.match(divider, /onClick=\{\(\) => setOpen/);
   assert.match(divider, /aria-expanded=\{open\}/);
   assert.match(divider, /ReactMarkdown remarkPlugins=\{\[remarkGfm\]\}/);
+});
+
+test('assistant stop errors propagate instead of the generic no-answer copy', () => {
+  assert.equal(assistantResponseError({ ok: false, error: 'quota exceeded' }), 'quota exceeded');
+  assert.equal(assistantResponseError({ ok: true, reason: 'step_limit' }), 'Stopped: Step limit');
+  assert.equal(assistantResponseError({ ok: true, reason: 'cancelled' }), 'Stopped: Cancelled');
+  assert.equal(assistantResponseError({ ok: false }), null);
+  assert.equal(isNonFinalReason('final'), false);
+  assert.equal(isNonFinalReason('error'), true);
+  const steps = scopeEventSteps(
+    [
+      {
+        seq: 1,
+        kind: 'ActionFailed',
+        callId: 'engine',
+        payload: { error: 'quota exceeded', retryable: false },
+        createdAt: '',
+      },
+    ],
+    true
+  );
+  assert.equal(steps[0].stop, true);
+  assert.equal(steps[0].label, 'Stopped');
+  assert.equal(steps[0].detail, 'quota exceeded');
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  assert.match(provider, /const stopError = assistantResponseError\(response\)/);
+  assert.match(provider, /if \(stopError\) \{ setError\(stopError\); failedResponse = true; \}/);
+  assert.match(provider, /const message = stopError \|\| 'The assistant returned no answer\.'/);
+  const stream = read('src/assistant/AssistantStream.tsx');
+  assert.match(stream, /if \(step\.stop\) return <StopBanner step=\{step\} \/>/);
+  const banner = read('src/assistant/StopBanner.tsx');
+  assert.match(banner, /data-stop-banner/);
+  assert.match(banner, /data-stop-detail/);
 });

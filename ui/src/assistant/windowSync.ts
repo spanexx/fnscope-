@@ -193,7 +193,7 @@ function normalizeTurn(value: unknown): Turn | null {
     if (seq === null || seq <= 0) return null;
     turn.seq = seq;
   }
-  const statuses = ['streaming', 'awaiting_confirmation', 'complete', 'interrupted'];
+  const statuses = ['streaming', 'awaiting_confirmation', 'complete', 'interrupted', 'cancelled', 'error', 'failed'];
   if (value.status !== undefined) {
     if (typeof value.status !== 'string' || !statuses.includes(value.status)) return null;
     turn.status = value.status as Turn['status'];

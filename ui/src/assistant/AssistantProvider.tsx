@@ -41,10 +41,7 @@ import {
 } from './session';
 import { responseTurnId, streamTurnId } from './turns';
 import {
-  fetchChildScopes,
-  fetchHydratedSession,
-  type HydratedScopeSession,
-} from './sessionHydration';
+  fetchChildScopes, fetchHydratedSession, type HydratedScopeSession } from './sessionHydration';
 export { fetchChildScopes } from './sessionHydration';
 import { appendLiveEvent, mergePendingInputs, mergeTurnEvents, mergeTurnsByIdentity, seedLiveEvents } from './turnMerge';
 import { useAssistantWindowSync, type AssistantWindowSnapshot } from './windowSync';
@@ -114,6 +111,7 @@ import { replySnippet } from './composer';
 import { clearComposerDraft } from './composerDraft';
 import { useComposerDraft } from './useComposerDraft';
 import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
+import { assistantResponseError } from './assistantOutcome';
 import type { AssistantMention } from './askContext';
 /** One rendered conversation entry; chips update by turn id, not list position. */
 export interface Turn {
@@ -1458,7 +1456,11 @@ export function AssistantProvider({
         assistantSeq =
           typeof response.assistantSeq === 'number' ? response.assistantSeq : undefined;
         const assistantStatus = response.assistantStatus;
-        if (response.ok && (response.answer || compactCommand)) {
+        const stopError = assistantResponseError(response);
+        if (
+          (response.ok && (response.answer || compactCommand)) ||
+          (response.answer && (response.ok || response.assistantSeq !== undefined || stopError))
+        ) {
           const chips = hydrateActionChips(response.actions);
           const liveKey = assistantSeq ? `s${assistantSeq}` : '';
           const liveId = liveKey ? liveTurnIds.current.get(liveKey) : undefined;
@@ -1498,6 +1500,7 @@ export function AssistantProvider({
               .speak(spokenSummary(response.answer as string))
               .catch(() => setAutoSpeak(false));
           }
+          if (stopError) { setError(stopError); failedResponse = true; }
           return;
         }
         if (userSeq) {
@@ -1505,7 +1508,7 @@ export function AssistantProvider({
             previous.map((turn) => (turn.id === userTurnId ? { ...turn, seq: userSeq } : turn))
           );
         }
-        const message = response.error || 'The assistant returned no answer.';
+        const message = stopError || 'The assistant returned no answer.';
         failedResponse = true;
         if (/not configured/i.test(message)) {
           setConfigured(false);

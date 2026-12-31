@@ -13,6 +13,7 @@ import {
   toolCategory,
   type ScopeTask,
 } from './agentEvents';
+import { deriveScopeStop, type ScopeStop } from './stopReason';
 
 /** Sealed scopes are immutable history; open scopes can still grow. */
 export type ExecutionScopeState = 'open' | 'sealed';
@@ -32,6 +33,8 @@ export interface ExecutionScopeMeta {
   title: string;
   /** Footer line, sealed or live. */
   footer: string;
+  /** Sealed stop reason detail, when the scope carried events. */
+  stop?: ScopeStop;
   /** Completed tasks out of the total, when the task manager was used. */
   tasksDone: number;
   tasksTotal: number;
@@ -103,7 +106,13 @@ function pendingApproval(events: readonly AgentEventView[]): boolean {
 
 /** True when an archived turn can no longer produce events; its scope is sealed. */
 export function isTurnTerminal(status: AssistantMessageStatus | undefined): boolean {
-  return status === 'complete' || status === 'interrupted';
+  return (
+    status === 'complete' ||
+    status === 'interrupted' ||
+    status === 'cancelled' ||
+    status === 'error' ||
+    status === 'failed'
+  );
 }
 
 /** Builds one scope's metadata from its durable event rows.
@@ -115,26 +124,23 @@ export function isTurnTerminal(status: AssistantMessageStatus | undefined): bool
 export function executionScopeEventMeta(
   events: readonly AgentEventView[],
   id: string,
-  terminal = false
+  terminal = false,
+  status?: AssistantMessageStatus
 ): ExecutionScopeMeta {
   const sealed = terminal || events.some((event) => event.kind === 'ScopeSealed');
   const steps = scopeEventSteps(events, sealed);
   const tasks = scopeTasks(events);
   const summary = scopeToolSummary(events);
-  const reason = events.find((event) => event.kind === 'ScopeSealed')?.payload.reason;
-  const stuck =
-    reason === 'cancelled' ||
-    reason === 'step_limit' ||
-    reason === 'error' ||
-    reason === 'permission_denied';
+  const stop = deriveScopeStop(events, { terminal, status });
   const failed =
+    stop.attention ||
     hasUnresolvedFailures(events) ||
     events.some((event) => event.kind === 'Diagnostics' && event.payload.ok === false);
   const phase: ExecutionScopePhase = pendingApproval(events)
     ? 'needs-approval'
     : !sealed
       ? 'working'
-      : stuck || failed
+      : failed
         ? 'issues'
         : 'complete';
   return {
@@ -148,7 +154,8 @@ export function executionScopeEventMeta(
           ? `Used ${steps.length} step${steps.length === 1 ? '' : 's'}`
           : 'Execution Scope',
     title: PHASE_TITLE[phase],
-    footer: PHASE_FOOTER[phase],
+    footer: sealed ? stop.footer : PHASE_FOOTER[phase],
+    ...(sealed ? { stop } : {}),
     tasksDone: tasks.filter((task) => task.status === 'completed').length,
     tasksTotal: tasks.length,
   };
@@ -221,7 +228,7 @@ export function latestTasks(turns: readonly Turn[]): ScopeTask[] {
         : ordinal;
     const id = `s${seq}`;
     const meta = turn.events?.length
-      ? executionScopeEventMeta(turn.events, id, isTurnTerminal(turn.status))
+      ? executionScopeEventMeta(turn.events, id, isTurnTerminal(turn.status), turn.status)
       : executionScopeMeta(turn.actions ?? [], id);
     scopes.set(turn.id, meta);
   }

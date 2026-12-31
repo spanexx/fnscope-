@@ -11,6 +11,7 @@ import {
   type ScopeTask,
 } from './agentEvents';
 import { executionScopeEventMeta, isTurnTerminal } from './scopes';
+import type { ScopeStop } from './stopReason';
 
 /** What the live ticker is reporting. */
 export type LivePhase = 'working' | 'approval' | 'complete' | 'issues';
@@ -34,6 +35,8 @@ export interface LiveStatus {
   label: string;
   /** Short text for the attached badge on the collapsed circular button. */
   badge: string;
+  /** Sealed stop reason, when the scope carried events. */
+  stop?: ScopeStop;
 }
 
 /** How long a sealed status stays visible before the surface returns to idle. */
@@ -84,7 +87,7 @@ export function deriveLiveStatus(turns: readonly Turn[], now: number): LiveStatu
 
     const events = turn.events;
     const scopeId = `s${seq}`;
-    const meta = executionScopeEventMeta(events, scopeId, isTurnTerminal(turn.status));
+    const meta = executionScopeEventMeta(events, scopeId, isTurnTerminal(turn.status), turn.status);
     const sealed = meta.state === 'sealed';
     const tasks = scopeTasks(events, sealed);
     const steps = scopeEventSteps(events, sealed);
@@ -121,8 +124,9 @@ export function deriveLiveStatus(turns: readonly Turn[], now: number): LiveStatu
     } else if (sealed) {
       const failed = meta.phase === 'issues';
       phase = failed ? 'issues' : 'complete';
+      const stopLine = meta.stop?.attention ? meta.stop.footer : '';
       label = failed
-        ? 'Needs attention'
+        ? clip(stopLine || 'Needs attention')
         : total > 0
           ? `Done \u00b7 ${done}/${total} tasks`
           : 'Done';
@@ -150,6 +154,7 @@ export function deriveLiveStatus(turns: readonly Turn[], now: number): LiveStatu
       recent,
       label,
       badge,
+      ...(meta.stop ? { stop: meta.stop } : {}),
     };
   }
   return null;
