@@ -79,3 +79,25 @@ all four surfaces, and **not merged** without explicit human approval.
   `fix/runtime-ui`; conflicts resolved and `MODULARITY_OK` (875 files, 58 debt entries).
 - Next: full local verification on `fix/runtime-ui`, push stacked PRs with stamps, browser lane,
   critic check, four-surface install.
+
+### 2026-12-31 — corrections 6-10 + watcher/service plans
+
+- `fix/runtime-switch` (`db76931`): optimistic runtime/model/thinking/agent/tool-mode/profile
+  switches, stale runtime pill fix, cross-window `fnscope-ai-sync`, inline switch notices.
+- `feat/assistant-polish` (`ceb5050`): collapsed CodeRun cards by default, durable answered
+  question history, bounded left-rail Active subagents card (black-box `subagentRail.ts`),
+  compaction visual verified; docs pack + concept card.
+- `fix/step-limit-continue` (`de4da56`): soft 24-step chunk with LLM progress classifier,
+  auto-continue cap 3/hard cap 192, fail-closed AskUser, cancel-aware Continue route and
+  `StepLimitNotice` UI; D-133 + `.reports/goal-step-limit-watcher.md`.
+- `feat/zed-header` (`f56eda4`): inline Zed-style File/Edit/View/Help menus, sun/moon theme
+  pill, status-bar Types/Models + Plan by patch, Goal/Skills removed from nav, create
+  file/folder anytime with explorer reveal.
+- `fix/network-retry` (`f73a8ab` + `16f3904`): cancellable 8-attempt provider retry with
+  Retry-After/backoff, transient live retry events, UI retry waiting/reconnected rows.
+- `docs/watcher-and-daemon-plan` (`fa499e5`): locked plans for cooperating watchers
+  (claims/liveness/state revalidation) and a per-user persistent underground service.
+- Integration branch `integration/surgical-stack` combines all above plus PR #156 browser
+  guards for local verification and four-surface installation; PRs remain unmerged.
+- Next: full local `verify-local.sh`, push stacked PRs with stamps, browser evidence, surface
+  installs (`check-surfaces.sh`), cleanup.
