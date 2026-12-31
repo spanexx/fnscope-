@@ -70,11 +70,11 @@ export default function ScopeSwitcher({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={activeScope ? `Scope: ${activeScope.label}. Switch scope` : label}
-        className="flex items-center gap-2 rounded-md border border-line bg-panel px-2.5 py-1.5 text-left transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
+        className="flex h-6 items-center gap-1 rounded px-1.5 text-left text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
       >
-        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-        <span className="max-w-[150px] truncate text-[14px] font-medium text-ink">{label}</span>
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
+        <span className="h-1 w-1 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+        <span className="max-w-[132px] truncate text-[11.5px] font-medium">{label}</span>
+        <ChevronDown className="h-2.5 w-2.5 shrink-0 text-faint" aria-hidden="true" />
       </button>
 
       {open ? (

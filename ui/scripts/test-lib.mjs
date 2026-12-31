@@ -1352,7 +1352,7 @@ test('detached API workspace parses its URL and bounded API rails hint scroll', 
   assert.equal(topbar.includes('API workbench'), false);
   assert.match(topbar, /data-titlebar-actions/);
   assert.match(topbar, /data-titlebar-tools/);
-  assert.match(topbar, /toolbarButton/);
+  assert.match(topbar, /data-titlebar-tools/);
   assert.match(provenance, /ApiWorkspaceControl/);
   assert.equal(provenance.includes('data-api-workbench-trigger'), false);
   assert.ok(
@@ -1459,11 +1459,27 @@ test('zed single-row header hides Goal/Skills nav and exposes theme switch and s
   assert.match(topbar, /import ThemeSwitch from '\.\/ThemeSwitch'/);
   assert.match(topbar, /<ThemeSwitch checked=\{theme === 'graphite'\} onChange=\{toggleTheme\} \/>/);
   assert.doesNotMatch(topbar, /aria-pressed=\{theme === 'graphite'\}/);
-  assert.match(topbar, /id: 'annotations'/);
-  assert.equal(topbar.includes("id: 'goal'"), false);
-  assert.equal(topbar.includes("id: 'skill'"), false);
-  assert.equal(topbar.includes("id: 'types'"), false);
-  assert.equal(topbar.includes("id: 'plan'"), false);
+  assert.equal(topbar.includes('Workspace menu'), false);
+  assert.equal(topbar.includes('onOpenWorkspace'), false);
+  assert.match(strip, /data-workspace-trigger/);
+  assert.match(strip, /onOpenWorkspace\?:/);
+  assert.match(strip, /PanelsTopLeft/);
+  assert.equal(strip.includes('MessageSquare'), false);
+  assert.match(strip, /<ApiWorkspaceControl scope=\{scope\} \/>[\s\S]*data-workspace-trigger/);
+  assert.match(strip, /data-workspace-trigger[\s\S]*h-\[22px\] w-\[22px\]/);
+  assert.equal(strip.includes('data-workspace-types-trigger'), false);
+  assert.equal(strip.includes('data-workspace-plan-trigger'), false);
+  assert.equal(strip.includes('Types / Models'), false);
+  assert.equal(strip.includes('Plan by patch'), false);
+
+  // Header scope + call path are compact inline chrome like Zed's git chip.
+  const scopeSwitcher = read('src/components/ScopeSwitcher.tsx');
+  assert.match(scopeSwitcher, /flex h-6 items-center gap-1 rounded px-1\.5/);
+  assert.match(scopeSwitcher, /max-w-\[132px\].*text-\[11\.5px\]/);
+  assert.equal(scopeSwitcher.includes('rounded-md border border-line bg-panel'), false);
+  const breadcrumb = read('src/components/BreadcrumbBar.tsx');
+  assert.match(breadcrumb, /flex h-6 max-w-\[168px\].*font-mono text-\[11px\]/);
+  assert.equal(breadcrumb.includes('border-accent/25 bg-accent/10 text-accent'), false);
 
   // File / Edit / View / Help live inline in the header with a narrow-width trigger.
   assert.match(menu, /label: 'File'/);
@@ -1504,12 +1520,10 @@ test('zed single-row header hides Goal/Skills nav and exposes theme switch and s
   assert.match(dialog, /<PlanTab/);
   assert.match(dialog, /initialTab = 'annotations'/);
   assert.match(app, /useState<WorkspaceTab>\('annotations'\)/);
-  assert.match(app, /onOpenTypes=\{\(\) => openWorkspaceTab\('types'\)\}/);
-  assert.match(app, /onOpenPlan=\{\(\) => openWorkspaceTab\('plan'\)\}/);
-  assert.match(strip, /data-workspace-types-trigger/);
-  assert.match(strip, /data-workspace-plan-trigger/);
-  assert.match(strip, /onOpenTypes\?:/);
-  assert.match(strip, /onOpenPlan\?:/);
+  assert.match(app, /onOpenWorkspace=\{/);
+  assert.match(app, /openWorkspaceTab\('annotations'\)/);
+  assert.equal(app.includes('onOpenTypes'), false);
+  assert.equal(app.includes('onOpenPlan'), false);
 
   const entry = `
     import React from 'react';
@@ -1588,7 +1602,6 @@ test('zed single-row header hides Goal/Skills nav and exposes theme switch and s
     openingFolder: false,
     onOpenFolder: () => {},
     onNewProject: () => {},
-    onOpenWorkspace: () => {},
   });
   assert.match(html, /data-titlebar/);
   assert.match(html, /data-app-menubar/);
@@ -1599,7 +1612,8 @@ test('zed single-row header hides Goal/Skills nav and exposes theme switch and s
   assert.match(html, /data-app-menu-trigger/);
   assert.match(html, /role="switch"/);
   assert.match(html, /aria-checked="false"/);
-  assert.match(html, /aria-label="Workspace menu"/);
+  assert.doesNotMatch(html, /aria-label="Workspace menu"/);
+  assert.doesNotMatch(html, /data-workspace-trigger/);
   assert.doesNotMatch(html, /aria-label="New project"/);
   assert.doesNotMatch(html, /aria-label="Open folder"/);
   assert.doesNotMatch(html, /aria-label="Terminal"/);
@@ -11938,21 +11952,21 @@ test('status bar renders icon-only Live Operator and Source Control controls', a
     compatibility: false,
     liveOperatorEnabled: true,
     onToggleLiveOperator: () => {},
-    onOpenTypes: () => {},
-    onOpenPlan: () => {},
+    onOpenWorkspace: () => {},
     sourceControlCount: 14,
     sourceControlOpen: false,
     onOpenSourceControl: () => {},
   });
 
-  assert.match(html, /data-workspace-types-trigger/);
-  assert.match(html, /aria-label="Types \/ Models"/);
-  assert.match(html, /title="Open Types \/ Models"/);
-  assert.match(html, />Types \/ Models</);
-  assert.match(html, /data-workspace-plan-trigger/);
-  assert.match(html, /aria-label="Plan by patch"/);
-  assert.match(html, /title="Open Plan by patch"/);
-  assert.match(html, />Plan by patch</);
+  assert.match(html, /data-workspace-trigger/);
+  assert.match(html, /aria-label="Workspace"/);
+  assert.match(html, /title="Open project workspace"/);
+  assert.doesNotMatch(html, />Workspace</);
+  assert.match(html, /data-api-workbench-trigger[\s\S]*data-workspace-trigger/);
+  assert.equal(html.includes('data-workspace-types-trigger'), false);
+  assert.equal(html.includes('data-workspace-plan-trigger'), false);
+  assert.equal(html.includes('aria-label="Types / Models"'), false);
+  assert.equal(html.includes('aria-label="Plan by patch"'), false);
   assert.match(html, /data-live-operator-toggle/);
   assert.match(html, /aria-label="Live Operator"/);
   assert.match(html, /aria-pressed="true"/);

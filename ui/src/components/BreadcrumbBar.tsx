@@ -109,10 +109,10 @@ export default function BreadcrumbBar({
     <div ref={rootRef} className="relative min-w-0">
       <nav
         aria-label="Call path"
-        className="no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto"
+        className="no-scrollbar flex min-w-0 items-center gap-0 overflow-x-auto"
       >
         {trail.length === 0 ? (
-          <span className="whitespace-nowrap px-1.5 py-1 font-mono text-[12.5px] text-faint">
+          <span className="whitespace-nowrap px-1 py-0.5 font-mono text-[11px] text-faint">
             No function selected
           </span>
         ) : (
@@ -122,7 +122,7 @@ export default function BreadcrumbBar({
             return (
               <React.Fragment key={`${crumb.id}-${index}`}>
                 {index > 0 ? (
-                  <ChevronRight className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+                  <ChevronRight className="h-2.5 w-2.5 shrink-0 text-faint/80" aria-hidden="true" />
                 ) : null}
                 <button
                   type="button"
@@ -137,14 +137,12 @@ export default function BreadcrumbBar({
                   aria-haspopup={picker ? 'listbox' : undefined}
                   aria-expanded={picker ? open : undefined}
                   title={picker ? 'Pick another function in this folder or scope' : crumb.label}
-                  className={`flex max-w-[190px] items-center gap-1 truncate rounded border px-1.5 py-1 font-mono text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                    current
-                      ? 'border-accent/25 bg-accent/10 text-accent'
-                      : 'border-transparent text-muted hover:bg-wash hover:text-ink'
+                  className={`flex h-6 max-w-[168px] items-center gap-0.5 truncate rounded px-1 py-0.5 font-mono text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                    current ? 'text-muted hover:bg-raised hover:text-ink' : 'text-faint hover:bg-raised hover:text-muted'
                   }`}
                 >
                   <span className="truncate">{crumb.label}</span>
-                  {picker ? <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" /> : null}
+                  {picker ? <ChevronDown className="h-2.5 w-2.5 shrink-0" aria-hidden="true" /> : null}
                 </button>
               </React.Fragment>
             );
