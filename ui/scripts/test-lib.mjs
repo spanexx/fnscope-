@@ -86,6 +86,10 @@ const {
   questionProgressLabel,
   clampQuestionTab,
 } = await bundle('src/assistant/questionModel.ts', 'question-model');
+const { providerRetryNotice, formatRetryDelay } = await bundle(
+  'src/assistant/providerRetry.ts',
+  'provider-retry'
+);
 const {
   blankArrayItem,
   deleteAt,
@@ -12616,4 +12620,78 @@ test('settings saves broadcast, refresh assistant runtime state and clear stale 
   assert.match(dialog, /selectedThinking=\{thinking\} selectedSource=\{modelSource\}/);
   assert.match(dialog, /<AgentsTab/);
   assert.match(read('src/assistant/useComposerDraft.ts'), /loadAgentMode\(projectKey\)/);
+});
+
+test('provider retry events project to a live waiting notice and resolved marker', async () => {
+  const waiting = providerRetryNotice('ProviderRetrying', {
+    attempt: 2,
+    maxAttempts: 8,
+    delayMs: 4000,
+    reason: 'HTTP 503',
+  });
+  assert.deepEqual(waiting, {
+    phase: 'waiting',
+    label: 'Attempt 2/8 — retrying in 4s · HTTP 503',
+    attempt: 2,
+    maxAttempts: 8,
+    delayMs: 4000,
+    reason: 'HTTP 503',
+    retries: 0,
+  });
+  assert.equal(providerRetryNotice('ProviderRetrying', { attempt: 0 }), null);
+  assert.equal(formatRetryDelay(250), '250ms');
+  assert.equal(formatRetryDelay(1500), '1.5s');
+  assert.equal(formatRetryDelay(30000), '30s');
+  const resolved = providerRetryNotice('ProviderRetryResolved', { retries: 2 });
+  assert.equal(resolved?.phase, 'resolved');
+  assert.equal(resolved?.label, 'Provider reconnected after 2 retries');
+  assert.equal(providerRetryNotice('ProviderRetryResolved', { retries: 0 }), null);
+
+  const agentEvents = await bundle('src/assistant/agentEvents.ts', 'agent-events-retry');
+  const waitingRow = agentEvents.scopeEventStep({
+    seq: 0,
+    kind: 'ProviderRetrying',
+    callId: null,
+    payload: { attempt: 1, maxAttempts: 8, delayMs: 1000, reason: 'connection refused' },
+    createdAt: '',
+  });
+  assert.equal(waitingRow?.retry?.phase, 'waiting');
+  assert.equal(waitingRow?.state, 'working');
+  const resolvedRow = agentEvents.scopeEventStep({
+    seq: 0,
+    kind: 'ProviderRetryResolved',
+    callId: null,
+    payload: { retries: 1 },
+    createdAt: '',
+  });
+  assert.equal(resolvedRow?.retry?.phase, 'resolved');
+  const merged = agentEvents.scopeEventSteps([
+    {
+      seq: 0,
+      kind: 'ProviderRetrying',
+      callId: null,
+      payload: { attempt: 1, maxAttempts: 8, delayMs: 1000, reason: 'connection refused' },
+      createdAt: '',
+    },
+    {
+      seq: 0,
+      kind: 'ProviderRetryResolved',
+      callId: null,
+      payload: { retries: 1 },
+      createdAt: '',
+    },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].retry?.phase, 'resolved');
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const notice = read('src/assistant/ProviderRetryNotice.tsx');
+  assert.match(notice, /data-provider-retry="waiting"/);
+  assert.match(notice, /data-provider-retry="resolved"/);
+  assert.match(notice, /Connection interrupted/);
+  const stream = read('src/assistant/AssistantStream.tsx');
+  assert.match(stream, /if \(step\.retry\) return <ProviderRetryNotice step=\{step\} \/>/);
+  const merge = read('src/assistant/turnMerge.ts');
+  assert.match(merge, /event\.kind === 'ProviderRetrying'/);
+  assert.match(merge, /event\.kind === 'ProviderRetryResolved'/);
 });

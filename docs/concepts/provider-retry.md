@@ -169,6 +169,15 @@ re-executed.
 | Retry re-executes non-idempotent tools | Retry wraps only the HTTP model request; controller tool dispatch unchanged |
 | Retry row pollutes transcript after reconnect | Events are transient live-only, seq 0, never stored; durable turn events clear UI state |
 
+### UI projection
+
+`ui/src/assistant/providerRetry.ts` projects the live event payloads into a
+`ProviderRetryView`; `agentEvents.ts` merges them into one `provider-retry`
+timeline row; `ProviderRetryNotice.tsx` renders the waiting spinner/attempt line
+or resolved marker; `turnMerge.ts` keeps the transient frames live alongside
+`ThoughtDelta`. No retry row is persisted and scope refresh drops it with the
+transient buffer.
+
 ## Scaling notes for a persistent system service
 
 A future service that runs assistant turns in the background can reuse these modules without

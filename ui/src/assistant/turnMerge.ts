@@ -47,8 +47,13 @@ export function mergeTurnEvents(
   for (const event of existing) if (event.seq > 0) bySeq.set(event.seq, event);
   for (const event of incoming) if (event.seq > 0) bySeq.set(event.seq, event);
   const durable = [...bySeq.values()].sort((left, right) => left.seq - right.seq);
-  const existingLive = existing.filter((event) => event.seq <= 0 && event.kind === 'ThoughtDelta');
-  const incomingLive = incoming.filter((event) => event.seq <= 0 && event.kind === 'ThoughtDelta');
+  const isLive = (event: AgentEventView) =>
+    event.seq <= 0 &&
+    (event.kind === 'ThoughtDelta' ||
+      event.kind === 'ProviderRetrying' ||
+      event.kind === 'ProviderRetryResolved');
+  const existingLive = existing.filter(isLive);
+  const incomingLive = incoming.filter(isLive);
   const liveSource = incomingLive.length >= existingLive.length ? incomingLive : existingLive;
   const completed = new Set<number>();
   for (const event of durable) {
@@ -57,7 +62,8 @@ export function mergeTurnEvents(
     if (Number.isFinite(step)) completed.add(step);
   }
   const live = liveSource.filter(
-    (event) => !completed.has(Number(event.payload.step ?? 0))
+    (event) =>
+      event.kind !== 'ThoughtDelta' || !completed.has(Number(event.payload.step ?? 0))
   );
   return [...durable, ...live];
 }

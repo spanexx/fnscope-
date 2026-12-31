@@ -1,0 +1,40 @@
+Status: Locked
+Pack: provider-retry-ui
+Date: 2026-12-31
+
+# GRILL - provider retry UI projection
+
+Source: user report that OpenCode visibly waited and retried ("Attempt 3 —
+retrying · ECONNREFUSED") while fnscope died silently. The provider-retry pack
+locked the backend retry policy and live events; this follow-up projects those
+live events into the assistant timeline.
+
+## Locked decisions
+
+[agent decision] Project `ProviderRetrying` into a subtle live waiting row with
+`Connection interrupted`, `Attempt N/M — retrying in Xs · reason`, and keep
+`ProviderRetryResolved` as a quiet `Provider reconnected after N retries`
+marker in the same row id.
+WHY: The user needs OpenCode-like feedback during an outage without a red error
+card; one row id makes each retry replace the previous wait and lets the
+resolved event clear the spinner.
+SOURCE: docs/concepts/provider-retry.md event contract; user-provided OpenCode
+screenshot; `ui/src/assistant/providerRetry.ts` and
+`ui/src/assistant/ProviderRetryNotice.tsx`.
+
+[agent decision] Treat retry events as live-only transient frames in
+`turnMerge.ts` (preserved alongside `ThoughtDelta` while a turn is live, dropped
+when durable events refresh the scope).
+WHY: Retry frames carry `seq: 0` and are never persisted; dropping them during
+`mergeTurnEvents` would erase the waiting indicator on the next SSE event, while
+alternative persistence would leave stale retry rows after reconnect.
+SOURCE: `StoreSink::emit_live` transient contract; `turnMerge.ts`; SSE handler
+in `AssistantProvider.tsx`.
+
+[agent decision] Keep parsing/formatting in a DOM-free `providerRetry.ts` facade
+and render via a dedicated `ProviderRetryNotice.tsx` row routed from
+`agentEvents.ts` and `AssistantStream.tsx`.
+WHY: Keeps the UI projection unit-testable, bounded and isolated from the
+timeline component; malformed/empty payloads fail closed to no row.
+SOURCE: docs/concepts/assistant-sidebar-subagents.md black-box pattern; UI
+test harness in `ui/scripts/test-lib.mjs`.
