@@ -1596,17 +1596,23 @@ html[data-panel-window='terminal'] .ws-terminal {
   border-radius: 8px;
   background: rgb(var(--raised) / 0.55);
 }
-/* The docked assistant opened from the HUD must sit above the full-screen workbench. */
+/* The Live Operator HUD, docked assistant and floating assistant must sit above the full-screen workbench. */
+html[data-api-workbench='true'] [data-live-operator] {
+  z-index: 135;
+}
 html[data-api-workbench='true'] .ws-assistant-dock[data-open='true'] {
   position: fixed;
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 130;
+  z-index: 135;
   width: min(440px, 94vw);
   flex-basis: auto;
   overflow: clip;
   box-shadow: -24px 0 60px rgb(var(--shadow) / 0.28);
+}
+html[data-api-workbench='true'] [data-detachable-panel='assistant'][data-panel-mode='floating'] {
+  z-index: 135;
 }
 html[data-api-workbench='true'] .ws-assistant-resizer { display: none; }
 @keyframes api-sweep {

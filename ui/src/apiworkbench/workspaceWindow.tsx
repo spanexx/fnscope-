@@ -6,6 +6,7 @@ import { ToastProvider } from '../components/Toast';
 import { closePanelWindow, createPanelWindow, focusPanelWindow, isDesktopShell, listPanelWindows } from '../platform/desktop';
 import { API_WORKSPACE_LABEL } from '../state/panelRecovery';
 import ApiWorkbench from './ApiWorkbench';
+import { ApiWorkspaceAssistant } from './workspaceAssistant';
 
 /** Detached API workspace scope descriptor parsed from the pop-out URL. */
 export interface ApiWorkspaceTarget {
@@ -97,11 +98,13 @@ export function ApiWorkspaceWindow({ workspace }: { workspace: ApiWorkspaceTarge
   return (
     <ThemeProvider>
       <ToastProvider>
-        <ApiWorkbench
-          scopeId={workspace.scopeId}
-          scopeLabel={workspace.scopeLabel}
-          onClose={() => void closePanelWindow()}
-        />
+        <ApiWorkspaceAssistant workspace={workspace}>
+          <ApiWorkbench
+            scopeId={workspace.scopeId}
+            scopeLabel={workspace.scopeLabel}
+            onClose={() => void closePanelWindow()}
+          />
+        </ApiWorkspaceAssistant>
       </ToastProvider>
     </ThemeProvider>
   );

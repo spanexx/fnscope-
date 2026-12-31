@@ -291,6 +291,10 @@ const {
   setWorkbenchSelection,
   subscribeWorkbenchSelection,
 } = await bundle('src/apiworkbench/contextBridge.ts', 'api-workbench-context');
+const { resolveApiWorkspaceScope } = await bundle(
+  'src/apiworkbench/workspaceScope.ts',
+  'api-workbench-scope'
+);
 const {
   COMPLETION_HOLD_MS,
   deriveLiveStatus,
@@ -1173,10 +1177,51 @@ test('live operator reply surface keeps replies readable and threads bounded', (
   assert.match(reply, /data-live-thread-markdown/);
   assert.match(hud, /const replyText = showReply && reply \? reply\.content : ''/);
   assert.match(css, /\.assistant-markdown\.hud-markdown/);
-  // The docked assistant is raised above the workbench overlay when opened from the HUD.
+  // The HUD, docked assistant and floating assistant sit above the full-screen workbench.
   assert.match(workbench, /document\.documentElement\.dataset\.apiWorkbench = 'true'/);
-  assert.match(css, /html\[data-api-workbench='true'\] \.ws-assistant-dock\[data-open='true'\]/);
-  assert.match(css, /z-index: 130/);
+  assert.match(css, /html\[data-api-workbench='true'\] \[data-live-operator\] \{\s*z-index: 135;/);
+  assert.match(css, /html\[data-api-workbench='true'\] \.ws-assistant-dock\[data-open='true'\] \{[^}]*z-index: 135;/);
+  assert.match(css, /html\[data-api-workbench='true'\] \[data-detachable-panel='assistant'\]\[data-panel-mode='floating'\] \{\s*z-index: 135;/);
+  assert.equal(/html\[data-api-workbench='true'\][^{]*\{[^}]*z-index: 130/.test(css), false);
+});
+
+test('API workspace resolves its scope or falls back to a safe synthetic descriptor', () => {
+  const existing = {
+    id: 'project-1',
+    label: 'Demo App',
+    note: 'stored',
+    rootDir: '/srv/demo',
+    functionCount: 12,
+    fileCount: 3,
+    languages: [{ id: 'ts', label: 'TypeScript', fileCount: 3 }],
+    available: true,
+    invokeMode: 'http',
+    defaultFunctionId: 'fn-1',
+    compatibility: false,
+  };
+  const target = { scopeId: 'project-1', scopeLabel: 'Demo App' };
+  assert.equal(resolveApiWorkspaceScope(target, [existing]), existing);
+
+  const missing = resolveApiWorkspaceScope(
+    { scopeId: 'project-2', scopeLabel: 'Other' },
+    [existing]
+  );
+  assert.deepEqual(missing, {
+    id: 'project-2',
+    label: 'Other',
+    note: '',
+    rootDir: '',
+    functionCount: 0,
+    fileCount: 0,
+    languages: [],
+    available: true,
+    invokeMode: null,
+    defaultFunctionId: null,
+    compatibility: false,
+    removable: false,
+  });
+  assert.equal(resolveApiWorkspaceScope(target, null).id, 'project-1');
+  assert.equal(resolveApiWorkspaceScope({ scopeId: '  ', scopeLabel: '' }, []).id, 'api-workspace');
 });
 
 test('detached API workspace parses its URL and bounded API rails hint scroll', () => {
@@ -1206,6 +1251,7 @@ test('detached API workspace parses its URL and bounded API rails hint scroll', 
   const provenance = read('src/components/ProvenanceStrip.tsx');
   const desktop = read('src/platform/desktop.ts');
   const workspaceWindow = read('src/apiworkbench/workspaceWindow.tsx');
+  const workspaceAssistant = read('src/apiworkbench/workspaceAssistant.tsx');
   assert.match(endpoints, /RailScroll/);
   assert.match(endpoints, /max-h-\[260px\]/);
   assert.match(endpoints, /data-api-endpoints-routes-section/);
@@ -1234,6 +1280,16 @@ test('detached API workspace parses its URL and bounded API rails hint scroll', 
   assert.match(workspaceWindow, /createPortal\(overlay, document\.body\)/);
   assert.match(workspaceWindow, /export function ApiWorkspaceWindow/);
   assert.match(workspaceWindow, /closePanelWindow\(\)/);
+  assert.match(workspaceWindow, /<ApiWorkspaceAssistant workspace=\{workspace\}>/);
+  assert.match(workspaceWindow, /import \{ ApiWorkspaceAssistant \} from '\.\/workspaceAssistant'/);
+  assert.match(workspaceAssistant, /fetchScopeList/);
+  assert.match(workspaceAssistant, /resolveApiWorkspaceScope/);
+  assert.match(workspaceAssistant, /<AssistantActionsProvider/);
+  assert.match(workspaceAssistant, /<AssistantProvider/);
+  assert.match(workspaceAssistant, /<LiveOperatorHud/);
+  assert.match(workspaceAssistant, /className="ws-assistant-dock" data-open="true"/);
+  assert.match(workspaceAssistant, /<AssistantPanel/);
+  assert.match(workspaceAssistant, /setUiState\(\{ liveOperatorSpeakReplies: value \}\)/);
   assert.equal(topbar.includes('onOpenApiWorkbench'), false);
   assert.equal(topbar.includes('<ApiWorkbench'), false);
   assert.equal(topbar.includes("from '../apiworkbench'"), false);
