@@ -7,6 +7,7 @@ mod contract;
 mod discovery;
 mod guard;
 mod labels;
+mod model_step;
 mod observers;
 mod outcome;
 mod parallel;
@@ -145,26 +146,17 @@ pub fn run<M: AgentModel, S: EventSink>(
         sink.emit(AgentEvent::ThoughtStarted { step });
         let thought_started = Instant::now();
         let prompt_transcript = with_tasks(&transcript, &tasks);
-        let mut streamed_thought = String::new();
-        let (reply, model_error) = {
-            let mut on_delta = |text: &str| {
-                if !text.is_empty() {
-                    streamed_thought.push_str(text);
-                    sink.emit_live(AgentEvent::ThoughtDelta {
-                        step,
-                        text: text.to_owned(),
-                    });
-                }
-            };
-            match model.complete_streaming(
-                &prompt_transcript,
-                &registry.specs(),
-                &advertised,
-                &mut on_delta,
-            ) {
-                Ok(reply) => (Some(reply), None),
-                Err(error) => (None, Some(error)),
-            }
+        let (streamed, streamed_thought) = model_step::complete_streaming(
+            model,
+            &prompt_transcript,
+            &registry.specs(),
+            &advertised,
+            step,
+            sink,
+        );
+        let (reply, model_error) = match streamed {
+            Ok(reply) => (Some(reply), None),
+            Err(error) => (None, Some(error)),
         };
         let reply = match (reply, model_error) {
             (Some(reply), _) => reply,

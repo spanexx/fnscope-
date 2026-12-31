@@ -211,6 +211,88 @@ fn a_prefixed_promise_gets_one_continuation_nudge_then_seals() {
 }
 
 #[test]
+fn provider_retry_updates_become_transient_live_events() {
+    struct RetryingModel;
+    impl AgentModel for RetryingModel {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            Err("the streaming path must be used".to_owned())
+        }
+
+        fn complete_streaming(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+            on_delta: &mut dyn FnMut(&str),
+            on_retry: &mut dyn FnMut(crate::events::ProviderRetryUpdate),
+        ) -> Result<ModelReply, String> {
+            on_delta("thinking");
+            on_retry(crate::events::ProviderRetryUpdate::Retrying {
+                attempt: 1,
+                max_attempts: 8,
+                delay_ms: 1_000,
+                reason: "HTTP 503".to_owned(),
+            });
+            on_retry(crate::events::ProviderRetryUpdate::Resolved { retries: 1 });
+            Ok(ModelReply::Final("Recovered.".to_owned()))
+        }
+    }
+    #[derive(Default)]
+    struct LiveSink {
+        persisted: Vec<AgentEvent>,
+        live: Vec<AgentEvent>,
+    }
+    impl EventSink for LiveSink {
+        fn emit(&mut self, event: AgentEvent) {
+            self.persisted.push(event);
+        }
+        fn emit_live(&mut self, event: AgentEvent) {
+            self.live.push(event);
+        }
+    }
+    let mut sink = LiveSink::default();
+    let outcome = run(
+        "s1",
+        1,
+        "build",
+        "hi",
+        &mut RetryingModel,
+        &registry(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.answer, "Recovered.");
+    assert_eq!(
+        sink.live,
+        vec![
+            AgentEvent::ThoughtDelta {
+                step: 1,
+                text: "thinking".to_owned(),
+            },
+            AgentEvent::ProviderRetrying {
+                attempt: 1,
+                max_attempts: 8,
+                delay_ms: 1_000,
+                reason: "HTTP 503".to_owned(),
+            },
+            AgentEvent::ProviderRetryResolved { retries: 1 },
+        ]
+    );
+    assert!(!sink.persisted.iter().any(|event| matches!(
+        event,
+        AgentEvent::ProviderRetrying { .. } | AgentEvent::ProviderRetryResolved { .. }
+    )));
+}
+
+#[test]
 fn an_ordinary_final_answer_seals_without_an_intent_nudge() {
     let mut model = Scripted::new(vec![ModelReply::Final(
         "The file has three lines.".to_owned(),

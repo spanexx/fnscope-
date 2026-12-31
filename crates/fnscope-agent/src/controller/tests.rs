@@ -519,7 +519,6 @@ fn ask_reads_a_file_and_returns_the_observation_to_the_model() {
         &mut NoDiagnostics,
         &ControllerConfig::default(),
     );
-
     assert_eq!(outcome.reason, SealingReason::Final);
     assert_eq!(outcome.answer, "The file has three lines.");
     assert_eq!(outcome.steps, 2);
@@ -584,6 +583,7 @@ fn thought_deltas_arrive_before_the_completion_row() {
             _capabilities: &[ToolSpec],
             _advertised: &[ToolSpec],
             on_delta: &mut dyn FnMut(&str),
+            _on_retry: &mut dyn FnMut(crate::events::ProviderRetryUpdate),
         ) -> Result<ModelReply, String> {
             on_delta("We need ");
             on_delta("to answer.");

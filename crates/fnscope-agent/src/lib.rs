@@ -24,7 +24,7 @@ pub use delegation::{
     TaskTool,
 };
 pub use diagnostics::{Diagnostics, DiagnosticsReport, NoDiagnostics};
-pub use events::{AgentEvent, TaskItem};
+pub use events::{AgentEvent, ProviderRetryUpdate, TaskItem};
 pub use flow::{flow_run_spec, FlowRunArgs, FLOW_TOOL_NAME};
 pub use permission::{
     destructive_shell, AllowAll, Effect, PermissionGate, PermissionReply, Policy, Rule,

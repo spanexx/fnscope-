@@ -22,11 +22,21 @@ pub(super) struct StoreSink {
     pub(super) wrote: bool,
 }
 
+/// True for transient status events that are broadcast live but never stored.
+fn is_live_only(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::ThoughtDelta { .. }
+            | AgentEvent::ProviderRetrying { .. }
+            | AgentEvent::ProviderRetryResolved { .. }
+    )
+}
+
 impl EventSink for StoreSink {
-    /// Streams word-by-word thinking to live subscribers without a SQLite row;
-    /// only the completed thought is persisted when the step finishes.
+    /// Streams thinking and retry status to live subscribers without a SQLite
+    /// row; only durable scope events are persisted.
     fn emit_live(&mut self, event: AgentEvent) {
-        if matches!(event, AgentEvent::ThoughtDelta { .. }) {
+        if is_live_only(&event) {
             stream::publish_transient(&self.session_id, &self.scope_id, &event);
             return;
         }
@@ -34,6 +44,15 @@ impl EventSink for StoreSink {
     }
 
     fn emit(&mut self, event: AgentEvent) {
+        // Retry status is transient even if a caller reaches `emit` directly;
+        // it must never create a durable event row.
+        if matches!(
+            event,
+            AgentEvent::ProviderRetrying { .. } | AgentEvent::ProviderRetryResolved { .. }
+        ) {
+            stream::publish_transient(&self.session_id, &self.scope_id, &event);
+            return;
+        }
         if matches!(event, AgentEvent::WorkspaceInvalidated { .. }) {
             self.wrote = true;
         }
@@ -164,6 +183,75 @@ mod tests {
             .expect("events");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "ThoughtCompleted");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn provider_retry_events_are_broadcast_live_but_not_persisted() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fnscope-sink-retry-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = Arc::new(Store::open(dir.join("fnscope.db")).expect("store"));
+        let session = store
+            .get_or_create_assistant_session("/projects/sink-retry")
+            .expect("session");
+        let scope_id = format!("sink-retry-{stamp}");
+        store
+            .open_agent_scope(&scope_id, &session.id, 1, None, "build", "Execution Scope")
+            .expect("scope");
+        let mut sink = StoreSink {
+            store: Arc::clone(&store),
+            session_id: session.id.clone(),
+            scope_id: scope_id.clone(),
+            error: None,
+            wrote: false,
+        };
+        let mut receiver = stream::subscribe();
+        let receive = |receiver: &mut tokio::sync::broadcast::Receiver<stream::StreamEvent>,
+                       kind: &str|
+         -> stream::StreamEvent {
+            for _ in 0..100 {
+                if let Ok(frame) = receiver.try_recv() {
+                    if frame.scope_id == scope_id && frame.kind == kind {
+                        return frame;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("live substream should receive {kind}");
+        };
+
+        sink.emit_live(AgentEvent::ProviderRetrying {
+            attempt: 2,
+            max_attempts: 8,
+            delay_ms: 4_000,
+            reason: "HTTP 503".to_owned(),
+        });
+        let retrying = receive(&mut receiver, "ProviderRetrying");
+        assert_eq!(retrying.seq, 0);
+        assert_eq!(retrying.payload["attempt"], 2);
+        assert_eq!(retrying.payload["maxAttempts"], 8);
+        assert_eq!(retrying.payload["delayMs"], 4_000);
+        assert_eq!(retrying.payload["reason"], "HTTP 503");
+
+        sink.emit_live(AgentEvent::ProviderRetryResolved { retries: 2 });
+        let resolved = receive(&mut receiver, "ProviderRetryResolved");
+        assert_eq!(resolved.seq, 0);
+        assert_eq!(resolved.payload["retries"], 2);
+
+        // Even a direct `emit` must stay transient for retry status events.
+        sink.emit(AgentEvent::ProviderRetryResolved { retries: 3 });
+        let resolved = receive(&mut receiver, "ProviderRetryResolved");
+        assert_eq!(resolved.seq, 0);
+        assert_eq!(resolved.payload["retries"], 3);
+
+        assert!(store
+            .list_agent_events(&session.id, &scope_id, 0)
+            .expect("events")
+            .is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

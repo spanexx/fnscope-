@@ -1,0 +1,121 @@
+Status: Locked
+Pack: provider-retry
+Date: 2026-12-31
+Owner: orchestrator
+
+# GRILL - provider retry and live retry status
+
+Source: user report "They lost internet; OpenCode showed 'waiting and retrying' with an
+attempt/ECONNREFUSED status and stayed alive, while fnscope built-in assistant died with a
+dead stop. Make it more robust. After this we have to plan how to make fnscope a persistent
+system service so it runs underground." The persistent service plan is a separate job; this
+pack hardens the existing assistant provider request path only.
+
+## Locked decisions
+
+[agent decision] A provider request is retried with a bounded default policy of 8 total
+requests, 1000 ms base delay, exponential doubling capped at 30 s, and deterministic delays.
+WHY: one stalled turn must never wait forever, and deterministic delays let retained logs and
+unit tests assert the exact wait. The old policy retried only 4 times from 750 ms with an 8 s
+cap; a longer outage now gets a bounded recovery window without unbounded stalls.
+SOURCE: user report of lost internet and dead stop; docs/concepts/provider-retry.md; default
+policy in crates/fnscope-server/src/assistant/retry.rs.
+
+[agent decision] Only transient failures are retried: HTTP 408, 409, 425, 429, 500, 502, 503,
+504 and 524, plus transport errors classified as connection refused, reset, aborted, timed
+out, DNS failure, unexpected EOF/closed stream, network unreachable, broken pipe or TLS
+handshake failure.
+WHY: rate limits, overloads and dropped connections are exactly the lost-internet failures the
+user hit; retrying them keeps the turn alive. Provider `Retry-After` seconds are honored and
+capped at the same 30 s maximum.
+SOURCE: user report naming ECONNREFUSED and retrying attempts; classification and backoff in
+crates/fnscope-server/src/assistant/retry.rs.
+
+[agent decision] Client errors (400, 401, 403, 404, 413, 422, 501 and other non-retryable
+statuses) fail immediately without sleeping, and non-retryable transport errors do the same.
+WHY: an invalid API key or bad request cannot fix itself; retrying it only delays the visible
+error and burns the user's time. Auth failures must surface as auth failures.
+SOURCE: retryable status and transport classification in
+crates/fnscope-server/src/assistant/retry.rs; provider error reporting in assistant.rs.
+
+[agent decision] Retry waits are cancellation-aware: the token is checked before every attempt,
+after any failed attempt, and every 25-50 ms during a wait. A cancelled turn returns the
+existing "assistant turn cancelled" error and makes no further request.
+WHY: the controller already cancels turns through CancelToken; a blocking thread sleep would
+leave a stopped turn alive for up to 30 s and make the UI look hung. Polling in short slices
+stops the wait promptly without a second wake mechanism.
+SOURCE: CancelToken in crates/fnscope-agent/src/controller/contract.rs;
+sleep_interruptible and send_with_retry in assistant/retry.rs.
+
+[agent decision] Retry status is a user-visible live event pair:
+AgentEvent::ProviderRetrying { attempt, maxAttempts, delayMs, reason } and
+AgentEvent::ProviderRetryResolved { retries }. `attempt` is the 1-based retry ordinal (also the
+failed request number), `maxAttempts` is the total request budget including the first request,
+and `retries` counts all waits for the logical model call, including a stream fallback.
+WHY: OpenCode kept the user informed with an attempt/ECONNREFUSED status while fnscope showed
+nothing until the dead stop. The UI projection job needs stable camelCase field names and one
+resolved update per logical call so a stale "retrying" indicator can clear.
+SOURCE: user report comparing OpenCode with fnscope; ProviderRetryUpdate in
+crates/fnscope-agent/src/events.rs; RetryScope in assistant/retry.rs.
+
+[agent decision] Retry events are transient live-only broadcasts: StoreSink broadcasts
+ProviderRetrying and ProviderRetryResolved on the live bus with seq 0 and never writes an
+agent_events row, whether called through emit_live or emit.
+WHY: retry status describes an in-flight wait, not durable transcript truth; persisting every
+attempt would bloat the event log and replay stale waits after reconnect. Fail-closed: a
+dropped broadcast can never become a durable row.
+SOURCE: user report; StoreSink in crates/fnscope-server/src/agent/run/sink.rs; live stream
+frame contract in crates/fnscope-server/src/agent/stream.rs.
+
+[agent decision] A failing stream may fall back once to a non-streaming request only when it
+produced zero non-empty deltas, the turn was not cancelled, and the error is not an empty
+answer. Both the stream request and the fallback request use the same retry runner and the
+same retry observer; the logical call emits at most one ProviderRetryResolved with the total
+retry count.
+WHY: gateways that reject streaming must still answer, and the old fallback already existed;
+sharing one retry scope prevents duplicate or contradictory resolved events when a stream
+retries, fails before output, and the fallback retries again. Partial output suppresses the
+fallback so the user never receives a second full answer or duplicate billing after seeing
+text.
+SOURCE: existing stream fallback in crates/fnscope-server/src/assistant.rs; retry_stream.rs
+and RetryScope.
+
+[agent decision] Retry lives only at the model HTTP request layer. No tool call is re-executed
+and no controller step is replayed by the retry runner; legacy answer and answer_with_tools
+callers keep working with a fresh non-cancelled token and a no-op observer.
+WHY: non-idempotent workspace mutations must never be repeated by a network retry. Keeping
+the change additive in AssistantBackend and AgentModel lets test fakes and older callers
+compile and behave unchanged.
+SOURCE: AssistantBackend and AgentModel traits; observed streaming methods defaulting to the
+existing cancellable methods; send_with_retry in assistant/retry.rs.
+
+## Loopholes and guards
+
+- Duplicate billing on a lost response: a transport drop after the provider already processed
+  and billed a request can be retried and billed twice. Guard: retries are bounded to 8
+  attempts, streaming falls back at most once (at most 16 requests for one step in the worst
+  case), and a stream with any visible delta never falls back. A future persistent service can
+  add provider idempotency keys where supported.
+- Auth failure is not retried: 401/403 and other 4xx are fatal on the first attempt, so a bad
+  key reports immediately instead of waiting through the schedule.
+- Long outage still exhausts: 8 attempts with 30 s cap and per-request timeouts end the wait
+  and the controller emits the existing error events (ActionFailed/ThoughtCompleted error). The
+  bounded turn fails clearly; background reconnection belongs to the separate persistent
+  service plan.
+- Cancel during retry sleep: checked before attempts, after failures, and every 25-50 ms while
+  sleeping; a cancelled wait returns promptly with no extra request.
+- Fallback duplication: fallback starts a fresh request sequence with its own 8-attempt budget
+  but shares the logical observer; RetryScope emits one Resolved with the total count. It is
+  suppressed after any non-empty delta, after empty-answer errors, and after cancellation.
+- Non-idempotent tools: never re-executed because retry wraps only the HTTP model request in
+  assistant/retry.rs; controller tool dispatch and step progression are untouched.
+- Lost retry event: live-only frames have seq 0 and are not replayed; the next durable turn
+  event clears UI state. No durable row can be created from a retry event.
+
+## Out of scope
+
+- UI projection and retry banner rendering (separate UI job).
+- Persistent system service / underground daemon supervision, queueing and restart recovery.
+- Provider-side idempotency keys or request deduplication.
+- Jitter or randomized backoff.
+- Changing controller step limits, tool retry policy or OpenCode sidecar retry behavior.
