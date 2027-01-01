@@ -1,5 +1,6 @@
 import React from 'react';
 import { GitBranch } from 'lucide-react';
+import { SOURCE_CONTROL_SHORTCUT, shortcutLabel, shortcutTitle } from '../state/shortcuts';
 
 interface SourceControlTriggerProps {
   count: number;
@@ -15,12 +16,16 @@ export default function SourceControlTrigger({
   disabled = false,
   onToggle,
 }: SourceControlTriggerProps) {
-  const label = count > 0 ? `Source Control (${count} changed)` : 'Source Control';
+  const label =
+    count > 0
+      ? `Source Control (${count} changed) · ${shortcutLabel(SOURCE_CONTROL_SHORTCUT)}`
+      : `Source Control · ${shortcutLabel(SOURCE_CONTROL_SHORTCUT)}`;
   const title = disabled
     ? 'Open a project first'
-    : count > 0
-      ? `Open Source Control · ${count} changed`
-      : 'Open Source Control';
+    : shortcutTitle(
+        count > 0 ? `Open Source Control · ${count} changed` : 'Open Source Control',
+        SOURCE_CONTROL_SHORTCUT
+      );
   return (
     <button
       type="button"

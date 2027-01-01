@@ -23,7 +23,7 @@ export default function ShortcutHelpDialog({ open, onClose }: ShortcutHelpDialog
           .toLowerCase()
           .includes(needle)
     );
-    const order = ['General', 'Navigation', 'Editor', 'Assistant', 'Terminal'] as const;
+    const order = ['General', 'Windows', 'Navigation', 'Editor', 'Assistant', 'Terminal'] as const;
     return order
       .map((group) => ({ group, entries: matches.filter((entry) => entry.group === group) }))
       .filter((section) => section.entries.length > 0);

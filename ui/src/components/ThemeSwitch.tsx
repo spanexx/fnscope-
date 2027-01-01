@@ -1,5 +1,6 @@
 import React from 'react';
 import { Moon, Sun } from 'lucide-react';
+import { THEME_SHORTCUT, shortcutLabel, shortcutTitle } from '../state/shortcuts';
 
 interface ThemeSwitchProps {
   /** True when the graphite palette is active. */
@@ -16,8 +17,8 @@ export default function ThemeSwitch({ checked, onChange, className = '' }: Theme
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label="Dark theme"
-      title={`Switch to ${nextPalette} palette`}
+      aria-label={`Dark theme (${shortcutLabel(THEME_SHORTCUT)})`}
+      title={shortcutTitle(`Switch to ${nextPalette} palette`, THEME_SHORTCUT)}
       data-theme-switch
       data-checked={checked ? 'true' : 'false'}
       onClick={onChange}

@@ -120,3 +120,8 @@ Status: Implemented (W1-W5); native multi-OS CI matrix remains the release gate
   desktop hides the HTML menu fallback. `tauri-plugin-single-instance` is
   registered first in `main.rs`; its callback opens a path argument relative
   to the second instance cwd or focuses the main window.
+- **Native shell addendum (2027-01-01):** the native Edit/View menu is attached only to `main`
+  on Windows/Linux (`app.set_menu` stays macOS-only global; macOS caveat documented); detached
+  panel/API windows have no OS menu bar there. `MENU_COMMAND_IDS`/`NATIVE_MENU_COMMAND_IDS`
+  include five additive status actions (26 total) and `fnscope-panel-closed` fires for every
+  `fnscope-panel-*` label, including API workbench, so detached window lists stay synced.

@@ -62,6 +62,12 @@ struct DesktopState {
 /// Label prefix shared by all native detachable panel windows.
 const PANEL_WINDOW_PREFIX: &str = "fnscope-panel-";
 
+/// Panel id emitted when a native panel window is destroyed; covers every label
+/// under the prefix, including `fnscope-panel-api-workbench`.
+fn panel_closed_id(label: &str) -> Option<&str> {
+    label.strip_prefix(PANEL_WINDOW_PREFIX).filter(|id| !id.is_empty())
+}
+
 /// Lists currently open native detachable panel window labels.
 #[tauri::command]
 fn list_panel_windows(app: AppHandle) -> Vec<String> {
@@ -109,6 +115,9 @@ fn create_panel_window(
         .focused(true)
         .build()
         .map_err(|error| format!("could not create panel window: {error}"))?;
+    // Secondary windows never show the File/Edit/View menu bar on Windows/Linux.
+    #[cfg(not(target_os = "macos"))]
+    let _ = window.remove_menu();
     let _ = window.set_focus();
     Ok(())
 }
@@ -284,10 +293,8 @@ fn main() {
             // Broadcast native destruction so the main shell docks a panel even
             // when WebView2 skips beforeunload/BroadcastChannel during close.
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                if let Some(panel_id) = window.label().strip_prefix(PANEL_WINDOW_PREFIX) {
-                    if matches!(panel_id, "assistant" | "terminal" | "inspector") {
-                        let _ = window.app_handle().emit("fnscope-panel-closed", panel_id);
-                    }
+                if let Some(panel_id) = panel_closed_id(window.label()) {
+                    let _ = window.app_handle().emit("fnscope-panel-closed", panel_id);
                 }
             }
             if window.label() == "main" {
@@ -347,7 +354,16 @@ fn main() {
 
             builder.build()?;
             let menu = native_menu::build(app.handle())?;
+            // macOS owns one global NSApp menu shared by every window; on
+            // Windows/Linux attach it only to main so newly created detached
+            // windows and Tauri's plugin `create_webview_window` path never
+            // inherit a File/Edit/View menu bar.
+            #[cfg(target_os = "macos")]
             app.set_menu(menu)?;
+            #[cfg(not(target_os = "macos"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_menu(menu)?;
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -377,4 +393,22 @@ fn main() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_panel_window_label_emits_its_panel_id_on_close() {
+        assert_eq!(panel_closed_id("fnscope-panel-assistant"), Some("assistant"));
+        assert_eq!(panel_closed_id("fnscope-panel-inspector"), Some("inspector"));
+        assert_eq!(panel_closed_id("fnscope-panel-terminal"), Some("terminal"));
+        assert_eq!(
+            panel_closed_id("fnscope-panel-api-workbench"),
+            Some("api-workbench")
+        );
+        assert_eq!(panel_closed_id("main"), None);
+        assert_eq!(panel_closed_id("fnscope-panel-"), None);
+    }
 }

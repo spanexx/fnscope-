@@ -201,3 +201,12 @@ export function issueTargetLabel(issue: BlueprintIssue): string;
 ## Out of scope
 
 A palette redesign, canvas view changes, watcher orchestration changes, release tags.
+
+## Detached assistant footer addendum (2027-01-01)
+
+- Detached Assistant windows now render the shared minimal `DetachedWindowStatusBar` at the
+  bottom (workspace identity, current window title, and tabs for other open detached windows
+  with focus shortcut hints). It never repeats main-only status controls (Live Operator,
+  invoke mode, Source Control, Workspace, API workspace trigger); those remain on the main
+  window's `ProvenanceStrip`. `AssistantPanel.tsx` is unchanged. Detached Assistant hides the
+  File/Edit/View menu bar on Windows/Linux; macOS shares its global NSApp menu.

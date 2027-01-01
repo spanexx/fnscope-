@@ -192,3 +192,17 @@ Operator tool guards (slice 3):
   duplicate scenario name without an id (error names the existing id).
 - `api.runStep` runs one scenario step (`scenarioId`, `stepId` or `stepIndex`,
   baseUrl/variables) and returns the step report; registered as mutating.
+
+## Detached API window status bar and shortcut (2027-01-01)
+
+- The detached API workspace window renders the shared minimal `DetachedWindowStatusBar` at the
+  bottom (Local-only/workspace identity, last request/verdict via `WorkbenchStatusDetail`, and
+  switcher tabs for other open detached windows excluding itself). The browser overlay uses the
+  same bar without switcher tabs. The old bespoke API footer is replaced.
+- `ApiWorkspaceControl` and `WorkbenchHeader` show platform shortcut hints:
+  `Mod+Shift+W` opens/focuses the API workspace (detached window or overlay fallback), and
+  `Mod+Shift+H`/`Mod+Shift+T` toggle Live Operator/theme. The API workspace trigger keeps its
+  far-right status-bar position and `data-api-workbench-trigger` marker.
+- Opening/focusing the detached API window calls `noteDetachedWindowOpened`; closing it emits
+  `fnscope-panel-closed` with `api-workbench` and clears switcher tabs everywhere. Native menu
+  ids `open-api-workspace` and `toggle-theme` are registered in the shared 26-id contract.

@@ -201,6 +201,29 @@ const { SHORTCUT_CATALOG, shortcutLabel, shortcutTitle } = await bundle(
   'shortcuts'
 );
 const {
+  API_WORKSPACE_SHORTCUT,
+  DETACHED_WINDOW_SHORTCUTS,
+  LIVE_OPERATOR_SHORTCUT,
+  SOURCE_CONTROL_SHORTCUT,
+  THEME_SHORTCUT,
+  WORKSPACE_SHORTCUT,
+  globalShortcutForEvent,
+  hasOpenModalDialog,
+  isShortcutBlocked,
+  matchesShortcut,
+  shouldIgnoreGlobalShortcut,
+} = await bundle('src/state/shortcuts.ts', 'shortcuts-global');
+const {
+  DETACHED_WINDOWS,
+  currentDetachedWindowId,
+  detachedWindowForLabel,
+  detachedWindowLabel,
+  detachedWindowLabelFromEvent,
+  detachedWindowTitle,
+  normalizeDetachedWindowLabels,
+  switcherWindows,
+} = await bundle('src/state/detachedWindows.ts', 'detached-windows');
+const {
   boundaryTrail,
   moduleOfFile,
   resolveScopeBoundary,
@@ -1675,8 +1698,8 @@ test('zed single-row header hides Goal/Skills nav and exposes theme switch and s
 
   assert.match(themeSwitch, /role="switch"/);
   assert.match(themeSwitch, /aria-checked=\{checked\}/);
-  assert.match(themeSwitch, /aria-label="Dark theme"/);
-  assert.match(themeSwitch, /title=\{`Switch to \$\{nextPalette\} palette`\}/);
+  assert.match(themeSwitch, /aria-label=\{`Dark theme \(\$\{shortcutLabel\(THEME_SHORTCUT\)\}\)`\}/);
+  assert.match(themeSwitch, /title=\{shortcutTitle\(`Switch to \$\{nextPalette\} palette`, THEME_SHORTCUT\)\}/);
   assert.match(themeSwitch, /ws-theme-switch-thumb/);
   assert.match(topbar, /import ThemeSwitch from '\.\/ThemeSwitch'/);
   assert.match(topbar, /<ThemeSwitch checked=\{theme === 'graphite'\} onChange=\{toggleTheme\} \/>/);
@@ -1772,11 +1795,11 @@ test('zed single-row header hides Goal/Skills nav and exposes theme switch and s
   const on = render({ checked: true, onChange: () => {} });
   assert.match(off, /role="switch"/);
   assert.match(off, /aria-checked="false"/);
-  assert.match(off, /aria-label="Dark theme"/);
-  assert.match(off, /title="Switch to Graphite palette"/);
+  assert.match(off, /aria-label="Dark theme \(Ctrl\+Shift\+T\)"/);
+  assert.match(off, /title="Switch to Graphite palette \(Ctrl\+Shift\+T\)"/);
   assert.match(off, /data-theme-switch/);
   assert.match(on, /aria-checked="true"/);
-  assert.match(on, /title="Switch to Paper palette"/);
+  assert.match(on, /title="Switch to Paper palette \(Ctrl\+Shift\+T\)"/);
 
   const headerEntry = `
     import React from 'react';
@@ -12294,8 +12317,8 @@ test('status bar renders icon-only Live Operator and Source Control controls', a
   });
 
   assert.match(html, /data-workspace-trigger/);
-  assert.match(html, /aria-label="Workspace"/);
-  assert.match(html, /title="Open project workspace"/);
+  assert.match(html, /aria-label="Workspace \(Ctrl\+Shift\+P\)"/);
+  assert.match(html, /title="Open project workspace \(Ctrl\+Shift\+P\)"/);
   assert.doesNotMatch(html, />Workspace</);
   assert.match(html, /data-api-workbench-trigger[\s\S]*data-workspace-trigger/);
   assert.equal(html.includes('data-workspace-types-trigger'), false);
@@ -12303,17 +12326,18 @@ test('status bar renders icon-only Live Operator and Source Control controls', a
   assert.equal(html.includes('aria-label="Types / Models"'), false);
   assert.equal(html.includes('aria-label="Plan by patch"'), false);
   assert.match(html, /data-live-operator-toggle/);
-  assert.match(html, /aria-label="Live Operator"/);
+  assert.match(html, /aria-label="Live Operator \(Ctrl\+Shift\+H\)"/);
+  assert.match(html, /title="Hide the floating Live Operator \(Ctrl\+Shift\+H\)"/);
   assert.match(html, /aria-pressed="true"/);
   assert.match(html, /<img[^>]*width="14"/);
   assert.doesNotMatch(html, />Live Operator</);
   assert.match(html, /data-source-control-trigger/);
-  assert.match(html, /aria-label="Source Control \(14 changed\)"/);
-  assert.match(html, /title="Open Source Control · 14 changed"/);
+  assert.match(html, /aria-label="Source Control \(14 changed\) · Ctrl\+Shift\+G"/);
+  assert.match(html, /title="Open Source Control · 14 changed \(Ctrl\+Shift\+G\)"/);
   assert.doesNotMatch(html, />Source Control</);
   assert.doesNotMatch(html, />14</);
   assert.match(html, /data-api-workbench-trigger/);
-  assert.match(html, /aria-label="API workspace"/);
+  assert.match(html, /aria-label="API workspace \(Ctrl\+Shift\+W\)"/);
   assert.match(html, />API workspace</);
   assert.ok(
     html.indexOf('data-api-workbench-trigger') > html.indexOf('data-source-control-trigger'),
@@ -13803,4 +13827,388 @@ test('provider retry events project to a live waiting notice and resolved marker
   const merge = read('src/assistant/turnMerge.ts');
   assert.match(merge, /event\.kind === 'ProviderRetrying'/);
   assert.match(merge, /event\.kind === 'ProviderRetryResolved'/);
+});
+
+test('detached window catalog labels, normalization and switcher exclusion stay pure', () => {
+  assert.deepEqual(
+    DETACHED_WINDOWS.map((entry) => [entry.id, entry.label, entry.title, entry.shortcut]),
+    [
+      ['assistant', 'fnscope-panel-assistant', 'Assistant', 'Mod+Alt+1'],
+      ['inspector', 'fnscope-panel-inspector', 'Inspector', 'Mod+Alt+2'],
+      ['api-workbench', 'fnscope-panel-api-workbench', 'API Workspace', 'Mod+Alt+3'],
+      ['terminal', 'fnscope-panel-terminal', 'Terminal', 'Mod+Alt+4'],
+    ]
+  );
+  assert.equal(detachedWindowLabel('assistant'), 'fnscope-panel-assistant');
+  assert.equal(detachedWindowTitle('api-workbench'), 'API Workspace');
+  assert.equal(detachedWindowLabelFromEvent('api-workbench'), 'fnscope-panel-api-workbench');
+  assert.equal(detachedWindowLabelFromEvent('fnscope-panel-terminal'), 'fnscope-panel-terminal');
+  assert.equal(detachedWindowLabelFromEvent('main'), null);
+  assert.equal(detachedWindowForLabel('fnscope-panel-inspector')?.id, 'inspector');
+  assert.equal(detachedWindowForLabel('fnscope-panel-bogus'), null);
+
+  assert.deepEqual(
+    normalizeDetachedWindowLabels([
+      'fnscope-panel-terminal',
+      'assistant',
+      'fnscope-panel-api-workbench',
+      'fnscope-panel-terminal',
+      'fnscope-panel-unknown',
+    ]),
+    ['fnscope-panel-assistant', 'fnscope-panel-api-workbench', 'fnscope-panel-terminal']
+  );
+  assert.equal(normalizeDetachedWindowLabels('nope'), null);
+  assert.equal(normalizeDetachedWindowLabels(['fnscope-panel-assistant', 3]), null);
+
+  const open = [
+    'fnscope-panel-assistant',
+    'fnscope-panel-inspector',
+    'fnscope-panel-api-workbench',
+    'fnscope-panel-terminal',
+  ];
+  assert.deepEqual(
+    switcherWindows(open, 'assistant').map((entry) => entry.title),
+    ['Inspector', 'API Workspace', 'Terminal']
+  );
+  assert.deepEqual(
+    switcherWindows(open, 'api-workbench').map((entry) => entry.title),
+    ['Assistant', 'Inspector', 'Terminal']
+  );
+  assert.deepEqual(
+    switcherWindows(['fnscope-panel-assistant'], 'assistant').map((entry) => entry.id),
+    []
+  );
+  assert.deepEqual(
+    switcherWindows(open, null).map((entry) => entry.id),
+    ['assistant', 'inspector', 'api-workbench', 'terminal']
+  );
+  assert.equal(currentDetachedWindowId(), null);
+
+  const sync = normalizeWorkspaceMessage({
+    type: 'detached-windows',
+    open: ['fnscope-panel-terminal', 'fnscope-panel-api-workbench', 'bogus'],
+  });
+  assert.deepEqual(sync, {
+    type: 'detached-windows',
+    open: ['fnscope-panel-api-workbench', 'fnscope-panel-terminal'],
+  });
+  assert.equal(normalizeWorkspaceMessage({ type: 'detached-windows', open: 'nope' }), null);
+  assert.equal(normalizeWorkspaceMessage({ type: 'detached-windows', open: [1] }), null);
+});
+
+test('global shortcut catalog covers status actions and detached window focus', () => {
+  const byId = Object.fromEntries(SHORTCUT_CATALOG.map((entry) => [entry.id, entry]));
+  const expected = {
+    'source-control': SOURCE_CONTROL_SHORTCUT,
+    'live-operator': LIVE_OPERATOR_SHORTCUT,
+    'api-workspace': API_WORKSPACE_SHORTCUT,
+    workspace: WORKSPACE_SHORTCUT,
+    theme: THEME_SHORTCUT,
+    'window-assistant': DETACHED_WINDOW_SHORTCUTS.assistant,
+    'window-inspector': DETACHED_WINDOW_SHORTCUTS.inspector,
+    'window-api-workspace': DETACHED_WINDOW_SHORTCUTS['api-workbench'],
+    'window-terminal': DETACHED_WINDOW_SHORTCUTS.terminal,
+  };
+  assert.equal(SOURCE_CONTROL_SHORTCUT, 'Mod+Shift+G');
+  assert.equal(LIVE_OPERATOR_SHORTCUT, 'Mod+Shift+H');
+  assert.equal(API_WORKSPACE_SHORTCUT, 'Mod+Shift+W');
+  assert.equal(WORKSPACE_SHORTCUT, 'Mod+Shift+P');
+  assert.equal(THEME_SHORTCUT, 'Mod+Shift+T');
+  assert.deepEqual(DETACHED_WINDOW_SHORTCUTS, {
+    assistant: 'Mod+Alt+1',
+    inspector: 'Mod+Alt+2',
+    'api-workbench': 'Mod+Alt+3',
+    terminal: 'Mod+Alt+4',
+  });
+  for (const [id, keys] of Object.entries(expected)) {
+    assert.equal(byId[id]?.keys, keys, id);
+    assert.ok(byId[id]?.label, id);
+  }
+  assert.ok(byId['window-assistant'].group === 'Windows');
+  assert.equal(
+    new Set(SHORTCUT_CATALOG.map((entry) => entry.keys)).size,
+    SHORTCUT_CATALOG.length,
+    'catalog chords stay unique'
+  );
+  assert.equal(shortcutLabel(SOURCE_CONTROL_SHORTCUT), 'Ctrl+Shift+G');
+  assert.equal(shortcutTitle('Toggle Source Control', SOURCE_CONTROL_SHORTCUT), 'Toggle Source Control (Ctrl+Shift+G)');
+
+  const chord = (overrides) => ({
+    key: 'a',
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...overrides,
+  });
+  assert.equal(matchesShortcut(chord({ key: 'G', ctrlKey: true, shiftKey: true }), SOURCE_CONTROL_SHORTCUT), true);
+  assert.equal(matchesShortcut(chord({ key: 'g', metaKey: true, shiftKey: true }), SOURCE_CONTROL_SHORTCUT), true);
+  assert.equal(matchesShortcut(chord({ key: 'g', ctrlKey: true }), SOURCE_CONTROL_SHORTCUT), false);
+  // macOS Option+digit mangles event.key, so the matcher falls back to event.code.
+  assert.equal(
+    matchesShortcut(
+      chord({ key: '\u00a1', code: 'Digit1', metaKey: true, altKey: true }),
+      DETACHED_WINDOW_SHORTCUTS.assistant
+    ),
+    true
+  );
+  assert.deepEqual(
+    globalShortcutForEvent(chord({ key: 'h', ctrlKey: true, shiftKey: true })),
+    { type: 'live-operator' }
+  );
+  assert.deepEqual(
+    globalShortcutForEvent(chord({ key: 'w', ctrlKey: true, shiftKey: true })),
+    { type: 'api-workspace' }
+  );
+  assert.deepEqual(
+    globalShortcutForEvent(chord({ key: 'p', ctrlKey: true, shiftKey: true })),
+    { type: 'workspace' }
+  );
+  assert.deepEqual(
+    globalShortcutForEvent(chord({ key: 't', ctrlKey: true, shiftKey: true })),
+    { type: 'theme' }
+  );
+  assert.deepEqual(
+    globalShortcutForEvent(chord({ key: '4', code: 'Digit4', altKey: true, ctrlKey: true })),
+    { type: 'focus-window', windowId: 'terminal' }
+  );
+  assert.equal(globalShortcutForEvent(chord({ key: 'x', ctrlKey: true })), null);
+
+  assert.equal(shouldIgnoreGlobalShortcut({ defaultPrevented: true }, false), true);
+  assert.equal(shouldIgnoreGlobalShortcut({ isComposing: true }, false), true);
+  assert.equal(shouldIgnoreGlobalShortcut({}, true), true);
+  assert.equal(shouldIgnoreGlobalShortcut({}, false), false);
+  assert.equal(isShortcutBlocked(null, true), true);
+  assert.equal(isShortcutBlocked(null, false), false);
+  assert.equal(hasOpenModalDialog(null), false);
+});
+
+test('detached status bar renders other-window tabs with shortcut hints and focuses them', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const bar = read('src/components/DetachedWindowStatusBar.tsx');
+  const raw = read('src/state/useDetachedWindows.ts');
+  const panelSync = read('src/state/panelSync.ts');
+  const app = read('src/App.tsx');
+  const shell = read('src/components/AppShell.tsx');
+  const apiWindow = read('src/apiworkbench/workspaceWindow.tsx');
+  const apiWorkbench = read('src/apiworkbench/ApiWorkbench.tsx');
+  const css = read('src/input.css');
+
+  assert.match(bar, /data-detached-status-bar/);
+  assert.match(bar, /data-detached-window=\{currentWindow \?\? 'overlay'\}/);
+  assert.match(bar, /data-detached-window-switcher/);
+  assert.match(bar, /data-detached-window-tab=\{descriptor\.id\}/);
+  assert.match(bar, /data-shortcut-keys=\{descriptor\.shortcut\}/);
+  assert.match(bar, /shortcutTitle\(`Focus \$\{descriptor\.title\}`, descriptor\.shortcut\)/);
+  assert.match(bar, /shortcutLabel\(descriptor\.shortcut\)/);
+  assert.match(bar, /focusPanelWindow\(descriptor\.label\)/);
+  assert.match(bar, /useDetachedWindows\(currentWindow, openLabels\)/);
+  assert.match(bar, /data-detached-workspace/);
+  assert.match(bar, /data-detached-window-title/);
+  assert.equal(bar.includes('data-live-operator-toggle'), false);
+  assert.equal(bar.includes('data-workspace-trigger'), false);
+  assert.equal(bar.includes('data-api-workbench-trigger'), false);
+
+  assert.match(raw, /broadcastWorkspaceMessage\(\{ type: 'detached-windows', open: normalized \}\)/);
+  assert.match(raw, /normalizeWorkspaceMessage\(event\.data\)/);
+  assert.match(raw, /listenPanelClosed/);
+  assert.match(raw, /refreshDetachedWindows/);
+  assert.match(raw, /noteDetachedWindowOpened/);
+  assert.match(raw, /noteDetachedWindowClosed/);
+  assert.match(panelSync, /type: 'detached-windows'; open: string\[\]/);
+  assert.match(panelSync, /normalizeDetachedWindowLabels\(record\.open\)/);
+
+  assert.match(app, /import DetachedWindowStatusBar from '\.\/components\/DetachedWindowStatusBar'/);
+  assert.match(app, /useDetachedWindowSync\(\)/);
+  assert.match(app, /statusBar=\{PANEL_WINDOW \? <DetachedWindowStatusBar currentWindow=\{PANEL_WINDOW\}/);
+  assert.match(app, /noteDetachedWindowOpened\(panelWindowLabel\(panelId\)\)/);
+  assert.match(app, /noteDetachedWindowClosed\(panelWindowLabel\(panelId\)\)/);
+  assert.match(shell, /statusBar\?: React\.ReactNode/);
+  assert.match(shell, /\{statusBar\}/);
+  assert.match(apiWindow, /useDetachedWindowSync\(\)/);
+  assert.match(apiWindow, /noteDetachedWindowOpened\(API_WORKSPACE_LABEL\)/);
+  assert.match(apiWorkbench, /<DetachedWindowStatusBar/);
+  assert.match(apiWorkbench, /currentWindow=\{API_WORKSPACE \? 'api-workbench' : null\}/);
+  assert.match(css, /\.ws-detached-status\s*\{/);
+  assert.match(css, /\.ws-detached-window-tab\s*\{/);
+  assert.match(css, /html\[data-panel-window\] \.ws-body\s*\{[\s\S]*?flex: 1 1 auto;/);
+  assert.match(css, /html\[data-panel-window='terminal'\] \.ws-terminal\s*\{[\s\S]*?position: static;/);
+});
+
+test('detached status bar static render excludes the current window and degrades gracefully', async () => {
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import DetachedWindowStatusBar from './src/components/DetachedWindowStatusBar';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(DetachedWindowStatusBar, props));
+    }
+  `;
+  const outfile = join(outDir, 'detached-status-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+  const all = [
+    'fnscope-panel-assistant',
+    'fnscope-panel-inspector',
+    'fnscope-panel-api-workbench',
+    'fnscope-panel-terminal',
+  ];
+  const assistant = render({
+    currentWindow: 'assistant',
+    workspaceLabel: 'Demo App',
+    openLabels: all,
+  });
+  assert.match(assistant, /data-detached-status-bar/);
+  assert.match(assistant, /data-detached-window="assistant"/);
+  assert.match(assistant, /data-detached-workspace[^>]*>Demo App</);
+  assert.match(assistant, /data-detached-window-title[^>]*>Assistant</);
+  assert.match(assistant, /data-detached-window-tab="inspector"/);
+  assert.match(assistant, /data-detached-window-tab="api-workbench"/);
+  assert.match(assistant, /data-detached-window-tab="terminal"/);
+  assert.equal(assistant.includes('data-detached-window-tab="assistant"'), false);
+  assert.match(assistant, /title="Focus Inspector \(Ctrl\+Alt\+2\)"/);
+  assert.match(assistant, /title="Focus API Workspace \(Ctrl\+Alt\+3\)"/);
+  assert.match(assistant, /title="Focus Terminal \(Ctrl\+Alt\+4\)"/);
+  assert.match(assistant, /<kbd>Ctrl\+Alt\+2<\/kbd>/);
+
+  const api = render({
+    currentWindow: 'api-workbench',
+    workspaceLabel: 'Demo App',
+    openLabels: all,
+  });
+  assert.match(api, /data-detached-window="api-workbench"/);
+  assert.match(api, /data-detached-window-tab="assistant"/);
+  assert.match(api, /data-detached-window-tab="inspector"/);
+  assert.match(api, /data-detached-window-tab="terminal"/);
+  assert.equal(api.includes('data-detached-window-tab="api-workbench"'), false);
+
+  const alone = render({
+    currentWindow: 'assistant',
+    workspaceLabel: 'Demo App',
+    openLabels: ['fnscope-panel-assistant'],
+  });
+  assert.match(alone, /data-detached-window-switcher/);
+  assert.equal(alone.includes('data-detached-window-tab='), false);
+
+  const browserOverlay = render({
+    currentWindow: null,
+    workspaceLabel: 'Demo App',
+    openLabels: all,
+  });
+  assert.match(browserOverlay, /data-detached-window="overlay"/);
+  assert.equal(browserOverlay.includes('data-detached-window-switcher'), false);
+  assert.equal(browserOverlay.includes('data-detached-window-tab='), false);
+});
+
+test('global shortcut host, visible hints and detached window menu stripping are wired', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const repoFile = (relative) => readFileSync(join(root, '..', relative), 'utf8');
+  const app = read('src/App.tsx');
+  const host = read('src/components/GlobalShortcutHost.tsx');
+  const theme = read('src/components/ThemeProvider.tsx');
+  const sourceHost = read('src/source-control/useSourceControlHost.ts');
+  const eventHook = read('src/state/useShortcutEvents.ts');
+  const events = read('src/state/shortcutEvents.ts');
+  const menu = read('src/components/AppMenuBar.tsx');
+  const nativeCommands = read('src/platform/nativeCommands.ts');
+  const trigger = read('src/source-control/SourceControlTrigger.tsx');
+  const strip = read('src/components/ProvenanceStrip.tsx');
+  const apiWindow = read('src/apiworkbench/workspaceWindow.tsx');
+  const workbenchHeader = read('src/apiworkbench/WorkbenchHeader.tsx');
+  const themeSwitch = read('src/components/ThemeSwitch.tsx');
+  const help = read('src/components/ShortcutHelpDialog.tsx');
+  const guards = read('src/state/webviewGuards.ts');
+  const mainRust = repoFile('apps/desktop/src-tauri/src/main.rs');
+  const menuRust = repoFile('apps/desktop/src-tauri/src/native_menu.rs');
+
+  assert.match(host, /shouldIgnoreGlobalShortcut\(event\)/);
+  assert.match(host, /globalShortcutForEvent\(event\)/);
+  assert.match(host, /event\.stopImmediatePropagation\(\)/);
+  assert.match(host, /focusPanelWindow\(descriptor\.label\)/);
+  assert.match(host, /SOURCE_CONTROL_TOGGLE_EVENT/);
+  assert.match(host, /LIVE_OPERATOR_TOGGLE_EVENT/);
+  assert.match(host, /API_WORKSPACE_TOGGLE_EVENT/);
+  assert.match(host, /WORKSPACE_OPEN_EVENT/);
+  assert.match(host, /THEME_TOGGLE_EVENT/);
+  assert.match(host, /addEventListener\('keydown', onKeyDown, true\)/);
+  assert.match(theme, /<GlobalShortcutHost \/>/);
+  assert.match(theme, /addEventListener\(THEME_TOGGLE_EVENT, onToggle\)/);
+  assert.match(sourceHost, /addEventListener\(SOURCE_CONTROL_TOGGLE_EVENT, onToggle\)/);
+  assert.match(app, /useShortcutEvents\(/);
+  assert.match(eventHook, /LIVE_OPERATOR_TOGGLE_EVENT/);
+  assert.match(eventHook, /API_WORKSPACE_TOGGLE_EVENT/);
+  assert.match(eventHook, /openApiWorkspaceWindow/);
+  assert.match(workbenchHeader, /if \(!API_WORKSPACE\) return undefined/);
+  assert.match(workbenchHeader, /addEventListener\(LIVE_OPERATOR_TOGGLE_EVENT, onToggle\)/);
+  assert.match(events, /fnscope:toggle-source-control/);
+  assert.match(events, /fnscope:toggle-live-operator/);
+  assert.match(events, /fnscope:toggle-api-workspace/);
+  assert.match(events, /fnscope:toggle-theme/);
+
+  assert.match(trigger, /SOURCE_CONTROL_SHORTCUT/);
+  assert.match(trigger, /shortcutLabel\(SOURCE_CONTROL_SHORTCUT\)/);
+  assert.match(trigger, /shortcutTitle\(/);
+  assert.match(strip, /LIVE_OPERATOR_SHORTCUT/);
+  assert.match(strip, /WORKSPACE_SHORTCUT/);
+  assert.match(strip, /shortcutTitle\(/);
+  assert.match(apiWindow, /API_WORKSPACE_SHORTCUT/);
+  assert.match(apiWindow, /shortcutLabel\(API_WORKSPACE_SHORTCUT\)/);
+  assert.match(apiWindow, /shortcutTitle\(/);
+  assert.match(apiWindow, /addEventListener\(API_WORKSPACE_TOGGLE_EVENT, onToggle\)/);
+  assert.match(workbenchHeader, /LIVE_OPERATOR_SHORTCUT/);
+  assert.match(workbenchHeader, /THEME_SHORTCUT/);
+  assert.match(workbenchHeader, /shortcutTitle\(/);
+  assert.match(themeSwitch, /THEME_SHORTCUT/);
+  assert.match(themeSwitch, /shortcutTitle\(/);
+
+  assert.match(menu, /if \(PANEL_WINDOW \|\| API_WORKSPACE\) return null/);
+  for (const id of [
+    'toggle-source-control',
+    'toggle-live-operator',
+    'open-api-workspace',
+    'open-workspace',
+    'toggle-theme',
+  ]) {
+    assert.ok(menu.includes(`id: '${id}'`), `menu item ${id}`);
+    assert.ok(nativeCommands.includes(`'${id}'`), `native command ${id}`);
+  }
+  assert.match(menu, /SOURCE_CONTROL_SHORTCUT/);
+  assert.match(menu, /LIVE_OPERATOR_SHORTCUT/);
+  assert.match(menu, /API_WORKSPACE_SHORTCUT/);
+  assert.match(menu, /WORKSPACE_SHORTCUT/);
+  assert.match(menu, /THEME_SHORTCUT/);
+  assert.match(menu, /globalShortcutForEvent\(event\)/);
+  assert.match(guards, /globalShortcutForEvent\(event\)/);
+  assert.match(help, /'Windows'/);
+
+  // Detached/native menu stripping: main-only attachment on Windows/Linux,
+  // global macOS menu documented, all panel labels emit close notifications.
+  assert.match(mainRust, /panel_closed_id\(window\.label\(\)\)/);
+  assert.match(mainRust, /fn panel_closed_id\(label: &str\)/);
+  assert.match(mainRust, /panel_closed_id\("fnscope-panel-api-workbench"\)/);
+  assert.doesNotMatch(mainRust, /matches!\(panel_id, "assistant" \| "terminal" \| "inspector"\)/);
+  assert.match(mainRust, /#\[cfg\(target_os = "macos"\)\]\s*app\.set_menu\(menu\)\?;/);
+  assert.match(mainRust, /#\[cfg\(not\(target_os = "macos"\)\)\][\s\S]*?window\.set_menu\(menu\)\?/);
+  assert.match(mainRust, /let _ = window\.remove_menu\(\);/);
+  assert.match(menuRust, /macOS has one global NSApp menu shared by all windows/);
+  assert.match(menuRust, /"toggle-source-control"/);
+  assert.match(menuRust, /"toggle-live-operator"/);
+  assert.match(menuRust, /"open-api-workspace"/);
+  assert.match(menuRust, /"open-workspace"/);
+  assert.match(menuRust, /"toggle-theme"/);
+  assert.match(menuRust, /CmdOrCtrl\+Shift\+G/);
+  assert.match(menuRust, /CmdOrCtrl\+Shift\+H/);
+  assert.match(menuRust, /CmdOrCtrl\+Shift\+W/);
+  assert.match(menuRust, /CmdOrCtrl\+Shift\+P/);
+  assert.match(menuRust, /CmdOrCtrl\+Shift\+T/);
 });

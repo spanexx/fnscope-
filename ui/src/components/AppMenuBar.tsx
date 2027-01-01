@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Menu } from 'lucide-react';
 import { isDesktopShell, isMacDesktop } from '../platform/desktop';
-import { isTypingTarget, shortcutLabel } from '../state/shortcuts';
+import { globalShortcutForEvent, isTypingTarget, shortcutLabel, shouldIgnoreGlobalShortcut, API_WORKSPACE_SHORTCUT, LIVE_OPERATOR_SHORTCUT, SOURCE_CONTROL_SHORTCUT, THEME_SHORTCUT, WORKSPACE_SHORTCUT } from '../state/shortcuts';
+import { API_WORKSPACE, PANEL_WINDOW } from '../state/panelRecovery';
+import { API_WORKSPACE_TOGGLE_EVENT, LIVE_OPERATOR_TOGGLE_EVENT, SOURCE_CONTROL_TOGGLE_EVENT, THEME_TOGGLE_EVENT, WORKSPACE_OPEN_EVENT, dispatchShortcutEvent } from '../state/shortcutEvents';
 import { blockBrowserChromeShortcut, isEditableTarget } from '../state/webviewGuards';
 import type { ViewId } from '../types/index';
 
@@ -34,11 +36,7 @@ interface MenuItem {
 type MenuId = 'file' | 'edit' | 'view' | 'help';
 
 const VIEW_OPTIONS: Array<{ id: ViewId; label: string; shortcut: string }> = [
-  { id: 'story', label: 'Story', shortcut: '1' },
-  { id: 'map', label: '1-Hop', shortcut: '2' },
-  { id: 'split', label: 'Split', shortcut: '3' },
-  { id: 'raw', label: 'Raw', shortcut: '4' },
-  { id: 'node', label: 'Node', shortcut: '5' },
+  { id: 'story', label: 'Story', shortcut: '1' }, { id: 'map', label: '1-Hop', shortcut: '2' }, { id: 'split', label: 'Split', shortcut: '3' }, { id: 'raw', label: 'Raw', shortcut: '4' }, { id: 'node', label: 'Node', shortcut: '5' },
 ];
 
 /** Sends a menu command to the mounted editor (save / quote selection). */
@@ -80,6 +78,7 @@ export default function AppMenuBar({
   // frameless window where Tauri's native menu bar is not visible, so keep the
   // in-header File/Edit/View/Help fallback there.
   if (isMacDesktop()) return null;
+  if (PANEL_WINDOW || API_WORKSPACE) return null;
   // eslint-disable-next-line react-hooks/rules-of-hooks
   const [expanded, setExpanded] = useState(false);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
@@ -138,6 +137,12 @@ export default function AppMenuBar({
       const command = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       const desktopShell = isDesktopShell();
+      if (globalShortcutForEvent(event)) {
+        if (shouldIgnoreGlobalShortcut(event)) {
+          blockBrowserChromeShortcut(event, { allowCtrlJ: true, allowAltHistory: true });
+        }
+        return;
+      }
       if (blockBrowserChromeShortcut(event, { allowCtrlJ: true, allowAltHistory: true })) return;
       if (
         desktopShell &&
@@ -323,6 +328,12 @@ export default function AppMenuBar({
               shortcut: 'Mod+Shift+A',
               onSelect: onToggleAssistant,
             },
+            { id: 'view-sep-2', separator: true },
+            { id: 'toggle-source-control', label: 'Toggle Source Control', shortcut: SOURCE_CONTROL_SHORTCUT, onSelect: () => dispatchShortcutEvent(SOURCE_CONTROL_TOGGLE_EVENT) },
+            { id: 'toggle-live-operator', label: 'Toggle Live Operator', shortcut: LIVE_OPERATOR_SHORTCUT, onSelect: () => dispatchShortcutEvent(LIVE_OPERATOR_TOGGLE_EVENT) },
+            { id: 'open-api-workspace', label: 'API Workspace', shortcut: API_WORKSPACE_SHORTCUT, onSelect: () => dispatchShortcutEvent(API_WORKSPACE_TOGGLE_EVENT) },
+            { id: 'open-workspace', label: 'Workspace', shortcut: WORKSPACE_SHORTCUT, onSelect: () => dispatchShortcutEvent(WORKSPACE_OPEN_EVENT) },
+            { id: 'toggle-theme', label: 'Switch Theme', shortcut: THEME_SHORTCUT, onSelect: () => dispatchShortcutEvent(THEME_TOGGLE_EVENT) },
           ] as MenuItem[],
         },
         {

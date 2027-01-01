@@ -3,6 +3,10 @@
 //! Every item emits a real frontend command over `fnscope-menu-command`; no
 //! placeholder items. macOS gets the conventional app/File/Edit/View/Window/Help
 //! layout, while Windows and Linux get File/Edit/View/Help.
+//!
+//! macOS has one global NSApp menu shared by all windows (Tauri cannot attach
+//! or remove menus per window there). Windows/Linux attach this menu only to
+//! the main window, so detached panel/API windows have no OS menu bar.
 
 use tauri::menu::{
     AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID,
@@ -35,6 +39,11 @@ pub(crate) const MENU_COMMAND_IDS: &[&str] = &[
     "toggle-explorer",
     "toggle-terminal",
     "toggle-assistant",
+    "toggle-source-control",
+    "toggle-live-operator",
+    "open-api-workspace",
+    "open-workspace",
+    "toggle-theme",
     "keyboard-shortcuts",
 ];
 
@@ -199,6 +208,42 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
         "Toggle Assistant",
         Some("CmdOrCtrl+Shift+A"),
     )?;
+    append_separator(&menu, app)?;
+    append_item(
+        &menu,
+        app,
+        "toggle-source-control",
+        "Toggle Source Control",
+        Some("CmdOrCtrl+Shift+G"),
+    )?;
+    append_item(
+        &menu,
+        app,
+        "toggle-live-operator",
+        "Toggle Live Operator",
+        Some("CmdOrCtrl+Shift+H"),
+    )?;
+    append_item(
+        &menu,
+        app,
+        "open-api-workspace",
+        "API Workspace",
+        Some("CmdOrCtrl+Shift+W"),
+    )?;
+    append_item(
+        &menu,
+        app,
+        "open-workspace",
+        "Workspace",
+        Some("CmdOrCtrl+Shift+P"),
+    )?;
+    append_item(
+        &menu,
+        app,
+        "toggle-theme",
+        "Switch Theme",
+        Some("CmdOrCtrl+Shift+T"),
+    )?;
     Ok(menu)
 }
 
@@ -283,7 +328,7 @@ mod tests {
 
     #[test]
     fn every_menu_command_maps_back_to_itself() {
-        assert_eq!(MENU_COMMAND_IDS.len(), 21);
+        assert_eq!(MENU_COMMAND_IDS.len(), 26);
         for id in MENU_COMMAND_IDS {
             assert_eq!(command_for_id(id), Some(*id));
         }

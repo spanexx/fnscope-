@@ -4252,3 +4252,41 @@ Existing rows load with empty links/default strategy; `forget` behavior is uncha
   coverage percentages, stale goal-revision state and per-patch quoted `goalRefs`;
   `GoalDialog` delegates to `PlanTab`; watcher UI hides delete for builtin profiles and
   understands `builtin`.
+
+## 64. Detached window menus, shared status bar and global shortcuts (2027-01-01, additive)
+
+- Desktop menu lifecycle (supersedes the app-wide attachment detail in §56): on Windows/Linux
+  `native_menu::build` is attached to the `main` window only (`window.set_menu(menu)`), so
+  detached panel/API windows never inherit File/Edit/View; `create_panel_window` also calls
+  `remove_menu` on non-macOS. macOS keeps the conventional global NSApp menu via
+  `app.set_menu(menu)` shared by every window (Tauri cannot attach/remove menus per window there;
+  documented caveat). `MENU_COMMAND_IDS` / frontend `NATIVE_MENU_COMMAND_IDS` add
+  `toggle-source-control`, `toggle-live-operator`, `open-api-workspace`, `open-workspace`,
+  `toggle-theme` (26 ids total), mapped to real events/actions; View accelerators are
+  `CmdOrCtrl+Shift+G/H/W/P/T` (`H` for Live Operator; `O` stays Open File).
+- Destroying any `fnscope-panel-*` native window emits `fnscope-panel-closed` with the suffix
+  after the prefix (`assistant`, `inspector`, `terminal`, `api-workbench`) so both panel docking
+  and detached switcher tabs clear immediately. `list_panel_windows` and `focus_panel_window`
+  remain the native list/focus contract.
+- Workspace BroadcastChannel message union adds `{ type: 'detached-windows', open: string[] }`
+  normalized to catalog order (`assistant`, `inspector`, `api-workbench`, `terminal`); invalid
+  arrays or non-string entries are dropped by `normalizeWorkspaceMessage`. The main shell still
+  ignores this message for snapshot state.
+- Detached window catalog (UI): ids `assistant | inspector | api-workbench | terminal`, labels
+  `fnscope-panel-{assistant,inspector,terminal}` and `fnscope-panel-api-workbench`, titles
+  `Assistant`, `Inspector`, `API Workspace`, `Terminal`. `DetachedWindowStatusBar` renders the
+  shared minimal footer in every detached window (`data-detached-status-bar`,
+  `data-detached-window`, `data-detached-workspace`, `data-detached-window-title`,
+  `data-detached-window-switcher`, `data-detached-window-tab`, `data-shortcut-keys`): compact
+  Local-only/workspace identity, optional API request/verdict detail, and clickable focus tabs
+  for every other open detached window (current excluded). Main keeps the full `ProvenanceStrip`.
+  Browser lanes have no native windows and show no tabs without failing.
+- Shortcut catalog additions (`SHORTCUT_CATALOG`, group `Windows` for the last four):
+  `source-control` `Mod+Shift+G`, `live-operator` `Mod+Shift+H`, `api-workspace` `Mod+Shift+W`,
+  `workspace` `Mod+Shift+P`, `theme` `Mod+Shift+T`, `window-assistant` `Mod+Alt+1`,
+  `window-inspector` `Mod+Alt+2`, `window-api-workspace` `Mod+Alt+3`, `window-terminal`
+  `Mod+Alt+4`. `GlobalShortcutHost` is mounted in `ThemeProvider` (main, panel and API windows),
+  uses a capture-phase keydown listener, dispatches action events/theme/live-operator/focus via
+  `focus_panel_window`, and suppresses typing targets and `role="dialog" aria-modal="true"`
+  modals. Focus shortcuts are no-ops when the target is closed or current; they never create
+  windows. Hints use `shortcutTitle`/`shortcutLabel` (Cmd/Option/Shift on macOS).

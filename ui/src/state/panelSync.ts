@@ -8,6 +8,7 @@
  */
 import type { EditorReveal } from '../files/editorReveal';
 import { normalizeQuotedRange, type QuotedFileRange } from '../assistant/quotedRanges';
+import { normalizeDetachedWindowLabels } from './detachedWindows';
 
 /** One channel name shared by the main window and every panel window. */
 export const WORKSPACE_SYNC_CHANNEL = 'fnscope-workspace-sync';
@@ -36,7 +37,8 @@ export type WorkspaceMessage =
   | { type: 'open-session'; sessionId: string }
   | { type: 'quote-range'; range: QuotedFileRange }
   | { type: 'file-renamed'; from: string; to: string }
-  | { type: 'file-removed'; path: string };
+  | { type: 'file-removed'; path: string }
+  | { type: 'detached-windows'; open: string[] };
 
 function stringArray(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
@@ -128,6 +130,10 @@ export function normalizeWorkspaceMessage(value: unknown): WorkspaceMessage | nu
   if (record.type === 'file-removed') {
     const path = typeof record.path === 'string' ? record.path.trim() : '';
     return path ? { type: 'file-removed', path } : null;
+  }
+  if (record.type === 'detached-windows') {
+    const open = normalizeDetachedWindowLabels(record.open);
+    return open ? { type: 'detached-windows', open } : null;
   }
   if (record.type === 'state') {
     const state = normalizeWorkspaceSnapshot(record.state);

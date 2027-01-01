@@ -8,6 +8,12 @@ import { formatGeneratedAt, graphSummary } from '../graph/graph';
 import { isLiveMode, liveRunnerLabel } from '../invoke/invokeMode';
 import type { FnGraph, ScopeDescriptor, ShellStatus } from '../types/index';
 import { SourceControlTrigger } from '../source-control';
+import {
+  LIVE_OPERATOR_SHORTCUT,
+  WORKSPACE_SHORTCUT,
+  shortcutLabel,
+  shortcutTitle,
+} from '../state/shortcuts';
 
 /** One live operation shown in the status bar. */
 export interface ActivityState {
@@ -117,16 +123,19 @@ export default function ProvenanceStrip({
       <button
         type="button"
         data-live-operator-toggle
-        aria-label="Live Operator"
+        aria-label={`Live Operator (${shortcutLabel(LIVE_OPERATOR_SHORTCUT)})`}
         aria-pressed={liveOperatorEnabled}
         disabled={!scope}
         onClick={onToggleLiveOperator}
         title={
           !scope
             ? 'Open a project first'
-            : liveOperatorEnabled
-              ? 'Hide the floating Live Operator'
-              : 'Show the floating Live Operator'
+            : shortcutTitle(
+                liveOperatorEnabled
+                  ? 'Hide the floating Live Operator'
+                  : 'Show the floating Live Operator',
+                LIVE_OPERATOR_SHORTCUT
+              )
         }
         className={`inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
           liveOperatorEnabled
@@ -150,8 +159,10 @@ export default function ProvenanceStrip({
       <button
         type="button"
         data-workspace-trigger
-        aria-label="Workspace"
-        title={!scope ? 'Open a project first' : 'Open project workspace'}
+        aria-label={`Workspace (${shortcutLabel(WORKSPACE_SHORTCUT)})`}
+        title={
+          !scope ? 'Open a project first' : shortcutTitle('Open project workspace', WORKSPACE_SHORTCUT)
+        }
         disabled={!scope || !onOpenWorkspace}
         onClick={onOpenWorkspace}
         className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded border border-line bg-surface text-muted transition-colors hover:border-line-strong hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
