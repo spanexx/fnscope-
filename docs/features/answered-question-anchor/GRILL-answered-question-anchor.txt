@@ -1,0 +1,38 @@
+Status: Locked
+Pack: answered-question-anchor
+Date: 2027-01-01
+
+# GRILL - anchor answered questions in their asking turn
+
+Source: user screenshot: answered question summary "Answered · Target stack for
+codegen / TypeScript + NestJS + PostgreSQL (Prisma)" appeared at the very bottom
+below the active continuation scope (#s10) with the question "why is the answer
+stuck down there?".
+
+## Root cause
+
+`AnsweredQuestions` was rendered once after all `orderedTurns` in
+`AssistantPanel`, so every answered question history row always landed below the
+newest (possibly active) turn. The durable question row knows the asking turn
+but no transcript event carried the answer into the event timeline.
+
+## Locked decisions
+
+[agent decision] Emit a durable `QuestionAnswered` agent event into the asking
+turn's scope when a question is answered or rejected, and project it into a
+muted timeline row beside the question.ask step instead of rendering a global
+history block after all turns.
+WHY: The question was asked inside that turn; anchoring the answer there keeps
+chronological order and stops it floating below later/active work. Persisting
+the event also survives reload and concurrent windows via the normal event
+stream.
+SOURCE: user screenshot; `question_routes.rs` answer/reject; existing
+`QuestionAsked` event in `question_tool.rs`; `AssistantPanel.tsx` old
+`<AnsweredQuestions scope={scope} />` position.
+
+[agent decision] Keep the muted `Answered/Dismissed · label + answers` copy and
+reuse the same pure parser/renderer; malformed events project to no row.
+WHY: Preserves the subtle non-error output the user asked for earlier while
+making its position truthful.
+SOURCE: `answeredQuestionHistory.ts`, `AnsweredQuestions.tsx`,
+`agentEvents.ts`, `AssistantStream.tsx`.

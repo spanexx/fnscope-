@@ -419,6 +419,7 @@ const {
   ANSWERED_QUESTIONS_EVENT,
   answeredQuestionAnswerText,
   answeredQuestionEntries,
+  answeredQuestionEntryFromEvent,
 } = await bundle('src/assistant/answeredQuestionHistory.ts', 'answered-questions');
 const {
   SUBAGENT_RAIL_MAX_HEIGHT_PX,
@@ -13272,6 +13273,34 @@ test('answered questions project into a quiet transcript history and refresh aft
   assert.equal(answeredQuestionAnswerText([]), 'No answer recorded');
   assert.equal(ANSWERED_QUESTIONS_EVENT, 'fnscope:questions-updated');
 
+  const eventEntry = answeredQuestionEntryFromEvent({
+    questionId: 'q_event',
+    turnId: 'trn_9',
+    status: 'answered',
+    questions: [{ header: 'STACK', question: 'Which stack?', options: [] }],
+    answers: [['TypeScript', 'NestJS']],
+  });
+  assert.equal(eventEntry?.id, 'q_event');
+  assert.equal(eventEntry?.outcome, 'Answered');
+  assert.equal(eventEntry?.label, 'STACK');
+  assert.deepEqual(eventEntry?.items[0].answers, ['TypeScript', 'NestJS']);
+  assert.equal(answeredQuestionEntryFromEvent({ questionId: '', status: 'answered' }), null);
+  const projected = scopeEventStep({
+    seq: 12,
+    kind: 'QuestionAnswered',
+    callId: null,
+    payload: {
+      questionId: 'q_event',
+      turnId: 'trn_9',
+      status: 'answered',
+      questions: [{ header: 'STACK', question: 'Which stack?', options: [] }],
+      answers: [['TypeScript', 'NestJS']],
+    },
+    createdAt: '',
+  });
+  assert.equal(projected?.kind, 'QuestionAnswered');
+  assert.equal(projected?.answeredQuestion?.id, 'q_event');
+
   const entry = `
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
@@ -13312,15 +13341,20 @@ test('answered questions project into a quiet transcript history and refresh aft
 
   const read = (relative) => readFileSync(join(root, relative), 'utf8');
   const panel = read('src/assistant/AssistantPanel.tsx');
+  const stream = read('src/assistant/AssistantStream.tsx');
+  const events = read('src/assistant/agentEvents.ts');
   const dock = read('src/assistant/QuestionDock.tsx');
   const history = read('src/assistant/AnsweredQuestions.tsx');
   const helper = read('src/assistant/answeredQuestionHistory.ts');
-  assert.match(panel, /orderedTurns\.map[\s\S]*<AnsweredQuestions scope=\{scope\} \/>/);
-  assert.match(dock, /window\.dispatchEvent\(new Event\(ANSWERED_QUESTIONS_EVENT\)\)/);
-  assert.match(dock, /setRequests\(\[\]\);[\s\S]*setRefreshTick\(\(tick\) => tick \+ 1\);[\s\S]*ANSWERED_QUESTIONS_EVENT/);
-  assert.match(history, /fetchOrchestratorQuestions\(scope, controller\.signal\)/);
-  assert.match(history, /window\.addEventListener\(ANSWERED_QUESTIONS_EVENT, load\)/);
-  assert.match(history, /answeredQuestionEntries\(rows\)/);
+  assert.equal(panel.includes('<AnsweredQuestions'), false, 'answer summary is no longer pinned after all turns');
+  assert.match(panel, /orderedTurns\.map[\s\S]*<SwitchNoticeList/);
+  assert.match(stream, /if \(step\.answeredQuestion\) return <AnsweredQuestionRow/);
+  assert.match(events, /case 'QuestionAnswered'/);
+  assert.match(events, /answeredQuestionEntryFromEvent\(payload\)/);
+  assert.equal(dock.includes('ANSWERED_QUESTIONS_EVENT'), false);
+  assert.equal(history.includes('fetchOrchestratorQuestions'), false);
+  assert.match(history, /export function AnsweredQuestionRow/);
+  assert.match(helper, /export function answeredQuestionEntryFromEvent/);
   assert.match(helper, /row\.status === 'pending'/);
   assert.match(helper, /export function answeredQuestionEntries/);
 });

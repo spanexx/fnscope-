@@ -14,7 +14,6 @@ import {
   questionProgressLabel,
   type QuestionPrompt,
 } from './questionModel';
-import { ANSWERED_QUESTIONS_EVENT } from './answeredQuestionHistory';
 
 function setAt<T>(rows: T[], index: number, value: T): T[] {
   const next = [...rows];
@@ -133,7 +132,6 @@ export function PendingQuestionsPanel({ scope }: { scope: ScopeDescriptor | null
       }
       setRequests([]);
       setRefreshTick((tick) => tick + 1);
-      window.dispatchEvent(new Event(ANSWERED_QUESTIONS_EVENT));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
       setRefreshTick((tick) => tick + 1);

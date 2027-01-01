@@ -35,12 +35,48 @@ function cleanAnswers(value: readonly (readonly string[])[] | undefined, index: 
   return row.map((item) => clean(item)).filter(Boolean);
 }
 
-function shortLabel(prompt: QuestionPrompt | undefined): string {
+function shortLabel(prompt: { header?: unknown; question?: unknown } | undefined): string {
   const header = clean(prompt?.header);
   if (header) return header;
   const question = clean(prompt?.question);
   if (!question) return 'Question';
   return question.length > 48 ? `${question.slice(0, 47).trimEnd()}\u2026` : question;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** Projects a durable `QuestionAnswered` event payload onto one quiet summary. */
+export function answeredQuestionEntryFromEvent(
+  payload: Record<string, unknown>
+): AnsweredQuestionEntry | null {
+  const id = clean(payload.questionId);
+  const statusRaw = clean(payload.status);
+  const status = statusRaw === 'rejected' ? 'rejected' : statusRaw === 'answered' ? 'answered' : null;
+  if (!id || !status) return null;
+  const rawQuestions = Array.isArray(payload.questions) ? payload.questions : [];
+  if (!rawQuestions.length) return null;
+  const rawAnswers = Array.isArray(payload.answers) ? payload.answers : [];
+  const items: AnsweredQuestionItem[] = rawQuestions.map((raw, index) => {
+    const prompt = asRecord(raw);
+    const answerRow = Array.isArray(rawAnswers[index]) ? rawAnswers[index] : [];
+    return {
+      header: shortLabel(prompt),
+      question: clean(prompt.question),
+      answers: answerRow.map((value) => clean(value)).filter(Boolean),
+    };
+  });
+  return {
+    id,
+    turnId: clean(payload.turnId),
+    status,
+    outcome: status === 'answered' ? 'Answered' : 'Dismissed',
+    label: items[0]?.header ?? 'Question',
+    items,
+  };
 }
 
 /** Projects durable question rows into non-pending, ordered timeline entries. */

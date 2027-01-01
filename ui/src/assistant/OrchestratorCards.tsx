@@ -14,7 +14,6 @@ import {
 } from './orchestratorApi';
 import { groupSuspendedTurns } from './suspendedTurns';
 export { PendingQuestionsPanel } from './QuestionDock';
-export { default as AnsweredQuestions } from './AnsweredQuestions';
 
 function safeRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

@@ -234,6 +234,7 @@ pub(crate) async fn answer_question(
             )
         }
     }
+    publish_question_resolution(&store, &question, &prompts, &answers, "answered");
     let prompt = format_answer_prompt(&question_id, &question.turn_id, &prompts, &answers);
     let request = AssistantRequest {
         question: prompt,
@@ -284,6 +285,10 @@ pub(crate) async fn reject_question(
     }
     match store.reject_ask_user_question(&question_id, None) {
         Ok(true) => {
+            let payload: Value =
+                serde_json::from_str(&question.question_json).unwrap_or(Value::Null);
+            let prompts = questions_from_payload(&payload);
+            publish_question_resolution(&store, &question, &prompts, &[], "rejected");
             let _ = store.supersede_pending_ask_user_questions(
                 &question.assistant_session_id,
                 Some(&question_id),
@@ -299,6 +304,39 @@ pub(crate) async fn reject_question(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("could not dismiss question: {error}"),
         ),
+    }
+}
+
+/// Appends a durable `QuestionAnswered` event to the asking turn's scope so
+/// timelines anchor the answered summary where the question was asked.
+fn publish_question_resolution(
+    store: &Arc<fnscope_store::Store>,
+    question: &fnscope_store::AskUserQuestionRecord,
+    prompts: &[QuestionPrompt],
+    answers: &[Vec<String>],
+    status: &str,
+) {
+    let Ok(Some(turn)) = store.get_turn(&question.turn_id) else {
+        return;
+    };
+    let Some(scope_id) = turn.scope_id.as_deref() else {
+        return;
+    };
+    let payload = json!({
+        "questionId": question.id,
+        "turnId": question.turn_id,
+        "status": status,
+        "questions": prompts,
+        "answers": answers,
+    });
+    if let Ok(stored) = store.append_agent_event(
+        &question.assistant_session_id,
+        scope_id,
+        "QuestionAnswered",
+        None,
+        &payload.to_string(),
+    ) {
+        crate::agent::stream::publish(&question.assistant_session_id, &stored);
     }
 }
 

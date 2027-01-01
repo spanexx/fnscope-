@@ -13,6 +13,7 @@ import {
   type CompactionView,
 } from './compactionFormat';
 import { providerRetryNotice, type ProviderRetryView } from './providerRetry';
+import { answeredQuestionEntryFromEvent, type AnsweredQuestionEntry } from './answeredQuestionHistory';
 import {
   eventRecord as record,
   eventStartedAt as startedAt,
@@ -83,7 +84,7 @@ export interface ScopeEventStep {
   tool?: string;
   /** Short 800-char header shown for a completed thought row. */
   summary?: string;
-  compaction?: CompactionView; stop?: boolean; stepLimit?: StepLimitView; retry?: ProviderRetryView; // CompactionDivider payload / engine stop error / watcher state / live retry status
+  compaction?: CompactionView; stop?: boolean; stepLimit?: StepLimitView; retry?: ProviderRetryView; answeredQuestion?: AnsweredQuestionEntry; // CompactionDivider payload / engine stop error / watcher state / live retry status / anchored answer
 }
 /** Converts one event to a row, or null when it belongs elsewhere. */
 export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
@@ -242,6 +243,10 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const retry = providerRetryNotice(event.kind, payload);
       return retry ? { id: 'provider-retry', kind: event.kind, label: retry.label, state: retry.phase === 'waiting' ? 'working' : 'info', retry } : null;
     }
+    case 'QuestionAnswered': {
+      const answeredQuestion = answeredQuestionEntryFromEvent(payload);
+      return answeredQuestion ? { id: `question-answered-${answeredQuestion.id}`, kind: event.kind, label: answeredQuestion.outcome, state: 'info', answeredQuestion } : null;
+    }
     case 'CompactionQueued':
     case 'CompactionStarted':
     case 'CompactionCompleted':
@@ -249,13 +254,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       if (!isCompactionEventKind(event.kind)) return null;
       const compaction = parseCompactionEvent(event.kind, payload);
       if (!compaction) return null;
-      return {
-        id,
-        kind: event.kind,
-        label: compactionDividerLabel(compaction),
-        state: compactionStepState(compaction),
-        compaction,
-      };
+      return { id, kind: event.kind, label: compactionDividerLabel(compaction), state: compactionStepState(compaction), compaction };
     }
     default:
       // ScopeOpened, ScopeSealed, FinalReply and unknown events are not rows.

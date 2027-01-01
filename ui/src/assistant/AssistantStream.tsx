@@ -42,6 +42,7 @@ import { OrchestratorToolCard } from './OrchestratorCards';
 import { StopBanner } from './StopBanner';
 import { StepLimitNotice } from './StepLimitNotice';
 import ProviderRetryNotice from './ProviderRetryNotice';
+import { AnsweredQuestionRow } from './AnsweredQuestions';
 import type { ExecutionScopeMeta } from './scopes';
 import type { Turn } from './AssistantProvider';
 export interface AssistantScopeStreamProps {
@@ -703,8 +704,7 @@ function StepRow({
   onShowTerminal: AssistantScopeStreamProps['onShowTerminal'];
   projectScopeId?: string;
 }) {
-  if (step.stepLimit) return <StepLimitNotice step={step} projectScopeId={projectScopeId} />;
-  if (step.retry) return <ProviderRetryNotice step={step} />;
+  if (step.stepLimit) return <StepLimitNotice step={step} projectScopeId={projectScopeId} />; if (step.retry) return <ProviderRetryNotice step={step} />; if (step.answeredQuestion) return <AnsweredQuestionRow entry={step.answeredQuestion} />;
   if (step.compaction) {
     return (
       <li data-agent-event={step.kind} data-event-state={step.state} className="py-1">
