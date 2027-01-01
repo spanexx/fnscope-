@@ -123,7 +123,10 @@ Add the server-owned Blueprint inspection model, the centered Blueprint Issues m
    `Move to background` button while busy (closes the dock without stopping the run) and
    `CTRL` `B` keycaps. The strip never repeats `invoke: {mode}` or the Live Operator toggle;
    those controls live only in the bottom workspace status bar (`ProvenanceStrip`).
-5. Wide/detached (`container >= 900px`): left rail (`236px`) with Tasks, Watchers and Blueprint
+5. Wide/detached (`container >= 900px`): left rail (`236px` default; drag-resizable 200–420px
+   from its right-edge separator `data-assistant-rail-resizer`, ArrowLeft/ArrowRight 24px steps,
+   double-click resets to 236px, viewport-clamped to keep 280px for the transcript and persisted
+   in `fnscope.assistantSideRailWidth`) with Tasks, Watchers and Blueprint
    State cards; inline stickers hidden. Each card has a bounded max height (Tasks `196px`,
    Watchers `204px`, Blueprint `212px`), a fixed header, and an internal scroller with hidden
    scrollbars plus a short animated up/down arrow hint (disabled under `prefers-reduced-motion`)

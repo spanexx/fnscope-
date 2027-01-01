@@ -275,3 +275,15 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   `npm --prefix ui test` → 269 pass, 0 fail; `UI_CHECK_OK (322 source files)`;
   `MODULARITY_OK`; `CULTURE_OK`. Tauri desktop package `0.30.3` installed and
   `check-surfaces.sh` → `SURFACES_OK`.
+
+## 2027-01-01 — resizable detached explorer (D-142)
+
+- Source/unit coverage added in `ui/scripts/test-lib.mjs`: `clampResizableWidth` min/max and
+  viewport-reserve cases; `FileWorkspacePanel` uses `useResizableWidth` with
+  `data-file-workspace-resizer`, 200–520px constants, 250px default and the `calc(100% - 200px)`
+  guard; shared separator exposes `role="separator"`, vertical ARIA, `tabIndex={0}` and
+  hover/focus accent classes; the shared hook wires `setPointerCapture`/`releasePointerCapture`,
+  ArrowLeft/ArrowRight, double-click reset and guarded `localStorage`; main-window resizer classes
+  and `:active + .ws-drawer` marker remain in `input.css`.
+- Not yet run in this worktree: UI tests, `ui/build.sh`, `check-modularity.sh`,
+  `check-culture.sh` and browser/desktop surface checks; orchestrator verifies them.

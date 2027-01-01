@@ -378,8 +378,8 @@
 .ws-sidebar-resizer {
   position: relative;
   z-index: 12;
-  flex: 0 0 5px;
-  margin-left: -3px;
+  flex: 0 0 8px;
+  margin-left: -4px;
   cursor: col-resize;
   touch-action: none;
   background: transparent;
@@ -388,13 +388,15 @@
 .ws-sidebar-resizer::after {
   content: '';
   position: absolute;
-  inset: 0 2px;
-  background: transparent;
+  inset: 0 3px;
+  border-radius: 999px;
+  background: rgb(var(--line));
   transition: background-color 0.12s ease;
 }
 
 .ws-sidebar-resizer:hover::after,
-.ws-sidebar-resizer:focus-visible::after {
+.ws-sidebar-resizer:focus-visible::after,
+.ws-sidebar-resizer:active::after {
   background: rgb(var(--accent));
 }
 
@@ -406,8 +408,8 @@
 .ws-drawer-resizer {
   position: relative;
   z-index: 12;
-  flex: 0 0 5px;
-  margin-right: -3px;
+  flex: 0 0 8px;
+  margin-right: -4px;
   cursor: col-resize;
   touch-action: none;
   background: transparent;
@@ -416,13 +418,15 @@
 .ws-drawer-resizer::after {
   content: '';
   position: absolute;
-  inset: 0 2px;
-  background: transparent;
+  inset: 0 3px;
+  border-radius: 999px;
+  background: rgb(var(--line));
   transition: background-color 0.12s ease;
 }
 
 .ws-drawer-resizer:hover::after,
-.ws-drawer-resizer:focus-visible::after {
+.ws-drawer-resizer:focus-visible::after,
+.ws-drawer-resizer:active::after {
   background: rgb(var(--accent));
 }
 
@@ -639,8 +643,8 @@
 .ws-assistant-resizer {
   position: relative;
   z-index: 12;
-  flex: 0 0 5px;
-  margin-right: -3px;
+  flex: 0 0 8px;
+  margin-right: -4px;
   cursor: col-resize;
   touch-action: none;
   background: transparent;
@@ -649,13 +653,15 @@
 .ws-assistant-resizer::after {
   content: '';
   position: absolute;
-  inset: 0 2px;
-  background: transparent;
+  inset: 0 3px;
+  border-radius: 999px;
+  background: rgb(var(--line));
   transition: background-color 0.12s ease;
 }
 
 .ws-assistant-resizer:hover::after,
-.ws-assistant-resizer:focus-visible::after {
+.ws-assistant-resizer:focus-visible::after,
+.ws-assistant-resizer:active::after {
   background: rgb(var(--accent));
 }
 

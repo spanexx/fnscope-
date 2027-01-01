@@ -123,3 +123,16 @@ deleted peer draft (real dangling draft edge).
   assets; `bash scripts/check-culture.sh` → `CULTURE_OK`;
   `bash scripts/check-modularity.sh` → `MODULARITY_OK: scanned 770 files, 59 debt entries`.
 - Browser screenshot evidence for the final stack build will be recorded by the orchestrator.
+
+## 2027-01-01 — resizable assistant side rail (D-142)
+
+- Source/unit coverage added in `ui/scripts/test-lib.mjs`: `clampResizableWidth` bounds and
+  viewport-reserve cases (rail 200–420px, 280px reserve); `AssistantSideRail.tsx` preserves
+  `data-assistant-rail`, `aria-label="Assistant side rail"`, `w-[236px]`, `data-rail-tasks`,
+  `data-rail-subagents`, `data-rail-watchers`, `data-rail-blueprint` and wires
+  `useAssistantRailWidth` + `AssistantRailResizer`; `AssistantRailResizer.tsx` carries
+  `data-assistant-rail-resizer`, 236px default/reset, 200–420px bounds and the localStorage key;
+  the shared hook covers pointer capture, ArrowLeft/ArrowRight, double-click reset and guarded
+  persistence.
+- Not yet run in this worktree: UI tests, `ui/build.sh`, `check-modularity.sh`,
+  `check-culture.sh` and browser/desktop surface checks; orchestrator verifies them.

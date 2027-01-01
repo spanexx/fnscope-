@@ -120,3 +120,18 @@ branch `feature/assistant-ui-upgrade`, base `main` `566f4b7`.
 - Verification: `npm --prefix ui test` (254 pass), `npm --prefix ui run check`
   (`UI_CHECK_OK (295 source files)`), `bash ui/build.sh`, `bash scripts/check-culture.sh`
   (`CULTURE_OK`), `bash scripts/check-modularity.sh` (`MODULARITY_OK`).
+
+### 2027-01-01 — resizable assistant side rail (D-142)
+
+- Added `assistant/AssistantRailResizer.tsx` (`useAssistantRailWidth` + separator) over shared
+  `components/useResizableWidth.ts`/`components/ResizableSeparator.tsx`: the wide left rail is
+  drag-resizable 200–420px (`data-assistant-rail-resizer`) with pointer capture,
+  ArrowLeft/ArrowRight 24px steps, double-click reset to 236px, 280px viewport reserve and
+  guarded localStorage key `fnscope.assistantSideRailWidth`.
+- `AssistantSideRail.tsx` (446 lines, under the 450 cap) keeps `data-assistant-rail`,
+  `aria-label="Assistant side rail"`, `w-[236px]`, the Tasks/Subagents/Watchers/Blueprint markers
+  and all `RailScroll` bounded scrollers; it adds an inline width/max-width override and renders
+  `AssistantRailResizer` beside the aside inside the existing wide flex row without touching
+  `AssistantPanel.tsx`.
+- Source/unit assertions added in `ui/scripts/test-lib.mjs`; orchestrator verifies UI tests,
+  build, modularity/culture and surface gates.

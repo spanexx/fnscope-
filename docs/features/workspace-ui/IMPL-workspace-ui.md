@@ -442,3 +442,17 @@ opensrc entry and IMPL update.
   `apps/desktop/src-tauri/icons/{32x32.png,128x128.png,128x128@2x.png,icon.ico,icon.icns}`
   and added `icons/icon.png` (512×512) to the Tauri bundle config, all generated from the same
   master (ICO: 16/24/32/48/64/128/256; ICNS: 16–1024).
+
+### 2027-01-01 — resizable detached explorer (D-142)
+
+- New shared `components/resizableWidth.ts`, `components/useResizableWidth.ts` and
+  `components/ResizableSeparator.tsx`: viewport-bounded width clamp, pointer-capture drag with
+  ArrowLeft/ArrowRight 24px steps, double-click reset and guarded localStorage persistence.
+- `files/FileWorkspacePanel.tsx` renders `data-file-workspace-resizer` between the Explorer aside
+  and editor: 200–520px bounds, 250px default/reset, 200px viewport reserve,
+  `maxWidth: calc(100% - 200px)`, persisted in `fnscope.fileWorkspaceExplorerWidth`.
+- `input.css` widens `.ws-sidebar-resizer`, `.ws-assistant-resizer` and `.ws-drawer-resizer` to
+  an 8px hit area with a resting hairline and accent hover/focus/active state, keeping every
+  existing class, selector and `:active + .ws-drawer` rule unchanged.
+- Source/unit assertions added in `ui/scripts/test-lib.mjs`; orchestrator verifies UI tests,
+  build, modularity/culture and surface gates.

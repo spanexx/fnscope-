@@ -383,3 +383,16 @@ before that feature they are simply absent.
   readable at 16–28px. `apps/desktop/src-tauri/icon-source.png` is the single 1024×1024 master
   for the header (128px PNG data URL), favicon (64px PNG data URL) and Tauri icons
   (32/128/256/512 PNGs, 7-size ICO, 16–1024 ICNS; `icons/icon.png` is bundled).
+
+## Resizable detached explorer and dock separators (2027-01-01)
+
+- The detached file workspace explorer sidebar (`FileWorkspacePanel`) is drag-resizable between
+  200px and 520px with its separator (`data-file-workspace-resizer`) between the explorer and
+  editor; the width is viewport-clamped with 200px reserved for the editor, double-click resets
+  to 250px, ArrowLeft/ArrowRight adjust by 24px, and the width persists in
+  `fnscope.fileWorkspaceExplorerWidth` (local state fallback). The editor uses the remaining
+  `min-w-0 flex-1` space and the aside is capped at `calc(100% - 200px)` on narrow windows.
+- Main-window dock separators (`.ws-sidebar-resizer`, `.ws-assistant-resizer`,
+  `.ws-drawer-resizer`) keep their existing classes, ARIA and drag/keyboard/reset wiring, with
+  an 8px hit area and a resting hairline that highlights accent on hover, focus-visible and
+  active drag.
