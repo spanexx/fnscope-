@@ -3,9 +3,12 @@
 mod active_server;
 mod cli;
 mod code;
+mod daemon_cli;
 mod input;
+mod invoke_kind;
 mod launch;
 mod mcp;
+mod open;
 mod source;
 mod tool;
 mod workspace;
@@ -29,8 +32,8 @@ use fnscope_store::{
 
 use crate::active_server::ActiveServer;
 use crate::cli::{
-    AnnotationCommands, ChangeCommands, Cli, Commands, DraftCommands, GoalCommands, InvokeKind,
-    PlanCommands, SchemaCommands, SkillCommands, TypeCommands,
+    AnnotationCommands, ChangeCommands, Cli, Commands, DraftCommands, GoalCommands, PlanCommands,
+    SchemaCommands, SkillCommands, TypeCommands,
 };
 use crate::workspace::WorkspaceSelection;
 
@@ -139,80 +142,6 @@ pub fn run_scan(
         }
     }
     Ok(())
-}
-
-/// Scans once, starts the optional watcher, then serves the explorer UI.
-///
-/// Each scope is written to the system store; no manifest directory is created
-/// inside the scanned project. `--out` remains available on `scan` for CI.
-pub async fn run_open(
-    target_dir: Option<PathBuf>,
-    port: u16,
-    host: String,
-    no_watch: bool,
-    invoke: InvokeKind,
-    enrich: bool,
-    model: Option<String>,
-    workspace_request: WorkspaceSelection,
-    db: Option<PathBuf>,
-) -> Result<()> {
-    let bind: SocketAddr = format!("{host}:{port}").parse()?;
-    let invoke_mode = invoke.into();
-    let db = with_env_db(db);
-    let ai = load_ai(db.as_deref());
-    let enrich = enrich || (ai.enrich_scans && ai.configured());
-    let store = open_store(db.clone())?;
-
-    if workspace_request.is_configured() {
-        let mut plan = workspace::load_plan(&workspace_request, Path::new("."), bind, invoke_mode)?;
-        scan_plan_into_store(&plan, &store, enrich, model.as_deref(), &ai)?;
-        plan.db_path = Some(store.path().to_path_buf());
-
-        let mut config = plan.server_config();
-        // The server owns watching now; the flag only disables it.
-        config.watch = !no_watch;
-        return launch::serve_with_browser(config).await;
-    }
-
-    // No target means "browse what is already stored", not "scan the cwd".
-    let Some(target_dir) = target_dir else {
-        let mut config = launch::stored_workspace_config(&store, bind, invoke_mode)?;
-        config.watch = !no_watch;
-        return launch::serve_with_browser(config).await;
-    };
-
-    println!("opening {} ...", target_dir.display());
-    let source = source::resolve(&target_dir, db.as_deref())?;
-    let options = build_options(source.scan_dir.clone(), Vec::new(), Vec::new());
-    scan_into_store(
-        &store,
-        &options,
-        &source.display_root,
-        &source.label,
-        &source.note,
-        enrich,
-        model.as_deref(),
-        &ai,
-    )?;
-    let project_root = fnscope_store::canonical_root(&source.scan_dir)?;
-
-    if source.remote && !no_watch {
-        println!("GitHub source is a snapshot; rerun to refresh it");
-    }
-
-    let mut config = fnscope_server::WorkspaceConfig::single_store_labeled(
-        store.path().to_path_buf(),
-        project_root,
-        source.scan_dir,
-        bind,
-        invoke_mode,
-        source.label,
-        source.display_root,
-        source.note,
-    );
-    // Remote snapshots are never watched; local targets honor --no-watch.
-    config.watch = !no_watch && !source.remote;
-    launch::serve_with_browser(config).await
 }
 
 /// Opens the store named by `--db` (or `FNSCOPE_DB`), or the per-user default.
@@ -3108,6 +3037,7 @@ async fn main() -> Result<()> {
             scope,
             default_scope,
             db,
+            foreground,
         } => {
             let selection = WorkspaceSelection::from_sources(
                 workspace,
@@ -3116,11 +3046,13 @@ async fn main() -> Result<()> {
                 std::env::var("FNSCOPE_WORKSPACE").ok(),
                 std::env::var("FNSCOPE_SCOPE").ok(),
             )?;
-            run_open(
-                target_dir, port, host, no_watch, invoke, enrich, model, selection, db,
+            open::run(
+                target_dir, port, host, no_watch, foreground, invoke, enrich, model, selection, db,
             )
             .await
         }
+        Commands::Daemon { command } => daemon_cli::run_daemon(command).await,
+        Commands::Service { command } => daemon_cli::run_service(command),
         Commands::Projects { db } => run_projects(db),
         Commands::Forget { target_dir, db } => run_forget(target_dir, db),
         Commands::Snapshot { path, db, json } => run_snapshot(path, db, json),

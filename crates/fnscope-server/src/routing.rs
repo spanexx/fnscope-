@@ -413,6 +413,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/invoke", post(invoke))
         .route("/api/invoke/stream", post(invoke_stream))
         .route("/api/assistant", post(assistant_compat))
+        .merge(daemon_status_router())
         .layer(DefaultBodyLimit::max(workspace::MAX_INVOKE_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),

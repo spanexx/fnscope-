@@ -62,6 +62,8 @@ pub(crate) struct AppState {
     /// Per-project serialization for detached post-seal watcher wake cycles.
     pub(crate) watcher_wakes:
         std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per-install daemon bearer token; `None` keeps the embedded server tokenless.
+    pub(crate) auth_token: RwLock<Option<String>>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -127,6 +129,7 @@ impl AppState {
             watcher_presence,
             sessions: Arc::new(session::SessionRuntime::new()),
             watcher_wakes: std::sync::Mutex::new(std::collections::HashMap::new()),
+            auth_token: RwLock::new(None),
         }
     }
 

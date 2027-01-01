@@ -7,6 +7,7 @@ members = [
     "crates/fnscope-agent",
     "crates/fnscope-server",
     "crates/fnscope-cli",
+    "crates/fnscope-daemon",
     "crates/fnscope-store",
 ]
 exclude = ["apps/desktop/src-tauri"]
@@ -56,6 +57,7 @@ fnscope-parser = { path = "crates/fnscope-parser" }
 fnscope-core = { path = "crates/fnscope-core" }
 fnscope-enrich = { path = "crates/fnscope-enrich" }
 fnscope-server = { path = "crates/fnscope-server" }
+fnscope-daemon = { path = "crates/fnscope-daemon" }
 fnscope-store = { path = "crates/fnscope-store" }
 
 [profile.release]

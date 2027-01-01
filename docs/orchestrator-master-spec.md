@@ -349,6 +349,29 @@ Remaining risks (not Wave 1):
 - Watchers: `agent/watcher.rs` (external-edit poller, not the AI watcher), `agent/watchers/*`, `routes/watcher_*`, `crates/fnscope-model/src/watcher_intents.rs`, store `watcher_*`/`findings.rs`.
 - HUD/UI/detached windows: `ui/src/assistant/{LiveOperatorHud.tsx,AssistantProvider.tsx,hud.ts,ActiveSubagents.tsx,sessionViewer.ts,subagentRail.ts,OrchestratorCards.tsx}`, `ui/src/App.tsx`, `ui/src/components/{DetachedWindowStatusBar,MainWindowRouteTabs,GlobalShortcutHost}.tsx`, `ui/src/state/{detachedWindows.ts,useDetachedWindows.ts,panelRecovery.ts,uiState.ts}`, `ui/src/platform/desktop.ts`, `apps/desktop/src-tauri/src/main.rs`.
 - Vision precursor (UI-only): `ui/src/vision/{capture,gate}.ts`, `ui/src/assistant/screenSnapshot.ts`, `agent/ui_bridge*`, `agent/tools/app.rs`.
-- Service target (not implemented): `docs/concepts/persistent-service.md`, `docs/features/persistent-service/{GRILL-persistent-service.txt,PRD-TRD-persistent-service.md,IMPL-persistent-service.md,VERIFY-persistent-service.md}` (`Status: Planned`).
+- Service runtime (Wave 2 implemented): `docs/concepts/persistent-service.md`, `docs/features/persistent-service/{GRILL-persistent-service.txt,PRD-TRD-persistent-service.md,IMPL-persistent-service.md,VERIFY-persistent-service.md}`, `crates/fnscope-daemon/`, contract §69, decision 0013.
 - Existing feature packs relevant to the kernel: `docs/features/assistant-orchestrator-kernel/`, `orchestrator-wave1/`, `session-tree-watchers/`, `watcher-orchestration/`, `watcher-coordination/`, `step-limit-watcher/`, `live-operator-hud/`, `detached-window-status-shortcuts/`, `detachable-implementation-strategy/`, `persistent-service/`.
 - UI-only vs host vision: `ui/src/vision/capture.ts`, `ui/src/assistant/screenSnapshot.ts`, `crates/fnscope-server/src/agent/tools/app.rs`; no OS input/accessibility modules exist.
+
+## 8. Wave 2 delivery update (2027-01-02)
+
+Wave 2 landed the persistent service foundation from the locked `persistent-service` pack:
+
+- `fnscope-daemon` crate: `DaemonConfig`/discovery/lock/token files, `DaemonRuntime` composing
+  the existing store and workspace server, startup recovery (`interrupt_dangling_turns`),
+  graceful shutdown, `DaemonSupervisor` bounded child cleanup/backoff, and `fnscope-daemon`
+  binary.
+- Per-install bearer token auth in the server HTTP guard with `/api/health` pid/schema/uptime
+  fields, authenticated `/api/daemon/status`, and browser cookie bootstrap via `/?token=`.
+- CLI `daemon run` and `service install|uninstall|start|stop|restart|status|logs|doctor`
+  façade with Linux/WSL systemd-user/XDG, Windows Task Scheduler and macOS LaunchAgent
+  adapters; default `fnscope open` attaches/reuses the daemon with `--foreground` embedded
+  fallback; CLI forwarding sends the discovery token.
+- Desktop attaches to a discoverable daemon with `?bridge=sse`; embedded mode remains behind
+  `--embedded`/`FNSCOPE_EMBEDDED`.
+
+Still open for later waves (not claimed as Wave 2): global Orchestrator home/session,
+active/recent project registry and move-in/out state machine, standalone tray/always-on HUD
+and detached assistant window without the main process, daemon-owned watcher coordinator ticks
+beyond existing presence timers, global skill store, worker registry/leases, and failover
+polling/budget enforcement from the Wave 1 clock ledger.

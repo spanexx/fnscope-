@@ -18,6 +18,7 @@ use tauri::{
     AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
 };
 
+mod daemon_attach;
 mod native_menu;
 mod shell;
 mod terminal;
@@ -231,45 +232,49 @@ fn main() {
         .build()
         .expect("fnscope desktop runtime");
 
-    let config = runtime.block_on(async {
-        let store = Store::open_default().context("opening the fnscope store")?;
-        stored_workspace_config(
-            &store,
-            SocketAddr::from(([127, 0, 0, 1], 0)),
-            InvokeMode::Simulate,
-        )
-    });
-    let config = match config {
-        Ok(config) => config,
-        Err(error) => {
-            eprintln!("fnscope could not start: {error}");
-            std::process::exit(1);
-        }
-    };
-
-    // The terminal inherits the process directory, so start it in the default scope.
-    if let Some(scope) = config.scopes.first() {
-        if scope.scan_root.is_dir() {
-            let _ = std::env::set_current_dir(&scope.scan_root);
-        }
-    }
-
-    let server = match runtime.block_on(WorkspaceServer::start(config)) {
-        Ok(server) => server,
-        Err(error) => {
-            eprintln!("fnscope could not start its local server: {error}");
-            std::process::exit(1);
-        }
-    };
-    let url = url::Url::parse(&format!("http://{}", server.addr()))
-        .expect("the bound loopback address is a valid URL");
     let initial_path = shell::existing_arg_path(std::env::args())
         .map(|path| path.to_string_lossy().into_owned())
         .or_else(|| shell::open_path_from_args(std::env::args()));
+    let (url, server) = match daemon_attach::attached_url() {
+        Some(url) => (url, None),
+        None => {
+            let config = runtime.block_on(async {
+                let store = Store::open_default().context("opening the fnscope store")?;
+                stored_workspace_config(
+                    &store,
+                    SocketAddr::from(([127, 0, 0, 1], 0)),
+                    InvokeMode::Simulate,
+                )
+            });
+            let config = match config {
+                Ok(config) => config,
+                Err(error) => {
+                    eprintln!("fnscope could not start: {error}");
+                    std::process::exit(1);
+                }
+            };
+            // The terminal inherits the process directory, so start it in the default scope.
+            if let Some(scope) = config.scopes.first() {
+                if scope.scan_root.is_dir() {
+                    let _ = std::env::set_current_dir(&scope.scan_root);
+                }
+            }
+            let server = match runtime.block_on(WorkspaceServer::start(config)) {
+                Ok(server) => server,
+                Err(error) => {
+                    eprintln!("fnscope could not start its local server: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let url = url::Url::parse(&format!("http://{}", server.addr()))
+                .expect("the bound loopback address is a valid URL");
+            (url, Some(server))
+        }
+    };
 
     let state = DesktopState {
         runtime,
-        server: Mutex::new(Some(server)),
+        server: Mutex::new(server),
         terminal_runs: Mutex::new(HashMap::new()),
         pending_open_path: Mutex::new(initial_path),
     };

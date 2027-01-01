@@ -61,13 +61,17 @@ pub(crate) async fn scopes(State(state): State<Arc<AppState>>) -> Json<workspace
 
 /// Rebuilds the scope registry from the store after an out-of-process scan.
 pub(crate) async fn refresh_workspace(State(state): State<Arc<AppState>>) -> Response {
-    // P4: refresh is a real rescan. Manifest-only boot reloads use the registry
-    // directly; the HTTP route must pick up edits made on disk.
+    // Pick up projects scanned by another process first, then rescan manifests.
+    let registered = match state.registry.refresh_from_store() {
+        Ok(count) => count,
+        Err(message) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+    };
     let coordinator = Arc::clone(&state.rescan);
     let refresh = tokio::task::spawn_blocking(move || coordinator.rescan_all("manual")).await;
     match refresh {
         Ok(Ok(count)) => {
-            Json(json!({ "ok": true, "scopes": count, "rescanned": true })).into_response()
+            Json(json!({ "ok": true, "scopes": count.max(registered), "rescanned": true }))
+                .into_response()
         }
         Ok(Err(message)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
         Err(error) => error_response(

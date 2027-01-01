@@ -129,6 +129,9 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "tool": "fnscope",
         "version": env!("CARGO_PKG_VERSION"),
         "ui_hash": ui_build_hash(),
+        "pid": std::process::id(),
+        "schema": fnscope_store::STORE_SCHEMA_VERSION,
+        "uptimeMs": uptime_ms(),
         "assistant": {
             "configured": configured,
             "agentRuntime": engines.active,

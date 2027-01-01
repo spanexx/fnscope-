@@ -6,8 +6,8 @@ crates/fnscope-agent/src/controller/mod.rs	797	size
 crates/fnscope-agent/src/controller/tests.rs	1529	size
 crates/fnscope-agent/src/flow.rs	1143	size
 crates/fnscope-agent/src/tool.rs	1479	size
-crates/fnscope-cli/src/cli.rs	2124	size
-crates/fnscope-cli/src/main.rs	4655	size
+crates/fnscope-cli/src/cli.rs	2123	size
+crates/fnscope-cli/src/main.rs	4587	size
 crates/fnscope-cli/src/mcp.rs	1995	size
 crates/fnscope-cli/src/source.rs	576	size
 crates/fnscope-cli/src/tool.rs	1422	size

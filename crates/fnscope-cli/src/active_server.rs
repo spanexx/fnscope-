@@ -4,7 +4,9 @@
 //! resolves that file first so a create never starts a second listener and the MCP
 //! loop can reuse the already-running desktop or CLI server.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -66,7 +68,48 @@ pub fn resolve(db: Option<&Path>) -> Option<ActiveServer> {
             return None;
         }
     }
+    remember_daemon_token(server.port, db);
     Some(server)
+}
+
+/// Cache of daemon tokens keyed by loopback port for forwarding calls.
+fn daemon_tokens() -> &'static Mutex<HashMap<u16, String>> {
+    static TOKENS: OnceLock<Mutex<HashMap<u16, String>>> = OnceLock::new();
+    TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Reads and caches the daemon token matching one store/port when present.
+fn remember_daemon_token(port: u16, db: Option<&Path>) {
+    if let Some(token) = fnscope_daemon::discover_token_for_port(port, db) {
+        daemon_tokens()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(port, token);
+    }
+}
+
+/// Returns the bearer token for a daemon URL when the listener came from discovery.
+fn auth_token_for_base(base_url: &str) -> Option<String> {
+    let port: u16 = base_url
+        .rsplit(':')
+        .next()?
+        .split('/')
+        .next()?
+        .parse()
+        .ok()?;
+    if let Some(token) = daemon_tokens()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&port)
+    {
+        return Some(token.clone());
+    }
+    remember_daemon_token(port, crate::env_db().as_deref());
+    daemon_tokens()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&port)
+        .cloned()
 }
 
 /// Health fields a reusable server must match, parsed from `/api/health`.
@@ -115,8 +158,11 @@ pub fn create_remote(
     payload: &serde_json::Value,
 ) -> Result<(String, serde_json::Value)> {
     let url = format!("http://127.0.0.1:{port}/api/workspace/create");
-    let mut response = agent()
-        .post(&url)
+    let mut builder = agent().post(&url);
+    if let Some(token) = auth_token_for_base(&url) {
+        builder = builder.header("authorization", &format!("Bearer {token}"));
+    }
+    let mut response = builder
         .send_json(payload)
         .map_err(|error| anyhow::anyhow!("create request to {url} failed: {error}"))?;
     let status = response.status().as_u16();
@@ -146,8 +192,11 @@ pub fn create_remote(
 /// Asks an active server to refresh its scope registry after an out-of-process write.
 pub fn refresh_remote(port: u16) -> Result<()> {
     let url = format!("http://127.0.0.1:{port}/api/workspace/refresh");
-    let response = agent()
-        .post(&url)
+    let mut builder = agent().post(&url);
+    if let Some(token) = auth_token_for_base(&url) {
+        builder = builder.header("authorization", &format!("Bearer {token}"));
+    }
+    let response = builder
         .send_empty()
         .map_err(|error| anyhow::anyhow!("refresh request to {url} failed: {error}"))?;
     let status = response.status().as_u16();
@@ -209,11 +258,36 @@ fn send_json(
     let url = format!("{}{path_and_query}", base_url.trim_end_matches('/'));
     let fallback = serde_json::Value::Null;
     let payload = body.unwrap_or(&fallback);
+    let auth = auth_token_for_base(base_url).map(|token| format!("Bearer {token}"));
     let mut response = match method {
-        "GET" => agent.get(&url).call(),
-        "POST" => agent.post(&url).send_json(payload),
-        "PUT" => agent.put(&url).send_json(payload),
-        "DELETE" => agent.delete(&url).call(),
+        "GET" => {
+            let mut request = agent.get(&url);
+            if let Some(auth) = &auth {
+                request = request.header("authorization", auth);
+            }
+            request.call()
+        }
+        "POST" => {
+            let mut request = agent.post(&url);
+            if let Some(auth) = &auth {
+                request = request.header("authorization", auth);
+            }
+            request.send_json(payload)
+        }
+        "PUT" => {
+            let mut request = agent.put(&url);
+            if let Some(auth) = &auth {
+                request = request.header("authorization", auth);
+            }
+            request.send_json(payload)
+        }
+        "DELETE" => {
+            let mut request = agent.delete(&url);
+            if let Some(auth) = &auth {
+                request = request.header("authorization", auth);
+            }
+            request.call()
+        }
         other => anyhow::bail!("unsupported HTTP method {other}"),
     }
     .map_err(|error| anyhow::anyhow!("{method} {url} failed: {error}"))?;
@@ -266,8 +340,11 @@ pub fn scope_exists(port: u16, scope_id: &str) -> Option<bool> {
 /// Performs a bounded GET and returns the parsed JSON body for a 200 response.
 pub(crate) fn get_json(port: u16, path_and_query: &str) -> Result<serde_json::Value> {
     let url = format!("http://127.0.0.1:{port}{path_and_query}");
-    let mut response = agent()
-        .get(&url)
+    let mut request = agent().get(&url);
+    if let Some(token) = auth_token_for_base(&format!("http://127.0.0.1:{port}")) {
+        request = request.header("authorization", &format!("Bearer {token}"));
+    }
+    let mut response = request
         .call()
         .map_err(|error| anyhow::anyhow!("request to {url} failed: {error}"))?;
     let status = response.status().as_u16();
