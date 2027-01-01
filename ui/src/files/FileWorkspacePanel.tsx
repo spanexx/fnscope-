@@ -1,6 +1,14 @@
 import React, { useRef, useState } from 'react';
 import { Explorer } from '../explorer';
+import ResizableSeparator from '../components/ResizableSeparator';
+import { useResizableWidth } from '../components/useResizableWidth';
 import type { FnGraph, ScopeDescriptor, ScopeFileEntry } from '../types/index';
+
+const EXPLORER_DEFAULT_WIDTH = 250;
+const EXPLORER_MIN_WIDTH = 200;
+const EXPLORER_MAX_WIDTH = 520;
+const EXPLORER_VIEWPORT_RESERVE = 200;
+const EXPLORER_STORAGE_KEY = 'fnscope.fileWorkspaceExplorerWidth';
 
 interface FileWorkspacePanelProps {
   scope: ScopeDescriptor;
@@ -40,11 +48,19 @@ export default function FileWorkspacePanel({
 }: FileWorkspacePanelProps) {
   const [search, setSearch] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
+  const explorerWidth = useResizableWidth({
+    defaultWidth: EXPLORER_DEFAULT_WIDTH,
+    min: EXPLORER_MIN_WIDTH,
+    max: EXPLORER_MAX_WIDTH,
+    reserve: EXPLORER_VIEWPORT_RESERVE,
+    storageKey: EXPLORER_STORAGE_KEY,
+  });
   return (
     <div className="flex h-full min-h-0 w-full" data-detached-file-workspace>
       <aside
         aria-label="Explorer"
-        className="flex w-[250px] shrink-0 flex-col border-r border-line bg-surface"
+        className="flex w-[250px] min-w-0 shrink-0 flex-col border-r border-line bg-surface"
+        style={{ width: explorerWidth.width, maxWidth: 'calc(100% - 200px)' }}
       >
         <Explorer
           graph={graph}
@@ -70,6 +86,14 @@ export default function FileWorkspacePanel({
           showModeSwitch={false}
         />
       </aside>
+      <ResizableSeparator
+        {...explorerWidth.handlers}
+        label="Resize explorer"
+        value={explorerWidth.width}
+        min={EXPLORER_MIN_WIDTH}
+        max={EXPLORER_MAX_WIDTH}
+        dataAttributes={{ 'data-file-workspace-resizer': 'true' }}
+      />
       <div className="min-w-0 flex-1">{children}</div>
     </div>
   );

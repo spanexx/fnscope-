@@ -11540,6 +11540,80 @@ test('side rail helpers show enabled watchers only and hint scroll direction', a
   assert.deepEqual(scrollEdges(200.5, 100, 300), { up: true, down: false });
 });
 
+test('workspace explorer and assistant rail resizers clamp widths and wire drag/keyboard', async () => {
+  const { clampResizableWidth } = await bundle(
+    'src/components/resizableWidth.ts',
+    'resizable-width'
+  );
+  const bounds = { min: 200, max: 520, reserve: 200 };
+  assert.equal(clampResizableWidth(250, bounds, 1200), 250);
+  assert.equal(clampResizableWidth(80, bounds, 1200), 200);
+  assert.equal(clampResizableWidth(900, bounds, 1200), 520);
+  assert.equal(clampResizableWidth(480, bounds, 600), 400);
+  assert.equal(clampResizableWidth(480, bounds, 300), 200);
+  assert.equal(clampResizableWidth(Number.NaN, bounds, 1200), 200);
+  const railBounds = { min: 200, max: 420, reserve: 280 };
+  assert.equal(clampResizableWidth(236, railBounds, 1440), 236);
+  assert.equal(clampResizableWidth(600, railBounds, 1440), 420);
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const panel = read('src/files/FileWorkspacePanel.tsx');
+  const rail = read('src/assistant/AssistantSideRail.tsx');
+  const railResizer = read('src/assistant/AssistantRailResizer.tsx');
+  const separator = read('src/components/ResizableSeparator.tsx');
+  const hook = read('src/components/useResizableWidth.ts');
+  const css = read('src/input.css');
+
+  assert.match(panel, /data-detached-file-workspace/);
+  assert.match(panel, /aria-label="Explorer"/);
+  assert.match(panel, /data-file-workspace-resizer/);
+  assert.match(panel, /useResizableWidth\(/);
+  assert.match(panel, /EXPLORER_DEFAULT_WIDTH = 250/);
+  assert.match(panel, /EXPLORER_MIN_WIDTH = 200/);
+  assert.match(panel, /EXPLORER_MAX_WIDTH = 520/);
+  assert.match(panel, /maxWidth: 'calc\(100% - 200px\)'/);
+  assert.match(panel, /explorerWidth\.handlers/);
+
+  assert.match(rail, /data-assistant-rail/);
+  assert.match(rail, /aria-label="Assistant side rail"/);
+  assert.match(rail, /w-\[236px\]/);
+  assert.match(rail, /data-rail-tasks/);
+  assert.match(rail, /data-rail-subagents/);
+  assert.match(rail, /data-rail-watchers/);
+  assert.match(rail, /data-rail-blueprint/);
+  assert.match(rail, /useAssistantRailWidth\(/);
+  assert.match(rail, /AssistantRailResizer/);
+  assert.match(rail, /railWidth\.width/);
+
+  assert.match(railResizer, /data-assistant-rail-resizer/);
+  assert.match(railResizer, /ASSISTANT_RAIL_DEFAULT_WIDTH = 236/);
+  assert.match(railResizer, /ASSISTANT_RAIL_MIN_WIDTH = 200/);
+  assert.match(railResizer, /ASSISTANT_RAIL_MAX_WIDTH = 420/);
+  assert.match(railResizer, /fnscope\.assistantSideRailWidth/);
+
+  assert.match(separator, /role="separator"/);
+  assert.match(separator, /aria-orientation="vertical"/);
+  assert.match(separator, /tabIndex=\{0\}/);
+  assert.match(separator, /aria-valuemin=\{min\}/);
+  assert.match(separator, /aria-valuemax=\{max\}/);
+  assert.match(separator, /group-hover:bg-accent/);
+  assert.match(separator, /group-focus-visible:bg-accent/);
+
+  assert.match(hook, /setPointerCapture\?\.\(event\.pointerId\)/);
+  assert.match(hook, /releasePointerCapture\(event\.pointerId\)/);
+  assert.match(hook, /event\.key !== 'ArrowLeft' && event\.key !== 'ArrowRight'/);
+  assert.match(hook, /onDoubleClick/);
+  assert.match(hook, /window\.localStorage\.setItem/);
+  assert.match(hook, /try \{/);
+  assert.match(hook, /catch \{/);
+
+  assert.match(css, /\.ws-sidebar-resizer \{/);
+  assert.match(css, /\.ws-assistant-resizer \{/);
+  assert.match(css, /\.ws-drawer-resizer \{/);
+  assert.match(css, /\.ws-sidebar-resizer:active::after/);
+  assert.match(css, /\.ws-drawer-resizer:active \+ \.ws-drawer/);
+});
+
 test('assistant UI upgrade source keeps the header popover, modal guards and responsive column', () => {
   const read = (relative) => readFileSync(join(root, relative), 'utf8');
   const panel = read('src/assistant/AssistantPanel.tsx');

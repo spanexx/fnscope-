@@ -19,6 +19,7 @@ import {
 } from '../state/polling';
 import type { AgentSessionView, DraftFnRecord, WatcherScopeView } from '../types/index';
 import ActiveSubagents from './ActiveSubagents';
+import AssistantRailResizer, { useAssistantRailWidth } from './AssistantRailResizer';
 import { useAssistant } from './AssistantProvider';
 import { latestTasks } from './scopes';
 import { scrollEdges, watcherRailSummary } from './sideRail';
@@ -140,6 +141,7 @@ export default function AssistantSideRail({
   onOpenWatchers,
 }: AssistantSideRailProps) {
   const { scope, turns, inspection, busy } = useAssistant();
+  const railWidth = useAssistantRailWidth();
   const tasks = useMemo(() => latestTasks(turns), [turns]);
   const [watchers, setWatchers] = useState<WatcherScopeView[]>([]);
   const watcherSummary = useMemo(() => watcherRailSummary(watchers), [watchers]);
@@ -220,11 +222,13 @@ export default function AssistantSideRail({
   const issueCount = inspection?.issues.length ?? null;
 
   return (
-    <aside
-      data-assistant-rail
-      aria-label="Assistant side rail"
-      className="flex h-full w-[236px] shrink-0 flex-col gap-2.5 overflow-y-auto overscroll-contain border-r border-line bg-surface/80 p-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-    >
+    <>
+      <aside
+        data-assistant-rail
+        aria-label="Assistant side rail"
+        style={{ width: railWidth.width, maxWidth: 'calc(100% - 280px)' }}
+        className="flex h-full w-[236px] min-w-0 shrink-0 flex-col gap-2.5 overflow-y-auto overscroll-contain border-r border-line bg-surface/80 p-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
       <section
         data-rail-tasks
         className="flex max-h-[196px] min-h-0 shrink-0 flex-col rounded-xl border border-line bg-panel/70 p-3"
@@ -435,6 +439,8 @@ export default function AssistantSideRail({
               : `${issueCount} issue${issueCount === 1 ? '' : 's'}`}
         </button>
       </section>
-    </aside>
+      </aside>
+      <AssistantRailResizer width={railWidth.width} handlers={railWidth.handlers} />
+    </>
   );
 }

@@ -424,3 +424,17 @@ opensrc entry and IMPL update.
   window produced by the custom `create_panel_window` IPC command while keeping it registered
   for compatibility. App panel windows omit `TopBar`, sidebar, canvas and provenance
   authoritatively; detached API workspace hides duplicate brand/close chrome.
+
+### 2027-01-01 — resizable detached explorer (D-142)
+
+- New shared `components/resizableWidth.ts`, `components/useResizableWidth.ts` and
+  `components/ResizableSeparator.tsx`: viewport-bounded width clamp, pointer-capture drag with
+  ArrowLeft/ArrowRight 24px steps, double-click reset and guarded localStorage persistence.
+- `files/FileWorkspacePanel.tsx` renders `data-file-workspace-resizer` between the Explorer aside
+  and editor: 200–520px bounds, 250px default/reset, 200px viewport reserve,
+  `maxWidth: calc(100% - 200px)`, persisted in `fnscope.fileWorkspaceExplorerWidth`.
+- `input.css` widens `.ws-sidebar-resizer`, `.ws-assistant-resizer` and `.ws-drawer-resizer` to
+  an 8px hit area with a resting hairline and accent hover/focus/active state, keeping every
+  existing class, selector and `:active + .ws-drawer` rule unchanged.
+- Source/unit assertions added in `ui/scripts/test-lib.mjs`; orchestrator verifies UI tests,
+  build, modularity/culture and surface gates.
