@@ -65,3 +65,9 @@ Contract: `docs/contract/rust-api.md` Ã‚Â§61
   `GitBranch` icon; the pending count moved into its `aria-label`/`title` and the visible
   label and count badge were removed. Verification: `npm --prefix ui test` (253 pass),
   `npm --prefix ui run check`, `bash ui/build.sh`.
+- **2027-01-01 — Source Control drawer workspace redesign.** Near-full-width resizable drawer
+  (`92vw` default, up to `98vw`), `DiffViewer` `fill` workspace occupying remaining width and
+  height, hidden native horizontal scrollbar with overlay scroll chevrons, search across
+  blueprints/files, collapsible section headers, clickable History rows revealing the matching
+  artifact or changed file, and `pendingApproval` goal-proposal chips that suppress
+  `Mark reviewed`. Verified by UI tests and local/CI gate recorded after integration.

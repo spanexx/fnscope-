@@ -377,6 +377,8 @@ export interface SourceControlArtifactView {
   diffText?: string;
   source: string;
   reviewedAt?: string;
+  /** Goal proposals wait for approval in the GOAL.md inspector, not the drawer. */
+  pendingApproval?: boolean;
   createdAt: string;
 }
 

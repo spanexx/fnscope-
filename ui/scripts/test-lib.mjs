@@ -586,8 +586,10 @@ const {
 } = await bundle('src/source-control/changeFeed.ts', 'change-feed');
 const {
   artifactRows,
+  filterSourceControl,
   groupChangedFiles,
   historyRows,
+  historySelection,
   initialSelection,
   sourceControlForFile,
   sourceControlModel,
@@ -12215,6 +12217,29 @@ test('source control model groups changed files, artifacts and focuses rows', ()
   assert.equal(initialSelection(model, null).kind, 'artifact');
   assert.equal(historyRows(response).length, 3);
   assert.equal(artifactRows(response.artifacts).length, 2);
+
+  const filtered = filterSourceControl(model, 'schema order');
+  assert.equal(filtered.active, true);
+  assert.equal(filtered.artifacts.length, 1);
+  assert.equal(filtered.artifacts[0].id, 'sca_1');
+  assert.equal(filtered.files.length, 0);
+  const fileMatches = filterSourceControl(model, 'src/order');
+  assert.equal(fileMatches.artifacts.length, 0);
+  assert.equal(fileMatches.files.length, 1);
+  assert.equal(fileMatches.files[0].path, 'src/order.ts');
+  const noMatches = filterSourceControl(model, 'definitely-no-match');
+  assert.equal(noMatches.totalMatches, 0);
+  assert.equal(noMatches.artifacts.length, 0);
+  const history = historyRows(response);
+  const artifactHistory = history.find((row) => row.tone === 'artifact' && row.artifactId === 'sca_1');
+  assert.deepEqual(historySelection(model, artifactHistory), { kind: 'artifact', id: 'sca_1' });
+  const fileHistory = history.find((row) => row.tone === 'file');
+  assert.equal(historySelection(model, fileHistory)?.kind, 'file');
+  const proposed = sourceControlModel({
+    ...response,
+    artifacts: [{ ...response.artifacts[0], pendingApproval: true }],
+  });
+  assert.equal(proposed.artifacts[0].pendingApproval, true);
 });
 
 test('diff model parses unified rows, split pairing and hunk counts', () => {
@@ -12339,6 +12364,21 @@ test('source control drawer, trigger and popover wire scroll and status bar', ()
   assert.match(drawer, /data-source-control-resizer/);
   assert.match(drawer, /useDrawerResize/);
   assert.match(drawer, /data-source-control-review-file/);
+  assert.match(drawer, /SourceControlNav/);
+  assert.match(drawer, /SourceControlHistory/);
+  assert.match(drawer, /data-source-control-approval-header/);
+  assert.match(drawer, /fill\s/);
+  const nav = read('src/source-control/SourceControlNav.tsx');
+  const historyList = read('src/source-control/SourceControlHistory.tsx');
+  assert.match(nav, /data-source-control-search/);
+  assert.match(nav, /data-source-control-section=\{section\}/);
+  assert.match(nav, /aria-expanded=\{open\}/);
+  assert.match(nav, /data-source-control-search-empty/);
+  assert.match(historyList, /data-source-control-history-row/);
+  assert.match(viewer, /data-diff-scroll-left/);
+  assert.match(viewer, /data-diff-scroll-right/);
+  assert.match(viewer, /scrollbar-width:none/);
+  assert.match(viewer, /fill\?: boolean/);
   assert.match(resize, /pointermove/);
   assert.match(resize, /startX - event\.clientX|startX - /);
   assert.match(resize, /aria|ArrowLeft/);

@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { buildSplitRows, diffStats, type DiffRow } from './diffModel';
 
 interface DiffViewerProps {
@@ -12,6 +13,8 @@ interface DiffViewerProps {
   maxHeightClass?: string;
   /** Optional websocket-like marker for tests. */
   testId?: string;
+  /** Fill the host pane's remaining width and height instead of using maxHeightClass. */
+  fill?: boolean;
 }
 
 function rowTone(row: DiffRow): string {
@@ -92,47 +95,124 @@ function SplitRows({ rows }: { rows: DiffRow[] }) {
   );
 }
 
-/** Scrollable diff body with a visible slim scrollbar and a bottom fade hint. */
+/**
+ * Scrollable diff body with hidden native horizontal scrollbar, overlay
+ * edge-scroll arrows and a bottom fade hint. `fill` grows into the host pane.
+ */
 export default function DiffViewer({
   diffText,
   view = 'unified',
   emptyText = 'No diff stored for this change.',
   maxHeightClass = 'max-h-[min(46vh,300px)]',
   testId,
+  fill = false,
 }: DiffViewerProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [moreBelow, setMoreBelow] = useState(false);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
   const stats = diffStats(diffText);
 
-  const measure = () => {
+  const measure = useCallback(() => {
     const node = scrollRef.current;
     if (!node) return;
-    setMoreBelow(node.scrollHeight > node.clientHeight + 4 && node.scrollTop + node.clientHeight < node.scrollHeight - 4);
-  };
+    setMoreBelow(
+      node.scrollHeight > node.clientHeight + 4 &&
+        node.scrollTop + node.clientHeight < node.scrollHeight - 4
+    );
+    setCanLeft(node.scrollLeft > 2);
+    setCanRight(node.scrollLeft + node.clientWidth < node.scrollWidth - 2);
+  }, []);
 
   useEffect(() => {
     measure();
     const node = scrollRef.current;
     if (!node) return undefined;
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [diffText, view]);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure);
+      observer.observe(node);
+      if (node.firstElementChild) observer.observe(node.firstElementChild);
+    }
+    const frame =
+      typeof requestAnimationFrame === 'function' ? requestAnimationFrame(measure) : null;
+    return () => {
+      window.removeEventListener('resize', measure);
+      observer?.disconnect();
+      if (frame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame);
+      }
+    };
+  }, [diffText, view, fill, measure]);
+
+  const scrollByDirection = (direction: -1 | 1) => {
+    const node = scrollRef.current;
+    if (!node) return;
+    const step = Math.max(120, Math.round(node.clientWidth * 0.6));
+    if (typeof node.scrollBy === 'function') {
+      node.scrollBy({ left: direction * step, behavior: 'smooth' });
+    } else {
+      node.scrollLeft += direction * step;
+    }
+  };
 
   if (!stats.rows.length) {
-    return <p className="p-3 font-mono text-[11px] text-faint">{emptyText}</p>;
+    return (
+      <p
+        className={
+          fill
+            ? 'mt-2 flex min-h-0 flex-1 items-start rounded-lg border border-line bg-bg/60 p-3 font-mono text-[11px] text-faint'
+            : 'p-3 font-mono text-[11px] text-faint'
+        }
+      >
+        {emptyText}
+      </p>
+    );
   }
 
   return (
-    <div className="relative mt-2 overflow-hidden rounded-lg border border-line bg-bg/60">
+    <div
+      className={`relative mt-2 overflow-hidden rounded-lg border border-line bg-bg/60 ${
+        fill ? 'flex min-h-0 min-w-0 flex-1 flex-col' : ''
+      }`}
+    >
       <div
         ref={scrollRef}
         data-diff-scroll={testId || 'diff'}
+        data-source-control-diff={testId === 'source-control-diff' ? 'true' : undefined}
         data-diff-view={view}
         onScroll={measure}
-        className={`${maxHeightClass} overflow-y-auto overflow-x-auto overscroll-contain [scrollbar-color:rgb(var(--line-strong))_transparent] [scrollbar-width:thin]`}
+        className={`${
+          fill ? 'min-h-0 flex-1' : maxHeightClass
+        } overflow-y-auto overflow-x-auto overscroll-contain [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden`}
       >
         {view === 'split' ? <SplitRows rows={stats.rows} /> : <UnifiedRows rows={stats.rows} />}
       </div>
+      {canLeft ? (
+        <button
+          type="button"
+          data-diff-scroll-left
+          aria-label="Scroll diff left"
+          title="Scroll diff left"
+          onClick={() => scrollByDirection(-1)}
+          className="absolute left-1 top-1/2 z-10 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full border border-line-strong bg-surface/95 text-ink shadow-lg backdrop-blur transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+        </button>
+      ) : null}
+      {canRight ? (
+        <button
+          type="button"
+          data-diff-scroll-right
+          aria-label="Scroll diff right"
+          title="Scroll diff right"
+          onClick={() => scrollByDirection(1)}
+          className="absolute right-1 top-1/2 z-10 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full border border-line-strong bg-surface/95 text-ink shadow-lg backdrop-blur transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+        </button>
+      ) : null}
       {moreBelow ? (
         <div
           data-diff-fade

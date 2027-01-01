@@ -37,6 +37,8 @@ export interface ChangedArtifactRow {
   diffText?: string;
   source: string;
   reviewedAt?: string;
+  /** Goal proposal waiting on approval in the GOAL.md inspector. */
+  pendingApproval?: boolean;
   createdAt: string;
   typeChip: string;
 }
@@ -126,9 +128,78 @@ export function artifactRows(artifacts: SourceControlArtifactView[]): ChangedArt
     ...(artifact.diffText ? { diffText: artifact.diffText } : {}),
     source: artifact.source,
     ...(artifact.reviewedAt ? { reviewedAt: artifact.reviewedAt } : {}),
+    ...(artifact.pendingApproval ? { pendingApproval: true } : {}),
     createdAt: artifact.createdAt,
     typeChip: 'blueprint change',
   }));
+}
+
+/** Case-insensitive, all-token search across changed blueprints and files. */
+export interface SourceControlFilter {
+  artifacts: ChangedArtifactRow[];
+  files: ChangedFileRow[];
+  active: boolean;
+  totalMatches: number;
+}
+
+function rowMatches(tokens: string[], haystack: string): boolean {
+  const lower = haystack.toLowerCase();
+  return tokens.every((token) => lower.includes(token));
+}
+
+/** Narrow the left-hand lists by path, title, function names or diff text. */
+export function filterSourceControl(
+  model: SourceControlModel,
+  rawQuery: string
+): SourceControlFilter {
+  const tokens = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) {
+    return {
+      artifacts: model.artifacts,
+      files: model.files,
+      active: false,
+      totalMatches: model.artifacts.length + model.files.length,
+    };
+  }
+  const artifacts = model.artifacts.filter((row) =>
+    rowMatches(
+      tokens,
+      [
+        row.id,
+        row.artifactId,
+        row.kind,
+        row.title,
+        row.subtitle,
+        row.source,
+        row.diffText ?? '',
+      ].join('\n')
+    )
+  );
+  const files = model.files.filter((row) =>
+    rowMatches(
+      tokens,
+      [
+        row.path,
+        row.title,
+        row.subtitle,
+        row.source,
+        row.diffText ?? '',
+        ...row.rows.flatMap((change) => [
+          change.functionName,
+          change.functionId,
+          change.changeKind,
+          change.filePath,
+          change.diffText ?? '',
+        ]),
+      ].join('\n')
+    )
+  );
+  return {
+    artifacts,
+    files,
+    active: true,
+    totalMatches: artifacts.length + files.length,
+  };
 }
 
 /** Derive counts from rows when an older server omits the counts block. */
@@ -223,17 +294,33 @@ export interface HistoryRow {
   detail: string;
   createdAt: string;
   tone: 'file' | 'artifact';
+  /** Artifact row id so history can jump straight to its diff. */
+  artifactId?: string;
+  /** Paths touched by a rescan event, used to find the matching changed file row. */
+  filePaths?: string[];
+  /** Function ids touched by a rescan event, as a fallback file match. */
+  functionIds?: string[];
 }
 
 export function historyRows(response: SourceControlResponse): HistoryRow[] {
   const rows: HistoryRow[] = [];
   for (const event of response.events) {
+    const changedPaths = event.changedPaths ?? [];
+    const pathSet = new Set<string>(changedPaths);
+    const functionSet = new Set<string>();
+    for (const change of response.changes) {
+      if (change.eventId !== event.id) continue;
+      if (change.filePath) pathSet.add(change.filePath);
+      if (change.functionId) functionSet.add(change.functionId);
+    }
     rows.push({
       id: `event-${event.id}`,
       title: `${event.source} rescan · r${event.revision}`,
-      detail: `${event.changedPaths.length} file${event.changedPaths.length === 1 ? '' : 's'} · +${event.addedCount} ~${event.modifiedCount} −${event.removedCount}`,
+      detail: `${changedPaths.length} file${changedPaths.length === 1 ? '' : 's'} · +${event.addedCount} ~${event.modifiedCount} −${event.removedCount}`,
       createdAt: event.createdAt,
       tone: 'file',
+      ...(pathSet.size ? { filePaths: Array.from(pathSet) } : {}),
+      ...(functionSet.size ? { functionIds: Array.from(functionSet) } : {}),
     });
   }
   for (const artifact of response.artifacts) {
@@ -243,7 +330,30 @@ export function historyRows(response: SourceControlResponse): HistoryRow[] {
       detail: `${artifact.changeKind} · ${artifact.subtitle}`,
       createdAt: artifact.createdAt,
       tone: 'artifact',
+      artifactId: artifact.id,
     });
   }
   return rows.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+}
+
+/** Resolve which current-changes row a history entry should open, if any. */
+export function historySelection(
+  model: SourceControlModel,
+  row: HistoryRow
+): SourceControlFocus | null {
+  if (row.tone === 'artifact' && row.artifactId) {
+    const match = model.artifacts.find(
+      (entry) => entry.id === row.artifactId || entry.artifactId === row.artifactId
+    );
+    return match ? { kind: 'artifact', id: match.id } : null;
+  }
+  if (row.tone !== 'file') return null;
+  const paths = (row.filePaths ?? []).map(normalizedPath);
+  const byPath = model.files.find((file) => paths.includes(normalizedPath(file.path)));
+  if (byPath) return { kind: 'file', id: byPath.id };
+  const ids = row.functionIds ?? [];
+  const byFunction = model.files.find((file) =>
+    file.rows.some((change) => ids.includes(change.functionId))
+  );
+  return byFunction ? { kind: 'file', id: byFunction.id } : null;
 }
