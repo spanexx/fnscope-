@@ -39,7 +39,7 @@ The source prompt's Era B accessibility line is completed as: **per-app allow/de
 | --- | --- | --- |
 | Managed background OS service housing the global Orchestrator | `NOT PRESENT` | The server lives in the CLI process (`fnscope open`) or inside the Tauri process (`WorkspaceServer::start` in `apps/desktop/src-tauri/src/main.rs`). There is no `crates/fnscope-daemon`, no `fnscope service` CLI group and no autostart installer. `docs/features/persistent-service/PRD-TRD-persistent-service.md` is explicitly `Status: Planned`. |
 | Temporal clock and receipts ledger | `NOT PRESENT` | Only scattered row timestamps (`turns`, `assistant_messages`, `watcher_claims`, `watcher_scope_state`, `durability_journal`, etc.) and a UTC date string in the prompt footer exist. There is no clock/receipts service, no `last_edit`/`last_test_pass`/`last_watcher_nudge`/`last_user_input`/`last_worker_run` API, and no cadence/budget ledger. |
-| Global vs workspace skill resolution | Workspace part `BUILT`; global part `NOT PRESENT` | Workspace skills and strategy are project-local and materialized on disk. There is no user-global skill directory, no promotion flow and no global/project conflict precedence. |
+| Global vs workspace skill resolution | `BUILT` (Wave 3, schema 40) | Project `.agents/skills` plus user-global `<store-dir>/skills`, `global_skills`/`skill_promotions` tables, propose/approve/reject promotion gate, project > global > builtin precedence with conflict provenance and Plan UI panel (contract §70, decision 0014). Per-worker skill mix remains Wave 4. |
 | Project-scoped read-only Watchers | `BUILT` with gaps | Real watcher profiles, per-project enablement, deterministic checks, read-only engine turns, verdict parsing, countdown/auto-continue, durable claims, coordination and UI panels exist. They require a stored project scope and the running workspace server; countdown presence is in memory. |
 | Multi-instance specialist Workers with their own sub-agents | `PARTIAL` / `NOT PRESENT` | Built-in `agent.spawn/send/inspect/compact/close` provides generic durable `explore|plan|build` sub-agents; they can run concurrently and accept queued follow-ups. There is no specialist profile/registry/scorecard, no per-worker skill mix, no per-worker engine/model enforcement, no worker lease/worktree locking, no pause primitive, and nested spawning is blocked by the scope-id rule. Workers do not own sub-agents. |
 | Lightweight closed-circle HUD + detached window | `PARTIAL` | In-app Live Operator HUD exists and can pop the Assistant panel into a Tauri secondary window. It requires a project scope, defaults off, is not an OS-level always-on-top/tray surface, and cannot exist when the fnscope desktop/CLI process is not running. |
@@ -154,10 +154,13 @@ Workspace skills and strategy: `BUILT`.
 - Archive lifecycle: replacing/detaching a manifest archives displaced custom skills by writing the hidden `.fnscope-archived` marker inside their folder and setting `skills.archived = 1`; files and SQLite rows are preserved, excluded from active lists/routing/validation, inspectable and explicitly deletable; removing the marker unarchives on reconcile; built-ins never archive. Contract section 66; routes include `GET/PUT/DELETE /api/scopes/{id}/strategy`, `POST .../strategy/validate`, `GET .../skills/archived`, `/api/strategies`.
 - Plan routing validates that a plan skill resolves to an active route or `supporting_skills`; legacy routeless strategies keep older allowance.
 
-Global skills: `NOT PRESENT`.
+Global skills: `BUILT` (Wave 3, schema 40).
 
-- No user-global skill directory, no global skill store table, no merge/precedence layer between global and workspace skills, no provenance conflict UI, and no promotion gate that proposes promoting a workspace skill to global.
-- No per-worker assignment of a global+workspace skill mix (`agent.spawn` only takes description/prompt/subagentType/model/thinking, and the worker inherits the parent's runtime context/system rather than resolving a skill set).
+- User-global skills live beside the per-user store at `<store-dir>/skills/<slug>/SKILL.md` with `global_skills` rows; reconcile adopts disk edits and prunes deleted folders; global CRUD routes are separate from project skill routes (contract §70).
+- Promotion gate: `POST /api/scopes/{id}/skills/{skill_id}/promote` snapshots an active project skill into a `proposed` `skill_promotions` row; explicit `POST /api/skill-promotions/{id}/approve|reject` decides it. Approval writes/updates the global skill with `sourceProjectRoot`/`sourceSkillId` provenance and refuses a different-source same-name/slug conflict; no agent tool can approve.
+- Precedence: project > global > builtin by folder slug; `GET /api/scopes/{id}/effective-skills` returns winning entries with `source`, `shadows` and conflict rows (`winnerSource/winnerId/shadowedSource/shadowedId`); `list_skills`, `get_skill`, active skill resolution, strategy bindings, `skill.list` and goal context include global skills.
+- UI: `GlobalSkillsPanel` in the Plan tab lists effective sources, conflicts, Promote actions and pending promotion Approve/Reject controls.
+- Still missing (Wave 4): per-worker assignment of a global+workspace skill mix (`agent.spawn` only takes description/prompt/subagentType/model/thinking, and the worker inherits the parent's runtime context/system rather than resolving a skill set).
 
 ### D. Workers (Orchestrator-managed specialists)
 
@@ -303,7 +306,7 @@ Source requirements that must remain in the design (all unbuilt):
 | Global Orchestrator state | Project registry/scopes; per-project main sessions; store is one DB | Global Orchestrator session/coordinator, global home, active/recent project registry, cross-project worker overview, move-in/move-out state machine |
 | HUD / detached window | `LiveOperatorHud.tsx` + `AssistantProvider`; Tauri panel windows; route tabs/status bar/shortcuts | Always-on closed-circle HUD independent of app process; no-project HUD; HUD expand-to-own-detached-window; tray/always-on-top; standalone window without main workspace |
 | Clock / receipts | Wave 1 schema 39 `work_receipts` + `cadence_counters`, read-only `ClockSnapshot`, prompt clock section, `clock.get`, receipt hooks; row timestamps; UTC date in prompt footer; usage/duration fields; token ceilings/step caps | Daemon uptime/temporal service, global cost/usage accounting, budget enforcement loop, receipt UI/routes |
-| Skills / strategy | Project `.agents/skills`, `.agents/strategy.yaml`, bundled builtins, legacy JSON, archive marker/DB state, validation/routing/API/UI | User-global skills, promotion gate, global-vs-project precedence/provenance, per-worker skill mix |
+| Skills / strategy | Project `.agents/skills`, `.agents/strategy.yaml`, bundled builtins, legacy JSON, archive marker/DB state, validation/routing/API/UI; Wave 3 user-global skills, promotion gate, precedence/provenance/UI (schema 40) | Per-worker skill mix (Wave 4) |
 | Workers | Durable built-in `agent.spawn/send/inspect/compact/close`, `subagent_messages`, multiple concurrent workers, OpenCode task children, read-only viewer | Worker registry/specialist profiles, engine/model/thinking enforcement, per-worker tools/isolation/lease/concurrency cap, scorecard/retry/cost metrics, pause, reactive wait, nested worker sub-agents, independent worker history, worktree/branch locking |
 | Sub-agents | Child sessions, `read_only`/`supervised` modes, server-side POST rejection, ActiveSubagents rail, session viewer, OpenCode child forwarding/cancel cascade | Nested sub-agents inside built-in workers; uniform parentage across engines; per-child skills/tool policy/model/history; per-worker orchestration |
 | Watchers | Profiles, per-project enablement, deterministic checks, read-only engines/allowlist, verdict parser, modes `nudge/auto_continue/audit_only`, countdown, claims/fencing/freshness/dedupe/halt veto, manual/chat, compact UI | daemon-owned durable countdown service, event-predicate triggers beyond final seal/manual/chat, global/goal watchers, clock/receipt integration, explicit worker-spawn denial invariant, persistent-service restart behavior |
@@ -333,7 +336,7 @@ Remaining risks (not Wave 1):
 4. **No inbound auth for a service/daemon.** Current HTTP has Host/Origin/site checks only; no per-install bearer token/ACL/authenticated SSE/daemon discovery handshake. `server.json` is a forwarding hint. Wave 2 prerequisite.
 5. **HUD/detached windows are app-bound.** `LiveOperatorHud` requires a project and defaults off; expand opens the drawer; Tauri panel windows share the desktop process; closing app/CLI stops the server. No tray/always-on-top/standalone HUD (Wave 2).
 6. **Global Orchestrator service and global home remain absent.** No `fnscope-daemon`, service installer, autostart, global project/worker overview, global session or move-in/out state (Wave 2; service docs still `Status: Planned`).
-7. **Global skills/worker registry/leases remain absent.** No user-global skill store, promotion gate, conflict precedence, per-worker skill mix, specialist profile/scorecard, concurrency cap or worktree lease (Waves 3-4).
+7. **Worker registry/leases and per-worker skill mix remain absent.** Wave 3 added the user-global skill store, promotion gate and conflict precedence (contract §70); per-worker skill mix, specialist profile/scorecard, concurrency cap and worktree lease remain Wave 4.
 8. **Store is one per-OS-user SQLite DB (schema 39, 59 tables).** New `work_receipts`/`cadence_counters` are cleaned for canonical and derived project keys on forget; global rows remain. Windows and WSL keep separate stores unless `FNSCOPE_DB` points both at one file.
 9. **Recovery/leave-behind risk on process exit remains.** Desktop shuts the in-process server down on `RunEvent::Exit`; CLI owns the server in its terminal process. Only SQLite rows/claims survive; no daemon supervisor yet.
 10. **Era B detailed accessibility policy still needs a contract.** Per-app allow/deny lists are the locked boundary, but matching rules, revocation, audit, consent tiers, preemption and kill-switch details require the remainder of the Era B specification before Wave 6.
@@ -375,3 +378,19 @@ active/recent project registry and move-in/out state machine, standalone tray/al
 and detached assistant window without the main process, daemon-owned watcher coordinator ticks
 beyond existing presence timers, global skill store, worker registry/leases, and failover
 polling/budget enforcement from the Wave 1 clock ledger.
+
+## 9. Wave 3 delivery update (2027-01-02)
+
+Wave 3 resolves the global vs workspace skill gap in schema 40 (contract §70, decision 0014):
+
+- `global_skills` + `skill_promotions` tables and `<store-dir>/skills/<slug>/SKILL.md` user-global
+  files with reconciliation, CRUD and provenance;
+- effective resolution builtin < global < project with `EffectiveSkills` conflict provenance;
+  `list_skills`/`get_skill`/active skill/strategy bindings/`skill.list`/goal context include globals;
+- explicit propose/approve/reject promotion gate (no agent approval; conflicts refused);
+- additive global CRUD, promotion and effective-skills HTTP routes plus the Plan-tab
+  `GlobalSkillsPanel` showing sources, conflicts and pending approvals.
+
+Next wave: Wave 4 worker registry, independent worker sessions, leases/worktree locking and
+per-worker global+workspace skill mix; Wave 5 watcher cadence/budget enforcement from the Wave 1
+clock ledger.

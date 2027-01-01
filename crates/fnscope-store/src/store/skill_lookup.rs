@@ -7,6 +7,8 @@ use anyhow::Result;
 use fnscope_model::{builtin_skill, is_builtin_skill_id, skill_folder_slug};
 use rusqlite::{params, Connection};
 
+use super::global_skills::find_global_skill_in;
+
 /// Loads custom project skill rows, optionally filtering archived state.
 pub(crate) fn skill_rows_in(
     connection: &Connection,
@@ -88,7 +90,15 @@ pub(crate) fn find_skill_in(
     if include_builtin && is_builtin_skill_id(reference) {
         return Ok(builtin_skill(reference));
     }
-    find_custom_skill_in(connection, project_id, reference, allow_archived)
+    if let Some(project_skill) =
+        find_custom_skill_in(connection, project_id, reference, allow_archived)?
+    {
+        return Ok(Some(project_skill));
+    }
+    if let Some(global) = find_global_skill_in(connection, reference)? {
+        return Ok(Some(global));
+    }
+    Ok(None)
 }
 
 /// Resolves a reference to the active skill id (builtin id or custom row id).

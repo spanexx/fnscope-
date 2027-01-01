@@ -196,6 +196,7 @@ impl Store {
         present: bool,
     ) -> Result<StrategyManifestStatus> {
         let rows = self.active_custom_rows(root)?;
+        let global_rows = self.list_global_skills()?;
         let mut resolved_skills = Vec::new();
         let mut missing_skills = Vec::new();
         for slug in manifest.referenced_skills() {
@@ -225,6 +226,24 @@ impl Store {
                     skill_id: skill.id.clone(),
                     name: skill.name.clone(),
                     source: "project".to_owned(),
+                    available: true,
+                });
+                continue;
+            }
+            if let Some(skill) = global_rows.iter().find(|skill| {
+                let candidate = SkillRecord {
+                    id: skill.id.clone(),
+                    name: skill.name.clone(),
+                    builtin: false,
+                    ..SkillRecord::default()
+                };
+                skill_folder_slug(&candidate) == slug
+            }) {
+                resolved_skills.push(StrategySkillBinding {
+                    slug,
+                    skill_id: skill.id.clone(),
+                    name: skill.name.clone(),
+                    source: "global".to_owned(),
                     available: true,
                 });
                 continue;

@@ -1,0 +1,67 @@
+Status: Locked
+Date: 2027-01-02
+Decisions by: agent (delegated by user, 2027-01-02)
+Pack: orchestrator-wave3-skills
+Scope: Wave 3 global vs workspace skill resolution — user-global skill store (schema 40),
+promotion gate, provenance/conflict precedence and the Plan UI panel.
+
+SOURCE
+User prompt: "wave 3 go" after Wave 1/2 merged and installed; orchestrator master spec
+docs/orchestrator-master-spec.md:42,157-160,306,336 lists global skills and promotion gate as
+the Wave 3 gap: "No user-global skill directory, no global skill store table, no merge/precedence
+layer between global and workspace skills, no provenance conflict UI, and no promotion gate that
+proposes promoting a workspace skill to global."
+
+DECISIONS
+
+[agent decision] D1. User-global skills live beside the per-user store and in schema 40 tables.
+A: add `global_skills` and `skill_promotions` tables (STORE_SCHEMA_VERSION = 40); materialize each
+global skill at `<store-dir>/skills/<slug>/SKILL.md` with the existing SKILL.md frontmatter/body
+format, reconcile disk edits and prune deleted folders; global CRUD uses `gskill_<hex>` ids and
+writes/removes only that folder. Built-in ids/slugs and `fnscope-*` names stay reserved.
+WHY: one per-user store already defines the user's data directory; keeping files beside it makes
+global skills file-editable like project `.agents/skills` while avoiding schema changes to the
+existing project `skills` table.
+SOURCE: docs/orchestrator-master-spec.md:146-160; store schema.sql skills table; Wave 2 data path.
+
+[agent decision] D2. Effective resolution is project > global > builtin by folder slug.
+A: `Store::effective_skills(root) -> EffectiveSkills { skills, conflicts }` emits builtins, then
+non-shadowed globals with `source: "global"` and promotion provenance, then project skills with
+`source: "project"`; a project skill with the same folder slug shadows the global skill and records
+a `SkillConflict { slug, winnerSource: "project", winnerId, shadowedSource: "global",
+shadowedId }`. `list_skills` and `get_skill` include global rows (project wins on lookup); active
+skill state accepts a global id; strategy manifest skill bindings resolve globals with
+`source: "global"`. Built-ins remain immutable and never shadowed.
+WHY: precedence must be deterministic and visible; keeping the existing project list shape additive
+lets the UI, agent skill.list and goal context keep working while exposing provenance on the
+effective route.
+SOURCE: docs/orchestrator-master-spec.md:159; skill_lookup.rs; strategy_manifest_store.rs.
+
+[agent decision] D3. Promotion is a two-step explicit user gate.
+A: `Store::propose_skill_promotion(root, skillId)` snapshots an active project skill into a
+`proposed` `skill_promotions` row (idempotent while proposed); `approve_skill_promotion` writes or
+updates the global skill only when its provenance matches (or no global exists), records
+`source_project_root`/`source_skill_id`, and marks the proposal `approved`;
+`reject_skill_promotion` marks it `rejected` without touching globals. Proposals are exposed by
+`GET /api/skill-promotions` and scope-scoped `POST /api/scopes/{id}/skills/{skill_id}/promote`,
+approval/rejection only by user HTTP routes; no agent tool can approve a promotion.
+WHY: promoting project instructions into the global store must stay human-gated and auditable;
+same-slug conflicts from a different source fail rather than silently overwriting global text.
+SOURCE: docs/orchestrator-master-spec.md:159; existing goals/skills user-only mutation routes.
+
+[agent decision] D4. Expose global CRUD, promotions and effective provenance over HTTP and mount
+the skill panel in the Plan workspace.
+A: additive routes: `GET/POST /api/skills/global`, `PUT/DELETE /api/skills/global/{id}`,
+`GET /api/skill-promotions?status=`, `POST /api/scopes/{id}/skills/{skill_id}/promote`,
+`POST /api/skill-promotions/{id}/approve|reject`, `GET /api/scopes/{id}/effective-skills`.
+UI `GlobalSkillsPanel` in `PlanTab` lists effective skills with source badges, conflict warnings,
+project-skill Promote buttons and pending Approve/Reject controls.
+WHY: operators need to see which version wins before approving global changes; the Plan tab is
+the existing skill/strategy surface and the panel stays under the modularity cap.
+SOURCE: docs/orchestrator-master-spec.md:159; ui/src/goals/PlanTab.tsx.
+
+NON-GOALS (Wave 3)
+- No per-worker skill mix or worker registry/leases (Wave 4).
+- No global strategy manifests or cross-machine sync.
+- No automatic promotion/update of project skills from globals; project files remain authoritative
+  for their own scope.

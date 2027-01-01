@@ -4743,3 +4743,46 @@ schema 39 stay unchanged.
   tokenized browser URL; `--foreground`/`FNSCOPE_EMBEDDED=1` keep the single-process server.
   The Tauri desktop attaches to a discoverable daemon with `?bridge=sse` (HTTP
   acknowledgement) unless `--embedded`/`FNSCOPE_EMBEDDED` is set.
+
+## 70. Global vs workspace skill resolution (Wave 3, schema 40)
+
+Additive store/HTTP/UI surface; project `.agents/skills/<slug>/SKILL.md` ownership and schema 39
+fields stay unchanged.
+
+### Store (schema 40)
+
+- New `global_skills(id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL, source_project_root TEXT NOT NULL DEFAULT '',
+  source_skill_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`
+  and `skill_promotions(id TEXT PRIMARY KEY, project_root TEXT NOT NULL,
+  source_skill_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'proposed', created_at TEXT NOT NULL,
+  resolved_at TEXT, resolved_global_skill_id TEXT)`. `STORE_SCHEMA_VERSION = 40`.
+- Global skill files materialize at `<store-parent>/skills/<slug>/SKILL.md`; disk edits/added
+  folders reconcile into rows and deleted folders prune. `Store::{global_skills_dir,
+  list_global_skills, get_global_skill, create_global_skill, update_global_skill,
+  delete_global_skill, reconcile_global_skill_files}` expose CRUD; built-in and `fnscope-*` names
+  are reserved; ids are `gskill_<hex>`.
+- Store types (camelCase JSON): `EffectiveSkill { ...SkillRecord, source: "builtin"|"global"|
+  "project", shadows: string[], sourceProjectRoot?, sourceSkillId? }`,
+  `SkillConflict { slug, winnerSource, winnerId, shadowedSource, shadowedId }`,
+  `EffectiveSkills { skills, conflicts }`, `SkillPromotion { id, projectRoot, sourceSkillId, name,
+  description, instructions, status, createdAt, resolvedAt?, resolvedGlobalSkillId? }`.
+- `Store::effective_skills(root)` merges by folder slug with precedence project > global >
+  built-in; project shadows same-slug global and records a conflict, winner once. `list_skills`
+  and `get_skill` include globals, active-skill resolution accepts a global id, and strategy
+  manifest skill bindings resolve global slugs with `source: "global"`.
+- Promotion gate: `propose_skill_promotion(root, skill_id)` snapshots an active project skill into
+  a `proposed` row (idempotent while pending); `approve_skill_promotion(id)` creates/updates the
+  global skill with `source_project_root`/`source_skill_id` provenance and rejects a different-
+  source same-name/slug conflict; `reject_skill_promotion(id)` marks `rejected` without writes;
+  `list_skill_promotions(status)`/`get_skill_promotion(id)` read proposals. No agent tool approves.
+
+### HTTP and UI surface
+
+- `GET/POST /api/skills/global`, `PUT/DELETE /api/skills/global/{id}` (global skill CRUD).
+- `GET /api/skill-promotions?status=`, `POST /api/scopes/{id}/skills/{skill_id}/promote`,
+  `POST /api/skill-promotions/{promotion_id}/approve|reject`.
+- `GET /api/scopes/{id}/effective-skills` returns `{ skills: EffectiveSkill[], conflicts:
+  SkillConflict[] }` and powers the Plan-tab `GlobalSkillsPanel` (source badges, conflict warnings,
+  Promote on project skills, pending Approve/Reject).

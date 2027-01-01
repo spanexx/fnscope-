@@ -58,6 +58,10 @@ const {
   STARTER_STRATEGY_ID,
 } = await bundle('src/goals/strategies.ts', 'strategies');
 const { saveStrategyManifest } = await bundle('src/goals/strategyApi.ts', 'strategy-api');
+const { normalizeEffectiveSkills, normalizeSkillPromotions, skillSourceLabel } = await bundle(
+  'src/goals/globalSkills.ts',
+  'global-skills'
+);
 const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
   'src/types/typeLinks.ts',
   'type-links'
@@ -7111,6 +7115,33 @@ test('UiBridgeClient honors bridge=sse for daemon-attached desktop windows', () 
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   }
+});
+
+test('global skills normalize provenance, conflicts and promotion proposals', () => {
+  const effective = normalizeEffectiveSkills({
+    skills: [
+      { id: 'g1', name: 'Review', source: 'global', shadows: [], sourceProjectRoot: '/repo' },
+      { id: 'p1', name: 'Review', source: 'project', shadows: ['global'] },
+    ],
+    conflicts: [
+      {
+        slug: 'review',
+        winnerSource: 'project',
+        winnerId: 'p1',
+        shadowedSource: 'global',
+        shadowedId: 'g1',
+      },
+    ],
+  });
+  assert.equal(effective.skills.length, 2);
+  assert.deepEqual(effective.skills[1].shadows, ['global']);
+  assert.equal(effective.conflicts[0].shadowedId, 'g1');
+  assert.equal(skillSourceLabel('global'), 'Global');
+  const promotions = normalizeSkillPromotions({
+    promotions: [{ id: 'promo_1', name: 'Review', status: 'proposed' }],
+  });
+  assert.equal(promotions[0].id, 'promo_1');
+  assert.equal(promotions[0].status, 'proposed');
 });
 
 test('Show Terminal selects the PTY session without focusing the xterm', () => {

@@ -13,6 +13,7 @@ import {
   type PlanRecord,
   type SkillRecord,
 } from './goals';
+import GlobalSkillsPanel from './GlobalSkillsPanel';
 import StrategyPanel from './StrategyPanel';
 import { fetchStrategies, selectActiveSkill } from './strategyApi';
 import {
@@ -182,6 +183,7 @@ export default function PlanTab({
         onStrategyChanged={onStrategyChanged}
         onOpenFile={onOpenFile}
       />
+      <GlobalSkillsPanel scope={scope} busy={busy || savingStrategy} />
 
       {planList.length === 0 ? (
         <section className="rounded-xl border border-dashed border-line-strong bg-bg px-6 py-8 text-center">
