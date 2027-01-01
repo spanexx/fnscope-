@@ -1113,31 +1113,6 @@ fn opencode_watcher_config_json(
     .unwrap_or_else(|_| "{}".to_owned())
 }
 
-/// Builds the command line for one sidecar process, handling `.cmd` shims on Windows.
-fn sidecar_command(bin: &Path, port: u16) -> Command {
-    let mut command = if cfg!(windows)
-        && bin
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("cmd"))
-    {
-        let mut command = Command::new("cmd");
-        command.arg("/C").arg(bin);
-        command
-    } else {
-        Command::new(bin)
-    };
-    command.args([
-        "serve",
-        "--hostname",
-        "127.0.0.1",
-        "--port",
-        &port.to_string(),
-    ]);
-    hide_console(&mut command);
-    command
-}
-
 /// Spawns one OpenCode server and waits until its health endpoint answers.
 #[allow(clippy::too_many_arguments)]
 fn spawn_sidecar(
@@ -1165,7 +1140,7 @@ fn spawn_sidecar(
     let base_url = format!("http://127.0.0.1:{port}");
     let log = File::create(&log_path)?;
     let spawn_started = Instant::now();
-    let mut command = sidecar_command(binary, port);
+    let mut command = health::sidecar_command(binary, port);
     command
         .current_dir(root)
         .env("OPENCODE_CONFIG", &config_path)
@@ -1266,27 +1241,49 @@ fn spawn_sidecar(
         match health_agent.get(&url).call() {
             Ok(mut response) => {
                 let status = response.status().as_u16();
+                let content_type = response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
                 let body = response.body_mut().read_to_string().unwrap_or_default();
-                if status == 200
-                    && serde_json::from_str::<Value>(&body)
-                        .ok()
-                        .and_then(|value| value.get("healthy").and_then(Value::as_bool))
-                        == Some(true)
-                {
-                    healthy = true;
-                    break;
+                match health::classify_sidecar_health(status, &content_type, &body) {
+                    health::SidecarHealthProbe::Healthy => {
+                        healthy = true;
+                        break;
+                    }
+                    health::SidecarHealthProbe::Incompatible(detail) => {
+                        kill_process_tree(&mut child);
+                        let tail = fs::read_to_string(&log_path).unwrap_or_default();
+                        let _ = fs::remove_file(&config_path);
+                        if let Some(tracer) = tracer {
+                            tracer.record(
+                                "sidecar.spawn_failed",
+                                format!("sidecar is incompatible: {detail}"),
+                                Some(json!({
+                                    "attempts": attempts,
+                                    "lastProbe": format!("HTTP {status}: {}", clip_text(&body, 200)),
+                                    "logTail": clip_text(&tail, 2000),
+                                })),
+                            );
+                        }
+                        anyhow::bail!(
+                            "OpenCode sidecar did not become healthy at {base_url}: {detail}"
+                        );
+                    }
+                    health::SidecarHealthProbe::Pending(detail) => last_probe = detail,
                 }
-                last_probe = format!("HTTP {status}: {}", clip_text(&body, 200));
             }
             Err(error) => last_probe = error.to_string(),
         }
         std::thread::sleep(Duration::from_millis(200));
     }
     if !healthy {
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_process_tree(&mut child);
         let tail = fs::read_to_string(&log_path).unwrap_or_default();
         let _ = fs::remove_file(&config_path);
+        let detail = health::sidecar_health_failure_detail(&tail, &last_probe);
         if let Some(tracer) = tracer {
             tracer.record(
                 "sidecar.spawn_failed",
@@ -1298,10 +1295,7 @@ fn spawn_sidecar(
                 })),
             );
         }
-        anyhow::bail!(
-            "OpenCode sidecar did not become healthy at {base_url}: {}",
-            tail.trim()
-        );
+        anyhow::bail!("OpenCode sidecar did not become healthy at {base_url}: {detail}");
     }
     if let Some(tracer) = tracer {
         tracer.record(
@@ -4257,6 +4251,8 @@ fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) ->
     prompt
 }
 
+#[path = "opencode_health.rs"]
+mod health;
 #[path = "opencode_children.rs"]
 mod opencode_children;
 
