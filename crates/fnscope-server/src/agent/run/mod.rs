@@ -298,7 +298,7 @@ pub(crate) fn execute_scope_with_ui(
         session_id: session_id.to_owned(),
         turn_id: turn_id.clone(),
         scope_id: scope_id.to_owned(),
-        subagent: (!read_only && !scope_id.contains('.')).then(|| {
+        subagent: (!read_only).then(|| {
             Arc::new(crate::agent::subagents::SubagentRuntime {
                 root: root.to_path_buf(),
                 terminal: Arc::clone(terminal),
@@ -378,7 +378,7 @@ pub(crate) fn execute_scope_with_ui(
         session_id.to_owned(),
         scope_id.to_owned(),
         turn_id,
-        !annotation_turn && !read_only && !scope_id.contains('.'),
+        !annotation_turn && !read_only,
     );
     #[rustfmt::skip]
     let mut model = FenceModel::new(backend, system, history, context, image, Arc::clone(&usage)).with_workspace_root(root.to_path_buf()).with_tracer(Arc::clone(&tracer)).with_cancel(cancel.clone());

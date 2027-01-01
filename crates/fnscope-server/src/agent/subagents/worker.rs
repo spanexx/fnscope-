@@ -26,6 +26,33 @@ pub fn suspend_all(state: &crate::AppState) {
         return;
     };
     let _ = store.suspend_dangling_subagent_sessions();
+    let _ = store.release_all_worker_leases();
+}
+
+/// Parks running sub-agent rows in one project scope (targeted recovery/tests).
+pub fn suspend_dangling_sessions(store: &Store, project_scope_id: &str) -> usize {
+    let Ok(rows) = store.list_agent_sessions(project_scope_id) else {
+        return 0;
+    };
+    let mut changed = 0;
+    for row in rows {
+        if row.session_kind == "subagent" && row.status == "running" {
+            if store
+                .update_agent_session(
+                    project_scope_id,
+                    &row.id,
+                    Some("suspended"),
+                    None,
+                    None,
+                    None,
+                )
+                .is_ok()
+            {
+                changed += 1;
+            }
+        }
+    }
+    changed
 }
 
 pub(super) fn is_active(session_id: &str) -> bool {
@@ -99,7 +126,10 @@ fn run_worker(
         else {
             break;
         };
-        if session.status == "cancelled" {
+        if session.status == "cancelled" || session.status == "paused" {
+            break;
+        }
+        if store.worker_is_paused(&child_session_id).unwrap_or(false) {
             break;
         }
         let messages = store
@@ -109,14 +139,17 @@ fn run_worker(
             .into_iter()
             .find(|message| message.status == "queued")
         else {
-            let _ = store.update_agent_session(
-                &project_scope_id,
-                &child_session_id,
-                Some("idle"),
-                None,
-                None,
-                None,
-            );
+            if !store.worker_is_paused(&child_session_id).unwrap_or(false) {
+                let _ = store.update_agent_session(
+                    &project_scope_id,
+                    &child_session_id,
+                    Some("idle"),
+                    None,
+                    None,
+                    None,
+                );
+                let _ = store.set_worker_assignment_status(&child_session_id, "idle");
+            }
             break;
         };
         let _ = store.deliver_subagent_message(&next.id);
@@ -140,17 +173,35 @@ fn run_worker(
             mode,
             &session.label,
         );
+        let assignment = store
+            .get_worker_assignment(&child_session_id)
+            .ok()
+            .flatten();
+        let allowed_tools = assignment
+            .as_ref()
+            .map(|assignment| assignment.allowed_tools.clone())
+            .unwrap_or_default();
+        let role_context = assignment
+            .as_ref()
+            .map(|assignment| {
+                super::spawn_config::worker_role_context(
+                    &assignment.instructions,
+                    &assignment.skills,
+                )
+            })
+            .unwrap_or_default();
         let context = format!(
             "{}\n\nYou are durable sub-agent `{}`. Continue the parent task using only this \
-             sub-agent session's transcript. Report concrete results back to the parent.",
-            runtime.context, session.label
+             sub-agent session's transcript. Report concrete results back to the parent.{}",
+            runtime.context, session.label, role_context
         );
+        let _ = store.begin_worker_turn(&child_session_id);
         let outcome = crate::agent::run::execute_scope_with_ui(
             &scope_id,
             runtime.parent_seq,
             mode,
             &runtime.access,
-            &[],
+            &allowed_tools,
             read_only,
             &parent_session_id,
             &next.text,
@@ -169,10 +220,20 @@ fn run_worker(
             "mcp",
             None,
         );
-        let (answer, status, seal_reason) = match outcome {
-            Ok((outcome, _, _)) => (outcome.answer, "idle", "final"),
-            Err(error) => (format!("sub-agent turn failed: {error}"), "failed", "error"),
+        let (answer, status, seal_reason, ok, error_text) = match outcome {
+            Ok((outcome, _, _)) => (outcome.answer, "idle", "final", true, None),
+            Err(error) => {
+                let text = error.to_string();
+                (
+                    format!("sub-agent turn failed: {text}"),
+                    "failed",
+                    "error",
+                    false,
+                    Some(text),
+                )
+            }
         };
+        let _ = store.finish_worker_turn(&child_session_id, ok, error_text.as_deref(), status);
         let _ = store.seal_agent_scope(&parent_session_id, &scope_id, "sealed", seal_reason);
         if let Ok(reply) = store.enqueue_subagent_message(
             &project_scope_id,
@@ -201,4 +262,5 @@ fn run_worker(
             next.turn_id.as_deref(),
         );
     }
+    let _ = store.release_worker_lease(&child_session_id);
 }

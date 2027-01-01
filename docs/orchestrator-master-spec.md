@@ -41,7 +41,7 @@ The source prompt's Era B accessibility line is completed as: **per-app allow/de
 | Temporal clock and receipts ledger | `NOT PRESENT` | Only scattered row timestamps (`turns`, `assistant_messages`, `watcher_claims`, `watcher_scope_state`, `durability_journal`, etc.) and a UTC date string in the prompt footer exist. There is no clock/receipts service, no `last_edit`/`last_test_pass`/`last_watcher_nudge`/`last_user_input`/`last_worker_run` API, and no cadence/budget ledger. |
 | Global vs workspace skill resolution | `BUILT` (Wave 3, schema 40) | Project `.agents/skills` plus user-global `<store-dir>/skills`, `global_skills`/`skill_promotions` tables, propose/approve/reject promotion gate, project > global > builtin precedence with conflict provenance and Plan UI panel (contract §70, decision 0014). Per-worker skill mix remains Wave 4. |
 | Project-scoped read-only Watchers | `BUILT` with gaps | Real watcher profiles, per-project enablement, deterministic checks, read-only engine turns, verdict parsing, countdown/auto-continue, durable claims, coordination and UI panels exist. They require a stored project scope and the running workspace server; countdown presence is in memory. |
-| Multi-instance specialist Workers with their own sub-agents | `PARTIAL` / `NOT PRESENT` | Built-in `agent.spawn/send/inspect/compact/close` provides generic durable `explore|plan|build` sub-agents; they can run concurrently and accept queued follow-ups. There is no specialist profile/registry/scorecard, no per-worker skill mix, no per-worker engine/model enforcement, no worker lease/worktree locking, no pause primitive, and nested spawning is blocked by the scope-id rule. Workers do not own sub-agents. |
+| Multi-instance specialist Workers with their own sub-agents | `PARTIAL` / `BUILT` registry (Wave 4, schema 41) | Built-in `agent.spawn/send/inspect/compact/close` plus Wave 4 worker profiles (`worker_profiles`), assignments/scorecards (`worker_assignments`), concurrency leases (`worker_leases`), per-worker skill mix via Wave 3 precedence, pause/resume, profile allowed tools, nested worker spawning and `/api/worker-profiles` + `/api/scopes/{id}/workers`. Still missing: independent per-worker backend/history/model enforcement and git worktree/branch locking. |
 | Lightweight closed-circle HUD + detached window | `PARTIAL` | In-app Live Operator HUD exists and can pop the Assistant panel into a Tauri secondary window. It requires a project scope, defaults off, is not an OS-level always-on-top/tray surface, and cannot exist when the fnscope desktop/CLI process is not running. |
 | Move into project / break out to global home | `NOT PRESENT` | `ScopeRegistry` lists stored projects and the UI keeps a `scopeId`; there is no global home state, no active/recent-project orchestrator registry, no cross-project worker/project overview, and the HUD is hidden when `scope` is null. |
 
@@ -336,7 +336,7 @@ Remaining risks (not Wave 1):
 4. **No inbound auth for a service/daemon.** Current HTTP has Host/Origin/site checks only; no per-install bearer token/ACL/authenticated SSE/daemon discovery handshake. `server.json` is a forwarding hint. Wave 2 prerequisite.
 5. **HUD/detached windows are app-bound.** `LiveOperatorHud` requires a project and defaults off; expand opens the drawer; Tauri panel windows share the desktop process; closing app/CLI stops the server. No tray/always-on-top/standalone HUD (Wave 2).
 6. **Global Orchestrator service and global home remain absent.** No `fnscope-daemon`, service installer, autostart, global project/worker overview, global session or move-in/out state (Wave 2; service docs still `Status: Planned`).
-7. **Worker registry/leases and per-worker skill mix remain absent.** Wave 3 added the user-global skill store, promotion gate and conflict precedence (contract §70); per-worker skill mix, specialist profile/scorecard, concurrency cap and worktree lease remain Wave 4.
+7. **Worker registry/leases and per-worker skill mix are partially delivered (Wave 4).** Wave 4 adds specialist profiles, assignments/scorecards, concurrency leases, per-worker skill mix, pause/resume and nested workers (contract §71); independent per-worker backend/history, model enforcement and git worktree/branch locks remain follow-up work.
 8. **Store is one per-OS-user SQLite DB (schema 39, 59 tables).** New `work_receipts`/`cadence_counters` are cleaned for canonical and derived project keys on forget; global rows remain. Windows and WSL keep separate stores unless `FNSCOPE_DB` points both at one file.
 9. **Recovery/leave-behind risk on process exit remains.** Desktop shuts the in-process server down on `RunEvent::Exit`; CLI owns the server in its terminal process. Only SQLite rows/claims survive; no daemon supervisor yet.
 10. **Era B detailed accessibility policy still needs a contract.** Per-app allow/deny lists are the locked boundary, but matching rules, revocation, audit, consent tiers, preemption and kill-switch details require the remainder of the Era B specification before Wave 6.
@@ -394,3 +394,21 @@ Wave 3 resolves the global vs workspace skill gap in schema 40 (contract §70, d
 Next wave: Wave 4 worker registry, independent worker sessions, leases/worktree locking and
 per-worker global+workspace skill mix; Wave 5 watcher cadence/budget enforcement from the Wave 1
 clock ledger.
+
+## 10. Wave 4 delivery update (2027-01-02)
+
+Wave 4 lands the worker registry/lease/skill-mix foundation in schema 41 (contract §71, decision
+0015):
+
+- `worker_profiles` with built-in Review/Implement/Research profiles + custom CRUD; `worker_assignments`
+  snapshots profile instructions/allowed tools/skill mix and tracks turn/failure scorecards;
+  `worker_leases` enforces maxConcurrent concurrency and releases on idle/exit/pause/close/startup.
+- `agent.spawn` profile/skills resolution through Wave 3 effective precedence; worker context includes
+  profile instructions + skill mix; profile allowed tools passed to worker execution; unknown refs fail
+  before queueing.
+- `agent.pause`/`agent.resume`, inspection assignment/scorecard, `/api/worker-profiles` and
+  `/api/scopes/{id}/workers`, and nested sub-agent spawning for supervised workers (dot guard removed).
+
+Remaining from Wave 4: independent per-worker AssistantBackend/transcript and model/thinking
+enforcement, git worktree/branch locks, and reactive parent wait; then Wave 5 watcher cadence/budget
+enforcement from the Wave 1 clock ledger.

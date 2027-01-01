@@ -1,0 +1,72 @@
+Status: Locked
+Date: 2027-01-02
+Decisions by: agent (delegated by user, 2027-01-02)
+Pack: orchestrator-wave4-workers
+Scope: Wave 4 worker registry, specialist profiles, concurrency leases, scorecards, per-worker
+skill mix, pause/resume and nested worker spawning (schema 41).
+
+SOURCE
+User prompt: "Wave 4 go" after Waves 1-3. docs/orchestrator-master-spec.md:162-183,306,336 lists
+the worker gaps: no WorkerRegistry/specialist profiles/scorecards/maxConcurrent, per-worker skill
+mix absent, model/thinking stored but not applied, no pause primitive, nested workers blocked by
+the scope-id dot guard, and no lease/concurrency cap.
+
+DECISIONS
+
+[agent decision] D1. Worker specialist profiles are global store rows (schema 41) with three
+read-only built-ins.
+A: add `worker_profiles(id, name, description, instructions, subagent_type, model, thinking,
+skills_json, allowed_tools_json, max_concurrent, builtin, created_at, updated_at)`; seed
+`builtin-review`, `builtin-implement`, `builtin-research` once on Store::open; custom profiles are
+`wprof_<hex>` with `max_concurrent` clamped 1..16; built-ins/aliases (`review`, `implement`,
+`research`) are read-only and reserved. HTTP `/api/worker-profiles` exposes list/create/update/delete.
+WHY: reusable specialist roles need a durable registry shared by tools, API and future UI without
+changing the existing `agent_sessions` schema.
+SOURCE: docs/orchestrator-master-spec.md:175-176; watcher profile CRUD precedent.
+
+[agent decision] D2. Worker assignments and scorecards are durable per session.
+A: add `worker_assignments(session_id PK, project_scope_id, profile_id, profile_instructions,
+profile_allowed_tools_json, skills_json, lease_key, paused, status, turns_started,
+turns_completed, failures, last_error, last_run_at, created_at, updated_at)`. Spawn snapshots the
+profile instructions/allowed tools and resolved skill mix into the assignment; the worker loop
+records turn start/finish/error and status; `agent.inspect` and `GET /api/scopes/{id}/workers`
+return the assignment/scorecard.
+WHY: worker runs need auditable assignments and honest retry/failure metrics without adding
+columns to shared `agent_sessions` rows.
+SOURCE: docs/orchestrator-master-spec.md:175-176,183.
+
+[agent decision] D3. Concurrency leases bound active workers and are released on idle/close/pause.
+A: add `worker_leases(session_id PK, project_scope_id, lease_key, acquired_at, expires_at,
+released_at)`; `acquire_worker_lease` counts active leases and refuses at the profile/default cap;
+spawn acquires before queueing/running; ensure_worker reacquires for follow-up work; worker exit,
+pause and close release the lease; server startup releases stale leases alongside suspended rows.
+WHY: concurrent workers must be bounded and crash-safe; a durable lease row survives restarts and
+makes active capacity visible.
+SOURCE: docs/orchestrator-master-spec.md:167-170,176,181.
+
+[agent decision] D4. Per-worker skill mix uses Wave 3 effective precedence.
+A: `agent.spawn` accepts optional `profile` and `skills` (array of ids/slugs); profile defaults
+supply subagentType/model/thinking/allowedTools/skills; explicit call args override model/thinking/
+subagentType/skills. Skills resolve against `Store::effective_skills` (builtin < global < project,
+project shadows global) and snapshot id/name/source/instructions into the assignment; the worker
+loop appends profile instructions and the skill mix to its context; listing/resolution failures
+reject spawn before a session is queued. Unknown skills or profiles fail with clear errors.
+WHY: a worker is a specialist first; its profile and effective skills must be explicit and visible
+without duplicating Wave 3 resolution logic.
+SOURCE: docs/orchestrator-master-spec.md:160,175-178; contract §70.
+
+[agent decision] D5. Add pause/resume tools and allow nested workers.
+A: tools `agent.pause` and `agent.resume` pause/cancel/resume a durable worker and release/reacquire
+its lease; remove the `scope_id.contains('.')` gate so supervised build workers can spawn their own
+sub-agents. The worker loop honours paused/cancelled session state and checks assignment paused.
+WHY: long-running workers need reversible control; workers owning sub-agents was an explicit Wave 4
+gap.
+SOURCE: docs/orchestrator-master-spec.md:180-181.
+
+NON-GOALS (Wave 4)
+- No independent per-worker AssistantBackend/transcript rewrite; workers still borrow the parent
+  runtime/backend and carry profile/skill context, while model/thinking remain persisted on the
+  session and snapshot rather than selecting a second backend.
+- No filesystem git-worktree/branch lock implementation; concurrency leases are process/store
+  leases, not branch ownership.
+- No reactive parent-wait tool beyond existing `agent.inspect`/conversation polling.

@@ -4,10 +4,14 @@
 //! A worker drains queued messages one turn at a time; follow-ups sent while it
 //! runs are picked up after the current turn instead of being lost.
 
+mod spawn_config;
 #[cfg(test)]
 mod tests;
+mod tool_control;
+mod view;
 mod worker;
-pub use worker::suspend_all;
+use view::session_view;
+pub use worker::{suspend_all, suspend_dangling_sessions};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -72,6 +76,8 @@ pub fn register(
         "agent.send",
         "agent.inspect",
         "agent.compact",
+        "agent.pause",
+        "agent.resume",
         "agent.close",
     ] {
         registry.register(Box::new(SubagentTool {
@@ -100,6 +106,8 @@ impl Tool for SubagentTool {
                         "description": { "type": "string" },
                         "prompt": { "type": "string" },
                         "subagentType": { "type": "string", "enum": ["explore", "plan", "build"] },
+                        "profile": { "type": "string" },
+                        "skills": { "type": "array", "items": { "type": "string" } },
                         "model": { "type": "string" },
                         "thinking": { "type": "string" }
                     },
@@ -114,13 +122,23 @@ impl Tool for SubagentTool {
             ),
             "agent.inspect" => ToolSpec::object(
                 self.name,
-                "Inspect one sub-agent session, its durable messages and current state.",
+                "Inspect one sub-agent session, its durable messages, scorecard and current state.",
                 &[("sessionId", "string", true)],
             ),
             "agent.compact" => ToolSpec::object(
                 self.name,
                 "Record a compaction checkpoint for a sub-agent session.",
                 &[("sessionId", "string", true), ("summary", "string", false)],
+            ),
+            "agent.pause" => ToolSpec::object(
+                self.name,
+                "Pause a sub-agent session and release its worker lease.",
+                &[("sessionId", "string", true)],
+            ),
+            "agent.resume" => ToolSpec::object(
+                self.name,
+                "Resume a paused sub-agent session and process queued work when capacity exists.",
+                &[("sessionId", "string", true)],
             ),
             _ => ToolSpec::object(
                 self.name,
@@ -136,6 +154,8 @@ impl Tool for SubagentTool {
             "agent.send" => self.send(call),
             "agent.inspect" => self.inspect(call),
             "agent.compact" => self.compact(call),
+            "agent.pause" => self.pause(call),
+            "agent.resume" => self.resume(call),
             _ => self.close(call),
         }
     }
@@ -149,10 +169,11 @@ impl SubagentTool {
         let Some(prompt) = text_arg(call, "prompt") else {
             return ToolResult::failed("agent.spawn requires prompt");
         };
-        let kind = text_arg(call, "subagentType").unwrap_or_else(|| "build".to_owned());
-        if !matches!(kind.as_str(), "explore" | "plan" | "build") {
-            return ToolResult::failed(format!("unknown subagentType: {kind}"));
-        }
+        let config = match spawn_config::resolve(&self.ctx, &call.args) {
+            Ok(config) => config,
+            Err(error) => return ToolResult::failed(error),
+        };
+        let kind = config.kind;
         let now = chrono::Utc::now().to_rfc3339();
         let counter = SUBAGENT_COUNTER.fetch_add(1, Ordering::Relaxed);
         let owner_key = format!("subagent:{}-{counter}", std::process::id());
@@ -173,8 +194,8 @@ impl SubagentTool {
             event_scope_id: format!("s{}.{}", self.parent_seq(), counter),
             label: description.chars().take(160).collect(),
             interaction_mode: interaction_mode.to_owned(),
-            model: text_arg(call, "model"),
-            thinking: text_arg(call, "thinking"),
+            model: config.model,
+            thinking: config.thinking,
             status: "running".to_owned(),
             created_at: now.clone(),
             updated_at: now,
@@ -183,6 +204,24 @@ impl SubagentTool {
             Ok(session) => session,
             Err(error) => {
                 return ToolResult::failed(format!("could not register sub-agent: {error}"))
+            }
+        };
+        let lease = match self.ctx.store.acquire_worker_lease(
+            &session.id,
+            &self.ctx.project_scope_id,
+            config.max_concurrent,
+        ) {
+            Ok(lease) => lease,
+            Err(error) => {
+                let _ = self.ctx.store.update_agent_session(
+                    &self.ctx.project_scope_id,
+                    &session.id,
+                    Some("cancelled"),
+                    None,
+                    None,
+                    None,
+                );
+                return ToolResult::failed(format!("could not acquire worker lease: {error}"));
             }
         };
         let message = match self.ctx.store.enqueue_subagent_message(
@@ -195,10 +234,25 @@ impl SubagentTool {
         ) {
             Ok(message) => message,
             Err(error) => {
-                return ToolResult::failed(format!("could not queue sub-agent prompt: {error}"))
+                let _ = self.ctx.store.release_worker_lease(&session.id);
+                return ToolResult::failed(format!("could not queue sub-agent prompt: {error}"));
             }
         };
-        self.ensure_worker(&session.id);
+        if let Err(error) = self.ctx.store.create_worker_assignment(
+            &session.id,
+            &self.ctx.project_scope_id,
+            &config.profile_id,
+            &config.instructions,
+            &config.allowed_tools,
+            &config.skills,
+            &lease.lease_key,
+        ) {
+            let _ = self.ctx.store.release_worker_lease(&session.id);
+            return ToolResult::failed(format!("could not record worker assignment: {error}"));
+        }
+        if let Err(error) = self.ensure_worker(&session.id) {
+            return ToolResult::failed(error);
+        }
         ToolResult::done(
             format!("Spawned sub-agent: {description}"),
             json!({
@@ -210,156 +264,12 @@ impl SubagentTool {
                 "interactionMode": session.interaction_mode,
                 "model": session.model,
                 "thinking": session.thinking,
+                "profileId": config.profile_id,
+                "skills": config.skills,
+                "maxConcurrent": config.max_concurrent,
+                "leaseKey": lease.lease_key,
                 "inheritsParentModel": session.model.is_none(),
             }),
-        )
-    }
-
-    fn send(&self, call: &ToolCall) -> ToolResult {
-        let Some(session_id) = text_arg(call, "sessionId") else {
-            return ToolResult::failed("agent.send requires sessionId");
-        };
-        let Some(message) = text_arg(call, "message") else {
-            return ToolResult::failed("agent.send requires message");
-        };
-        let Some(session) = self.session(&session_id) else {
-            return ToolResult::failed(format!("unknown sub-agent session: {session_id}"));
-        };
-        if session.session_kind != "subagent" {
-            return ToolResult::failed(format!("session {session_id} is not a sub-agent"));
-        }
-        if session.status == "cancelled" {
-            return ToolResult::failed(format!("sub-agent {session_id} is closed"));
-        }
-        match self.ctx.store.enqueue_subagent_message(
-            &self.ctx.project_scope_id,
-            &self.ctx.session_id,
-            &session.id,
-            self.ctx.turn_id.as_deref(),
-            "parent",
-            &message,
-        ) {
-            Ok(message) => {
-                self.ensure_worker(&session.id);
-                ToolResult::done(
-                    format!("Sent message to sub-agent {}", session.label),
-                    json!({ "sessionId": session.id, "messageId": message.id, "status": "queued" }),
-                )
-            }
-            Err(error) => ToolResult::failed(format!("could not queue message: {error}")),
-        }
-    }
-
-    fn inspect(&self, call: &ToolCall) -> ToolResult {
-        let Some(session_id) = text_arg(call, "sessionId") else {
-            return ToolResult::failed("agent.inspect requires sessionId");
-        };
-        let Some(session) = self.session(&session_id) else {
-            return ToolResult::failed(format!("unknown sub-agent session: {session_id}"));
-        };
-        let messages = match self.ctx.store.list_subagent_messages(&session.id) {
-            Ok(messages) => messages,
-            Err(error) => {
-                return ToolResult::failed(format!("could not read sub-agent messages: {error}"))
-            }
-        };
-        let rows: Vec<Value> = messages
-            .into_iter()
-            .map(|message| {
-                json!({
-                    "id": message.id,
-                    "sender": message.sender,
-                    "text": message.text,
-                    "status": message.status,
-                    "turnId": message.turn_id,
-                    "createdAt": message.created_at,
-                    "deliveredAt": message.delivered_at,
-                })
-            })
-            .collect();
-        ToolResult::done(
-            format!(
-                "Inspected sub-agent {} ({} messages)",
-                session.label,
-                rows.len()
-            ),
-            json!({
-                "session": session_view(&session),
-                "messages": rows,
-                "active": worker::is_active(&session.id),
-            }),
-        )
-    }
-
-    fn compact(&self, call: &ToolCall) -> ToolResult {
-        let Some(session_id) = text_arg(call, "sessionId") else {
-            return ToolResult::failed("agent.compact requires sessionId");
-        };
-        let Some(session) = self.session(&session_id) else {
-            return ToolResult::failed(format!("unknown sub-agent session: {session_id}"));
-        };
-        let messages = self
-            .ctx
-            .store
-            .list_subagent_messages(&session.id)
-            .unwrap_or_default();
-        let summary = text_arg(call, "summary").unwrap_or_else(|| {
-            format!(
-                "Compacted sub-agent {} with {} durable messages.",
-                session.label,
-                messages.len()
-            )
-        });
-        let _ = self.ctx.store.append_durability_journal(
-            &self.ctx.project_scope_id,
-            Some(&self.ctx.session_id),
-            self.ctx.turn_id.as_deref().unwrap_or(&session.id),
-            "subagent_compact",
-            "completed",
-            &json!({
-                "sessionId": session.id,
-                "summary": summary,
-                "messageCount": messages.len(),
-            }),
-        );
-        let _ = self.ctx.store.update_agent_session(
-            &self.ctx.project_scope_id,
-            &session.id,
-            Some("idle"),
-            None,
-            None,
-            None,
-        );
-        ToolResult::done(
-            format!("Compacted sub-agent {}", session.label),
-            json!({ "sessionId": session.id, "compacted": true, "summary": summary }),
-        )
-    }
-
-    fn close(&self, call: &ToolCall) -> ToolResult {
-        let Some(session_id) = text_arg(call, "sessionId") else {
-            return ToolResult::failed("agent.close requires sessionId");
-        };
-        let Some(session) = self.session(&session_id) else {
-            return ToolResult::failed(format!("unknown sub-agent session: {session_id}"));
-        };
-        if session.session_kind != "subagent" {
-            return ToolResult::failed(format!("session {session_id} is not a sub-agent"));
-        }
-        worker::cancel_session(&session.id);
-        if let Err(error) = self.ctx.store.update_agent_session(
-            &self.ctx.project_scope_id,
-            &session.id,
-            Some("cancelled"),
-            None,
-            None,
-            None,
-        ) {
-            return ToolResult::failed(format!("could not close sub-agent: {error}"));
-        }
-        ToolResult::done(
-            format!("Closed sub-agent {}", session.label),
-            json!({ "sessionId": session.id, "status": "cancelled" }),
         )
     }
 
@@ -379,10 +289,26 @@ impl SubagentTool {
             .flatten()
     }
 
-    fn ensure_worker(&self, session_id: &str) {
+    fn ensure_worker(&self, session_id: &str) -> Result<(), String> {
         let Some(runtime) = self.ctx.subagent.clone() else {
-            return;
+            return Ok(());
         };
+        if worker::is_active(session_id) {
+            return Ok(());
+        }
+        let lease = self
+            .ctx
+            .store
+            .active_worker_lease(session_id)
+            .map_err(|error| format!("could not inspect worker lease: {error}"))?;
+        if lease.is_none() {
+            let max_concurrent =
+                spawn_config::max_concurrent_for_session(&self.ctx.store, session_id);
+            self.ctx
+                .store
+                .acquire_worker_lease(session_id, &self.ctx.project_scope_id, max_concurrent)
+                .map_err(|error| format!("worker concurrency limit: {error}"))?;
+        }
         worker::spawn_worker(
             Arc::clone(&self.ctx.store),
             self.ctx.project_scope_id.clone(),
@@ -390,55 +316,6 @@ impl SubagentTool {
             session_id.to_owned(),
             runtime,
         );
+        Ok(())
     }
-}
-
-fn session_view(session: &AgentSession) -> Value {
-    json!({
-        "id": session.id,
-        "projectScopeId": session.project_scope_id,
-        "sessionKind": session.session_kind,
-        "parentSessionId": session.parent_session_id,
-        "parentActionId": session.parent_action_id,
-        "ownerKey": session.owner_key,
-        "engineId": session.engine_id,
-        "externalSessionId": session.external_session_id,
-        "eventScopeId": session.event_scope_id,
-        "label": session.label,
-        "interactionMode": session.interaction_mode,
-        "model": session.model,
-        "thinking": session.thinking,
-        "status": session.status,
-        "createdAt": session.created_at,
-        "updatedAt": session.updated_at,
-    })
-}
-
-/// Parks running sub-agent rows in one project scope.
-///
-/// Startup uses the store-wide sweep; this scoped helper stays for targeted
-/// recovery tests and callers that already know the scope.
-pub fn suspend_dangling_sessions(store: &Store, project_scope_id: &str) -> usize {
-    let Ok(rows) = store.list_agent_sessions(project_scope_id) else {
-        return 0;
-    };
-    let mut changed = 0;
-    for row in rows {
-        if row.session_kind == "subagent" && row.status == "running" {
-            if store
-                .update_agent_session(
-                    project_scope_id,
-                    &row.id,
-                    Some("suspended"),
-                    None,
-                    None,
-                    None,
-                )
-                .is_ok()
-            {
-                changed += 1;
-            }
-        }
-    }
-    changed
 }

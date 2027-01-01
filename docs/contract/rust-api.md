@@ -4786,3 +4786,42 @@ fields stay unchanged.
 - `GET /api/scopes/{id}/effective-skills` returns `{ skills: EffectiveSkill[], conflicts:
   SkillConflict[] }` and powers the Plan-tab `GlobalSkillsPanel` (source badges, conflict warnings,
   Promote on project skills, pending Approve/Reject).
+
+## 71. Worker registry, concurrency leases and per-worker skill mix (Wave 4, schema 41)
+
+Additive worker store/HTTP/tool surface; `agent_sessions` stays unchanged.
+
+### Store (schema 41)
+
+- `worker_profiles(id PK, name, description, instructions, subagent_type, model, thinking,
+  skills_json, allowed_tools_json, max_concurrent, builtin, created_at, updated_at)`. Built-ins
+  `builtin-review`, `builtin-implement`, `builtin-research` seed once; aliases `review`,
+  `implement`, `research` resolve them; custom profiles use `wprof_<hex>` and `max_concurrent`
+  clamps 1..16; built-ins are read-only/deletion-protected.
+- `worker_assignments(session_id PK, project_scope_id, profile_id, profile_instructions,
+  profile_allowed_tools_json, skills_json, lease_key, paused, status, turns_started,
+  turns_completed, failures, last_error, last_run_at, created_at, updated_at)` snapshots the
+  worker role, allowed tools and `WorkerSkillSnapshot { id, name, source, instructions }[]`.
+- `worker_leases(session_id PK, project_scope_id, lease_key, acquired_at, expires_at, released_at)`
+  enforces active worker concurrency (`acquire_worker_lease` refuses at max, releases on idle/exit/
+  close/pause/startup; `release_all_worker_leases` on suspend).
+- Store API: `WorkerProfile`/`WorkerAssignment`/`WorkerLease`/`WorkerSkillSnapshot`,
+  `seed_builtin_worker_profiles`, `list/get/create/update/delete_worker_profile`,
+  `create/get/list_worker_assignment`, `set_worker_paused`, `worker_is_paused`,
+  `begin_worker_turn`, `finish_worker_turn`, `set_worker_assignment_status`,
+  `acquire/active/release/release_all/count_active_worker_lease(s)`. Default cap
+  `DEFAULT_MAX_CONCURRENT_WORKERS = 4`.
+
+### Tools and HTTP
+
+- `agent.spawn` adds optional `profile` and `skills` (ids/slugs). Profile supplies default
+  subagentType/model/thinking/instructions/allowedTools/skills; call args override model/thinking/
+  subagentType/skills. Skills resolve via Wave 3 `effective_skills` (builtin < global < project)
+  and unknown refs fail before queueing. Response adds `profileId`, `skills`, `maxConcurrent`,
+  `leaseKey`; the worker loop appends profile instructions + skill mix to context and passes the
+  profile allowed-tools allowlist.
+- `agent.inspect` adds `assignment` (assignment row with scorecard); new `agent.pause` and
+  `agent.resume` control workers and leases. Supervised workers may spawn nested sub-agents (the
+  child-scope dot guard is removed). Worker loop records turn start/finish/failure/error counters.
+- HTTP: `GET/POST /api/worker-profiles`, `PUT/DELETE /api/worker-profiles/{id}`,
+  `GET /api/scopes/{id}/workers` (assignment + session status + scorecard).

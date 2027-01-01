@@ -421,6 +421,47 @@ CREATE TABLE IF NOT EXISTS skill_promotions (
     resolved_at TEXT,
     resolved_global_skill_id TEXT
 );
+CREATE TABLE IF NOT EXISTS worker_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT '',
+    subagent_type TEXT NOT NULL DEFAULT 'build',
+    model TEXT NOT NULL DEFAULT '',
+    thinking TEXT NOT NULL DEFAULT '',
+    skills_json TEXT NOT NULL DEFAULT '[]',
+    allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+    max_concurrent INTEGER NOT NULL DEFAULT 4,
+    builtin INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS worker_assignments (
+    session_id TEXT PRIMARY KEY,
+    project_scope_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL DEFAULT '',
+    profile_instructions TEXT NOT NULL DEFAULT '',
+    profile_allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+    skills_json TEXT NOT NULL DEFAULT '[]',
+    lease_key TEXT NOT NULL DEFAULT '',
+    paused INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    turns_started INTEGER NOT NULL DEFAULT 0,
+    turns_completed INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_run_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS worker_leases (
+    session_id TEXT PRIMARY KEY,
+    project_scope_id TEXT NOT NULL,
+    lease_key TEXT NOT NULL,
+    acquired_at TEXT NOT NULL,
+    expires_at TEXT,
+    released_at TEXT
+);
 CREATE TABLE IF NOT EXISTS plans (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     id TEXT NOT NULL,
