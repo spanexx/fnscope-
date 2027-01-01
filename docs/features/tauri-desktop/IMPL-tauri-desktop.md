@@ -53,8 +53,13 @@
 
 ## Icons
 
-- Generated from `icon-source.png` with `npx @tauri-apps/cli icon`.
-- Desktop PNG/ICO/ICNS plus the unused mobile sizes Tauri emits.
+- `icon-source.png` is the unified master: the supplied glossy golden target-eye artwork
+  composited on a dark rounded tile (1024×1024), generated 2027-01-01 (D-149).
+- Desktop PNG/ICO/ICNS are generated from that master: `32x32.png`, `128x128.png`,
+  `128x128@2x.png` (256), `icon.png` (512, listed in `tauri.conf.json`), `icon.ico`
+  (16/24/32/48/64/128/256) and `icon.icns` (16–1024). The UI header/favicon use the same art
+  via 128px/64px PNG data URLs. `npx @tauri-apps/cli icon` can regenerate the Tauri set from
+  `src-tauri/icon-source.png`.
 
 ## Workflows
 

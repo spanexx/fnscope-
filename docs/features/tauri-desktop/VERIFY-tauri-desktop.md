@@ -81,8 +81,11 @@
 - Live IPC probe on the installed Windows build: `window.__TAURI_INTERNALS__.invoke(
   'plugin:window|is_maximized')` returned `false`, the maximize button produced `true` at
   1920x1032, and restore returned `false` at 1280x860.
-- The icon artwork is `apps/desktop/src-tauri/icon-source.svg`; `icons/*` and the web favicon are
-  generated from it, so the installer, taskbar and header show the same mark.
+- The icon artwork is `apps/desktop/src-tauri/icon-source.png` (the supplied glossy golden
+  target-eye logo on a dark rounded tile, 1024×1024); `icons/*` (32/128/256/512 PNGs, 7-size ICO,
+  16–1024 ICNS) and the web favicon/header mark are generated from it, so the installer, taskbar
+  and header show the same mark. `tauri.conf.json` bundles `icons/icon.png` as well. Supersedes
+  the earlier `icon-source.svg` function-graph artwork (D-149).
 - The first install over the old build still showed the old `{ }` in the taskbar even though the
   installed exe (`ExtractAssociatedIcon`) and the live window (`WM_GETICON`) both reported the new
   mark. Windows had cached the shell icon. Removing `%LOCALAPPDATA%\Microsoft\Windows\Explorer\

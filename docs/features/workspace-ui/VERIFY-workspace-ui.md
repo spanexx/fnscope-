@@ -75,6 +75,24 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   no console errors.
 - No Rust or API change; the full Rust suite remains 337 passed.
 
+## Decluttered header and target-eye brand mark (2027-01-01, D-149)
+
+- Header render test: the brand group renders the 28px `BrandMark` (`data-brand-mark="target-eye"`)
+  immediately followed by the File/Edit/View/Help menubar, then the project selector and back
+  arrow/breadcrumb; no `.ws-brand-text` or visible `fnscope` wordmark remains in `TopBar.tsx`,
+  `input.css` or rendered HTML.
+- Asset parity test: the supplied artwork is the 1024×1024 master `icon-source.png` (the stale
+  `icon-source.svg` is gone); header asset decodes to 128×128 PNG, favicon to 64×64 PNG; Tauri
+  icons are 32/128/256/512 PNGs, a 7-entry ICO (16–256 incl. 256), a 7-chunk ICNS (16–1024), and
+  `tauri.conf.json` lists `icons/icon.png` plus the existing four assets. Visually checked at
+  16, 24, 28, 32, 128 and 512px over both paper and graphite backgrounds: the dark tile keeps
+  the white code eye and gold ring legible and distinct from OpenCode's solid block icon.
+- Gates: `npm --prefix ui test` → 300 pass, 0 fail; `npm --prefix ui run check` →
+  `UI_CHECK_OK (375 source files)`; `bash ui/build.sh` → `dist/app.js` 2,758,883 bytes,
+  `dist/app.css` 99,384 bytes, `dist/index.html` 10,913 bytes; `bash scripts/check-modularity.sh`
+  → `MODULARITY_OK: scanned 936 files, 57 debt entries`. Surface rebuild/install remains in the
+  stack's final surface gate.
+
 ## Limits mitigation (2026-12-07, 0.10.0)
 
 - `FnRecord.className` is optional and additive; a discovered method prefills the
@@ -99,9 +117,11 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   `>=1120px` to a main column plus a `minmax(320px, 400px)` rail. At 1900px the browser measured a
   1900px canvas and `1432px + 400px` columns; closing the explorer gives the content the reclaimed
   width.
-- Brand mark: a vector redraw of the supplied art (function graph + magnifier + orange `</>`),
-  shared by `ui/src/components/BrandMark.tsx` and `apps/desktop/src-tauri/icon-source.svg`; the
-  Tauri icon set and the favicon are generated from it.
+- Brand mark: the supplied glossy golden target-eye artwork (crosshair ring, `< >` code eye and
+  magnifier handle) on a dark rounded tile, stored as
+  `apps/desktop/src-tauri/icon-source.png`; the header (`BrandMark.tsx` + `brandMarkAsset.ts`,
+  128px PNG), favicon (`ui/index.html`, 64px PNG) and all Tauri icons are generated from it.
+  This supersedes the earlier function-graph/magnifier vector redraw.
 - Explorer control: the logo is a standalone 36x36 button and the `fnscope` wordmark is a sibling
   outside it. Hovering swaps the mark for the `PanelLeft` icon and opens the sidebar after 180ms
   on windows `>=980px`; moving the pointer away restores the mark; clicking toggles the sidebar.

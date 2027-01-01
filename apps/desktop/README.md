@@ -48,8 +48,12 @@ live runner mode.
 
 ## Icons
 
-`src-tauri/icon-source.png` is the source for the generated `icons/` set:
+`src-tauri/icon-source.png` (the glossy golden target-eye logo on a dark rounded tile, 1024×1024)
+is the single source for the generated `icons/` set and the web header/favicon:
 
 ```bash
 npx @tauri-apps/cli@2.13.0 icon src-tauri/icon-source.png
 ```
+
+The committed `icons/` include `32x32.png`, `128x128.png`, `128x128@2x.png`, the 512px
+`icon.png`, a multi-size `icon.ico` and `icon.icns`; keep them in step when the master changes.

@@ -289,15 +289,16 @@ opensrc entry and IMPL update.
   `minmax(320px, 400px)` context rail at `>=1120px`; closing either sidebar gives the canvas the
   reclaimed width. Split, Map and Raw use `.ws-canvas-frame` (full width, bounded gutters) instead
   of fixed `max-w-*` columns.
-- The brand mark (function graph + magnifier + `</>`) lives in
-  `ui/src/components/BrandMark.tsx`; `apps/desktop/src-tauri/icon-source.svg` mirrors the same
-  geometry and generates the Tauri icon set, and `ui/index.html` carries a simplified favicon of
-  the same art.
-- The logo stands alone as the explorer control: a 36px button holds only the mark, and the
-  `fnscope` wordmark is a separate sibling that is never part of the button. Hovering swaps the
-  mark for the `PanelLeft` toggle icon and opens the sidebar after 180ms on windows `>=980px`;
-  clicking toggles it, and leaving restores the mark. Narrow windows stay click-only so a stray
-  hover never flashes the modal backdrop. The separate `PanelLeft` button was removed.
+- The brand mark is the supplied glossy golden target-eye artwork on a dark rounded tile,
+  stored as `apps/desktop/src-tauri/icon-source.png`; `ui/src/components/BrandMark.tsx` renders
+  an embedded 128px PNG generated from it, and `ui/index.html` carries a matching 64px favicon
+  (`ui/src/components/brandMarkAsset.ts` holds the header data URL).
+- The logo stands alone as the explorer control: a 36px button holds only the 28px mark, and the
+  redundant `fnscope` wordmark was removed on 2027-01-01 so File/Edit/View/Help follow directly.
+  Hovering swaps the mark for the `PanelLeft` toggle icon and opens the sidebar after 180ms on
+  windows `>=980px`; clicking toggles it, and leaving restores the mark. Narrow windows stay
+  click-only so a stray hover never flashes the modal backdrop. The separate `PanelLeft` button
+  was removed.
 
 > 2026-12-08: the 180ms hover-open was removed; the explorer is click-only and resizable, and a
 > terminal, folder scan and viewport-fit Node view were added. Those changes are specified in
@@ -424,3 +425,20 @@ opensrc entry and IMPL update.
   window produced by the custom `create_panel_window` IPC command while keeping it registered
   for compatibility. App panel windows omit `TopBar`, sidebar, canvas and provenance
   authoritatively; detached API workspace hides duplicate brand/close chrome.
+
+### 2027-01-01 — decluttered header and target-eye brand mark (D-149)
+
+- Removed the `fnscope` wordmark span (`.ws-brand-text`) from `TopBar.tsx`; the header brand
+  group is now the 28px brand button, File/Edit/View/Help menus, divider and project selector,
+  followed by the existing back arrow and call-path breadcrumb. `ui/src/input.css` drops the
+  obsolete narrow-width `.ws-brand-text` rule.
+- Replaced the old function-graph/magnifier mark with the user-supplied glossy golden target-eye
+  logo (crosshair ring, `< >` code eye with center dot, magnifier handle). The supplied PNG is
+  cropped to its artwork bounds, composited over the dark rounded tile and saved as the single
+  master `apps/desktop/src-tauri/icon-source.png` (1024×1024); the stale
+  `icon-source.svg` was removed.
+- `ui/src/components/BrandMark.tsx` renders a 128px PNG data URL generated from the master
+  (`brandMarkAsset.ts`); `ui/index.html` uses the matching 64px PNG as its favicon. Replaced
+  `apps/desktop/src-tauri/icons/{32x32.png,128x128.png,128x128@2x.png,icon.ico,icon.icns}`
+  and added `icons/icon.png` (512×512) to the Tauri bundle config, all generated from the same
+  master (ICO: 16/24/32/48/64/128/256; ICNS: 16–1024).

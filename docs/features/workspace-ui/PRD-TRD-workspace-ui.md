@@ -371,3 +371,15 @@ before that feature they are simply absent.
   `TopBar`/sidebar/canvas/provenance are not rendered in panel windows, duplicate in-app close
   buttons are removed, and the detached API workspace header keeps only API
   target/base URL/auth/theme/tabs (no duplicate brand/close chrome).
+
+## Decluttered header and target-eye brand (2027-01-01, D-149)
+
+- The main header is icon-first: the app mark stands alone as the explorer toggle (28px inside
+  its 36px button) immediately followed by the inline File/Edit/View/Help menus, then the
+  project selector, then the existing back arrow and call-path breadcrumb ("No function
+  selected" when empty). No `fnscope` wordmark text appears in the header.
+- The mark is the supplied glossy golden target-eye logo (gold target ring with four crosshair
+  ticks and magnifier handle, white `< >` code eye with center dot) on a dark rounded tile,
+  readable at 16–28px. `apps/desktop/src-tauri/icon-source.png` is the single 1024×1024 master
+  for the header (128px PNG data URL), favicon (64px PNG data URL) and Tauri icons
+  (32/128/256/512 PNGs, 7-size ICO, 16–1024 ICNS; `icons/icon.png` is bundled).
