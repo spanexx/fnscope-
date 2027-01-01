@@ -5,7 +5,10 @@ import HistoryTab from './HistoryTab';
 import LoadTab from './LoadTab';
 import ScenariosTab from './ScenariosTab';
 import WorkbenchHeader, { type WorkbenchTab } from './WorkbenchHeader';
+import WorkbenchStatusDetail from './WorkbenchStatusDetail';
 import WorkbenchTabs from './WorkbenchTabs';
+import DetachedWindowStatusBar from '../components/DetachedWindowStatusBar';
+import { API_WORKSPACE } from '../state/panelRecovery';
 import * as client from './client';
 import { getUiState, setUiState, subscribeUiState } from '../state/uiState';
 import { buildWorkbenchContext, clearWorkbenchContext, getWorkbenchSelection, resetWorkbenchSelection, setWorkbenchContext, subscribeWorkbenchSelection } from './contextBridge';
@@ -409,25 +412,11 @@ export default function ApiWorkbench({ scopeId, scopeLabel, onClose }: Props) {
           </div>
         </>
       )}
-      <footer className="flex h-8 shrink-0 items-center gap-3 border-t border-line/60 bg-surface/55 px-4 font-mono text-[10.5px] text-faint backdrop-blur">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-1.5 w-1.5 rounded-full bg-ok shadow-[0_0_6px_rgb(var(--ok)/0.65)]" aria-hidden="true" />
-          Local only
-        </span>
-        <span className="truncate">
-          {history[0]
-            ? `${history[0].kind} ${history[0].label} ${history[0].status} · ${formatMs(history[0].durationMs)}`
-            : 'no requests yet'}
-        </span>
-        <span className="ml-auto hidden items-center gap-3 lg:inline-flex">
-          {lastVerdict ? (
-            <span className={`api-pop inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${lastVerdict.ok ? 'border-ok/40 bg-ok/10 text-ok' : 'border-err/40 bg-err/10 text-err'}`}>
-              {lastVerdict.text}
-            </span>
-          ) : null}
-          <span className="hidden xl:inline">virtual users = one HTTP request each · secrets stay server-side</span>
-        </span>
-      </footer>
+      <DetachedWindowStatusBar
+        currentWindow={API_WORKSPACE ? 'api-workbench' : null}
+        workspaceLabel={scopeLabel}
+        detail={<WorkbenchStatusDetail entry={history[0]} verdict={lastVerdict} />}
+      />
       <AuthDialog
         open={authOpen}
         scopeId={scopeId}

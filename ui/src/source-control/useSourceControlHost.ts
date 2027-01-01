@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ScopeDescriptor } from '../types/index';
+import { SOURCE_CONTROL_TOGGLE_EVENT } from '../state/shortcutEvents';
 import { sourceControlModel, type SourceControlFocus } from './sourceControlModel';
 import { useSourceControl } from './useSourceControl';
 
@@ -38,6 +39,13 @@ export function useSourceControlHost(scope: ScopeDescriptor | null) {
     setOpen(false);
     setFocus(null);
   }, []);
+  useEffect(() => {
+    const onToggle = () => {
+      if (scope) toggle();
+    };
+    window.addEventListener(SOURCE_CONTROL_TOGGLE_EVENT, onToggle);
+    return () => window.removeEventListener(SOURCE_CONTROL_TOGGLE_EVENT, onToggle);
+  }, [scope, toggle]);
   const stripProps = useMemo(
     () => ({
       sourceControlCount: pending,

@@ -1,8 +1,15 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ChevronDown, KeyRound, Link2, Moon, Sun, Waypoints, X } from 'lucide-react';
 import OperatorMark from '../components/OperatorMark';
 import { useTheme } from '../components/ThemeProvider';
 import { API_WORKSPACE } from '../state/panelRecovery';
+import { LIVE_OPERATOR_TOGGLE_EVENT } from '../state/shortcutEvents';
+import {
+  LIVE_OPERATOR_SHORTCUT,
+  THEME_SHORTCUT,
+  shortcutLabel,
+  shortcutTitle,
+} from '../state/shortcuts';
 import { IconAction } from './ui';
 import type { WorkbenchTab } from './WorkbenchTabs';
 
@@ -35,6 +42,15 @@ export default function WorkbenchHeader({
 }: Props) {
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
+  const themeTitle = shortcutTitle(`Switch to ${nextTheme} palette`, THEME_SHORTCUT);
+  useEffect(() => {
+    // The API workspace is outside WorkspaceApp; its detached window handles
+    // the Live Operator shortcut locally (the overlay is handled by App).
+    if (!API_WORKSPACE) return undefined;
+    const onToggle = () => onToggleLiveOperator();
+    window.addEventListener(LIVE_OPERATOR_TOGGLE_EVENT, onToggle);
+    return () => window.removeEventListener(LIVE_OPERATOR_TOGGLE_EVENT, onToggle);
+  }, [onToggleLiveOperator]);
   return (
     <header className="api-topbar flex shrink-0 items-center gap-3 px-4">
       {API_WORKSPACE ? null : (
@@ -78,8 +94,12 @@ export default function WorkbenchHeader({
           <KeyRound className="h-[15px] w-[15px]" aria-hidden="true" />
         </IconAction>
         <IconAction
-          label="Live Operator"
-          title={liveOperatorOn ? 'Live Operator is on' : 'Show Live Operator'}
+          label={`Live Operator (${shortcutLabel(LIVE_OPERATOR_SHORTCUT)})`}
+          title={
+            liveOperatorOn
+              ? shortcutTitle('Live Operator is on', LIVE_OPERATOR_SHORTCUT)
+              : shortcutTitle('Show Live Operator', LIVE_OPERATOR_SHORTCUT)
+          }
           onClick={onToggleLiveOperator}
           variant="bare"
           className={liveOperatorOn ? 'on' : ''}
@@ -88,7 +108,7 @@ export default function WorkbenchHeader({
         >
           <OperatorMark size={15} />
         </IconAction>
-        <IconAction label={`Switch to ${nextTheme} palette`} onClick={toggleTheme} variant="bare">
+        <IconAction label={themeTitle} title={themeTitle} onClick={toggleTheme} variant="bare">
           {theme === 'paper' ? <Moon className="h-[15px] w-[15px]" aria-hidden="true" /> : <Sun className="h-[15px] w-[15px]" aria-hidden="true" />}
         </IconAction>
         {API_WORKSPACE ? null : (

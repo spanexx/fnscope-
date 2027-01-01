@@ -17,6 +17,8 @@ interface AppShellProps {
   /** Optional slim toolbar above the drawer body (panel launch controls). */
   drawerActions?: React.ReactNode;
   provenance: React.ReactNode;
+  /** Slim footer owned by detached panel windows; null in the main window. */
+  statusBar?: React.ReactNode;
   terminal: React.ReactNode;
   sidebarOpen: boolean;
   sidebarWidth: number;
@@ -44,6 +46,7 @@ export default function AppShell({
   drawer,
   drawerActions,
   provenance,
+  statusBar = null,
   terminal,
   sidebarOpen,
   sidebarWidth,
@@ -301,6 +304,8 @@ export default function AppShell({
       </div>
 
       {terminal}
+
+      {statusBar}
 
       {provenance}
     </div>

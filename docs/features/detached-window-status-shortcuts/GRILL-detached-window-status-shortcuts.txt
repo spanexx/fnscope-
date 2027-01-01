@@ -1,0 +1,91 @@
+fnscope — detached-window-status-shortcuts — GRILL (requirements lock)
+======================================================================
+
+Status: Locked
+Date: 2027-01-01
+Owner: feature-detached-window-status-shortcuts (lead implementation sub-agent)
+Delegation: orchestrator task prompt for branch feature/detached-window-status-shortcuts
+(base fix/visible-header-menus); user quotes below are verbatim from that prompt.
+
+SOURCE (verbatim user asks):
+- "Every detached/secondary window (Assistant, Inspector, Terminal, AI/API Workspace, etc.)
+  currently shows the full File / Edit / View menu bar. That belongs ONLY in the main fnscope
+  window."
+- "Add a minimal bottom status bar component shared by EVERY detached window ... lighter than
+  the main window's full ProvenanceStrip ... In each detached window's status bar, dynamically
+  render a clickable tab/button for every other currently detached window (exclude current
+  window)."
+- "Every listed global action must have a dedicated shortcut AND show the accurate shortcut hint
+  in its button/tooltip/menu item, suppressing shortcuts while typing inside
+  inputs/textareas/contentEditable/modals per existing rules."
+- "Create feature pack docs/features/detached-window-status-shortcuts/ ... add drift entry D-146."
+
+Locked answers:
+
+Q: Where does the File/Edit/View menu live?
+A: Only in the main fnscope window. Windows/Linux attach the native Tauri menu to "main" only
+   (instead of app-wide), and panel windows created through `plugin:webview|create_webview_window`
+   or `create_panel_window` never inherit it. macOS keeps one global NSApp menu because Tauri
+   cannot attach/remove menus per window; this caveat is documented in `main.rs`/`native_menu.rs`.
+   Browser lanes never render `AppMenuBar` in panel/API documents.
+WHY: The detached windows are single-purpose surfaces; a File/Edit/View bar there duplicates main
+     chrome, wastes vertical space and exposes commands that act on the main canvas.
+SOURCE: user menu requirement above; `apps/desktop/src-tauri/src/main.rs` setup and
+        `tauri::WindowBuilder` app-wide menu inheritance (`tauri` 2.13 `window/mod.rs:393-399`).
+
+Q: What belongs in the detached bottom status bar?
+A: One shared `DetachedWindowStatusBar` component with compact Local-only/workspace identity,
+   current window title, optional request/verdict detail for the API workspace, and clickable
+   switcher tabs for every other open detached window (Assistant, Inspector, API Workspace,
+   Terminal in that order), each with its focus shortcut hint. No live-operator, invoke, view,
+   canvas, workspace-dialog or source-control main controls. The main window keeps its full
+   `ProvenanceStrip`.
+WHY: A shared minimal bar keeps detached windows compact while preserving orientation and fast
+     switching; main-only controls are irrelevant or duplicated outside the main canvas.
+SOURCE: user status bar requirement above; existing `ProvenanceStrip` main-only props.
+
+Q: How does the switcher stay in sync across windows?
+A: A module store (`ui/src/state/useDetachedWindows.ts`) tracks normalized `fnscope-panel-*`
+   labels, seeded by `listPanelWindows()` on mount/focus, updated locally on panel mode changes
+   and API workspace create/focus, pruned by Tauri's global `fnscope-panel-closed` event (now
+   emitted for every panel label including `fnscope-panel-api-workbench`), and mirrored over the
+   existing BroadcastChannel as an additive `{ type: 'detached-windows', open: string[] }`
+   message. The current window is always excluded from its own tabs.
+WHY: Native create/close and workspace mode changes can happen in any window; a label-based
+     canonical list with catalog-order normalization prevents duplicate or stale tabs.
+SOURCE: user sync requirement above; existing `list_panel_windows`/`focus_panel_window`,
+        `fnscope-panel-closed`, and `WORKSPACE_SYNC_CHANNEL`.
+
+Q: What are the shortcuts and what happens when a detached window is closed?
+A: `Mod+Shift+G` Source Control toggle, `Mod+Shift+H` Live Operator toggle, `Mod+Shift+W` API
+   Workspace open/focus, `Mod+Shift+P` project Workspace dialog, `Mod+Shift+T` Switch Theme;
+   `Mod+Alt+1..4` focus Assistant, Inspector, API Workspace, Terminal. All are in
+   `SHORTCUT_CATALOG` (new `Windows` group) and show platform hints via
+   `shortcutLabel`/`shortcutTitle`. Focus shortcuts are no-ops when the target window is not open
+   and when pressed inside that target window; they never create windows. All global shortcuts
+   are ignored while typing in inputs/textareas/contentEditable/selects or while an
+   `aria-modal` dialog is open. The API workspace open/focus action uses the detached window when
+   desktop creation succeeds and otherwise the existing browser overlay fallback.
+WHY: Dedicated non-conflicting chords codify power-user access; `Mod+Shift+O` was refined to
+     `Mod+Shift+H` because the existing native File > Open File accelerator already owns
+     `CmdOrCtrl+Shift+O`; no-op on closed targets avoids surprising window creation, and
+     typing/modal guards prevent data loss.
+SOURCE: user shortcut audit and suggested chords above; existing `shortcuts.ts` matcher/catalog
+        and `isTypingTarget`/modal rules; `native_menu.rs` File open-file accelerator.
+
+Q: Which native menu ids change?
+A: `MENU_COMMAND_IDS` and frontend `NATIVE_MENU_COMMAND_IDS` add `toggle-source-control`,
+   `toggle-live-operator`, `open-api-workspace`, `open-workspace`, `toggle-theme` (21 -> 26) and
+   native View accelerators mirror the HTML menu. Each maps to a real event/action, no
+   placeholders.
+WHY: macOS global menu and native accelerators must stay in sync with visible HTML menu items;
+     the existing id table is the contract tests enforce.
+SOURCE: user menu/shortcut requirement above; existing `native_menu.rs` / `nativeCommands.ts`
+        id parity test.
+
+Q: What about browser lanes and disabled states?
+A: `listPanelWindows()`/`focusPanelWindow()` remain no-ops in the browser; the detached status
+   bar renders zero tabs gracefully, never crashes, and never shows a File/Edit/View menu.
+   Disabled triggers keep their "Open a project first" tooltip.
+WHY: The same UI is served from the browser lane; detached native windows only exist in Tauri.
+SOURCE: user browser-lane requirement above; `platform/desktop.ts` browser no-ops.

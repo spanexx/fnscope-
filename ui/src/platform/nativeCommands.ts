@@ -1,4 +1,11 @@
 import type { ViewId } from '../types/index';
+import {
+  API_WORKSPACE_TOGGLE_EVENT,
+  LIVE_OPERATOR_TOGGLE_EVENT,
+  SOURCE_CONTROL_TOGGLE_EVENT,
+  THEME_TOGGLE_EVENT,
+  WORKSPACE_OPEN_EVENT,
+} from '../state/shortcutEvents';
 
 /** Real frontend commands the native OS menu may emit (mirrors Rust menu ids). */
 export const NATIVE_MENU_COMMAND_IDS = [
@@ -22,6 +29,11 @@ export const NATIVE_MENU_COMMAND_IDS = [
   'toggle-explorer',
   'toggle-terminal',
   'toggle-assistant',
+  'toggle-source-control',
+  'toggle-live-operator',
+  'open-api-workspace',
+  'open-workspace',
+  'toggle-theme',
   'keyboard-shortcuts',
 ] as const;
 
@@ -41,6 +53,11 @@ export type NativeMenuAction =
   | { type: 'toggle-explorer' }
   | { type: 'toggle-terminal' }
   | { type: 'toggle-assistant' }
+  | { type: 'toggle-source-control' }
+  | { type: 'toggle-live-operator' }
+  | { type: 'open-api-workspace' }
+  | { type: 'open-workspace' }
+  | { type: 'toggle-theme' }
   | { type: 'shortcuts' };
 
 /** Callbacks from the mounted App; every native command reaches a real action. */
@@ -112,6 +129,16 @@ export function nativeMenuAction(command: string): NativeMenuAction | null {
       return { type: 'toggle-terminal' };
     case 'toggle-assistant':
       return { type: 'toggle-assistant' };
+    case 'toggle-source-control':
+      return { type: 'toggle-source-control' };
+    case 'toggle-live-operator':
+      return { type: 'toggle-live-operator' };
+    case 'open-api-workspace':
+      return { type: 'open-api-workspace' };
+    case 'open-workspace':
+      return { type: 'open-workspace' };
+    case 'toggle-theme':
+      return { type: 'toggle-theme' };
     case 'keyboard-shortcuts':
       return { type: 'shortcuts' };
     default:
@@ -167,6 +194,21 @@ export function runNativeMenuCommand(
       break;
     case 'toggle-assistant':
       actions.toggleAssistant();
+      break;
+    case 'toggle-source-control':
+      dispatch(SOURCE_CONTROL_TOGGLE_EVENT);
+      break;
+    case 'toggle-live-operator':
+      dispatch(LIVE_OPERATOR_TOGGLE_EVENT);
+      break;
+    case 'open-api-workspace':
+      dispatch(API_WORKSPACE_TOGGLE_EVENT);
+      break;
+    case 'open-workspace':
+      dispatch(WORKSPACE_OPEN_EVENT);
+      break;
+    case 'toggle-theme':
+      dispatch(THEME_TOGGLE_EVENT);
       break;
     case 'shortcuts':
       dispatch('fnscope:open-shortcuts');

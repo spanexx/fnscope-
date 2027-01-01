@@ -72,3 +72,15 @@ the UI, and make Node view fit the viewport.
 - Full PTY/ANSI emulation, command streaming while running.
 - First-run empty-store layout; the desktop still requires one stored project to start.
 - Persisting the invoke drawer, assistant panel, search text or call-path trail.
+
+## Detached window chrome and global shortcuts addendum (2027-01-01)
+
+- Detached native windows (Assistant, Inspector, Terminal, API Workspace) show no File/Edit/View
+  menu bar on Windows/Linux; the main window owns the native menu there, while macOS keeps its
+  shared global NSApp menu. Main keeps the compact HTML menu row.
+- Every detached window has a shared minimal bottom `DetachedWindowStatusBar` with workspace
+  identity and focus tabs for all other open detached windows; window labels sync through native
+  list/close events and the workspace BroadcastChannel. Browser lanes gracefully show no tabs.
+- Global shortcuts include Source Control `Mod+Shift+G`, Live Operator `Mod+Shift+H`, API
+  Workspace `Mod+Shift+W`, Workspace `Mod+Shift+P`, Switch Theme `Mod+Shift+T`, and detached
+  focus `Mod+Alt+1..4`; hints use `shortcutTitle`/`shortcutLabel`, and typing/modal guards apply.

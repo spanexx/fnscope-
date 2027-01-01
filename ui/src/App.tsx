@@ -12,6 +12,7 @@ import { UiBridgeClient } from './platform/uiBridge';
 import { captureViewport } from './vision';
 import AppShell from './components/AppShell';
 import DetachablePanel from './components/DetachablePanel';
+import DetachedWindowStatusBar from './components/DetachedWindowStatusBar';
 import CanvasStatus from './components/CanvasStatus';
 import ConfirmDialog from './components/ConfirmDialog';
 import FileEditor from './components/FileEditor';
@@ -149,6 +150,8 @@ import {
   type PanelMode,
 } from './state/uiState';
 import { useWorkspacePanelBridge } from './state/useWorkspacePanelBridge';
+import { useDetachedWindowSync, noteDetachedWindowOpened, noteDetachedWindowClosed } from './state/useDetachedWindows';
+import { useShortcutEvents } from './state/useShortcutEvents';
 import { useQuoteRevealTarget } from './state/useQuoteRevealTarget';
 import { pickInitialScopeId, rememberScopeId, scopeIdKey } from './state/scope';
 import { errorMessage, isAbortError } from './state/errors';
@@ -317,13 +320,10 @@ function WorkspaceApp() {
   const stickerClearance = useDrawerClearance(Boolean(openFile && drawerOpen));
   const canPopOut = isDesktopShell();
   const updatePanel = useCallback((panelId: PanelId, patch: Partial<{ mode: PanelMode; bounds: PanelBounds }>) => {
-    const currentPanels = getUiState().panels;
-    setUiState({
-      panels: {
-        ...currentPanels,
-        [panelId]: { ...currentPanels[panelId], ...patch },
-      },
-    });
+    const currentPanels = getUiState().panels; const wasWindow = currentPanels[panelId].mode === 'window';
+    setUiState({ panels: { ...currentPanels, [panelId]: { ...currentPanels[panelId], ...patch } } });
+    if (patch.mode === 'window') noteDetachedWindowOpened(panelWindowLabel(panelId));
+    else if (patch.mode && patch.mode !== 'window' && wasWindow) noteDetachedWindowClosed(panelWindowLabel(panelId));
   }, []);
   const setPanelMode = useCallback(
     (panelId: PanelId, mode: PanelMode) => updatePanel(panelId, { mode }),
@@ -337,7 +337,7 @@ function WorkspaceApp() {
     if (PANEL_WINDOW) return;
     const openLabels = await listPanelWindows();
     const reconciled = reconcilePanelModes(getUiState().panels, openLabels);
-    if (reconciled.changed) setUiState({ panels: reconciled.panels });
+    if (reconciled.changed) { setUiState({ panels: reconciled.panels }); reconciled.recoveredIds.forEach((id) => noteDetachedWindowClosed(panelWindowLabel(id))); }
   }, []);
 
   const ensurePanelReachable = useCallback(
@@ -485,7 +485,7 @@ function WorkspaceApp() {
   }, [schemas, drafts]);
 
   useTerminalHeightClamp();
-
+  useDetachedWindowSync();
   useWorkspacePanelBridge({
     panelWindow: PANEL_WINDOW,
     scopeId,
@@ -1021,7 +1021,6 @@ function WorkspaceApp() {
       setRemoveTarget(null);
     }
   }, [push, removeTarget, removingScopeId, requestReload, closeFile]);
-
   const scopes = boot.status === 'ready' ? boot.list.scopes : [];
   const scope = scopes.find((entry) => entry.id === scopeId) || null;
   const graph =
@@ -1030,6 +1029,7 @@ function WorkspaceApp() {
     graphLoad.status === 'error' && graphLoad.scopeId === scopeId ? graphLoad : null;
   const compatibility = boot.status === 'ready' ? boot.compatibility : false;
   const sourceControl = useSourceControlHost(scope);
+  useShortcutEvents({ panelWindow: PANEL_WINDOW, apiScope: scope ? { id: scope.id, label: scope.label } : null, onToggleLiveOperator: toggleLiveOperator });
   const { reviewChange, clearChanges } = useCanvasChangeSync(scope, setRecentChanges, push);
   const openWorkspaceTab = (tab: WorkspaceTab) => {
     if (!scope || scope.compatibility) return;
@@ -1203,7 +1203,6 @@ function WorkspaceApp() {
       }
     };
   }, [scope, refreshGraph, push, notifyWorkspacePaths]);
-
 
   /** A shell block asks the terminal dock to focus its session id. */
   useEffect(() => {
@@ -3255,6 +3254,7 @@ function WorkspaceApp() {
           {...sourceControl.stripProps}
         />
       )}
+      statusBar={PANEL_WINDOW ? <DetachedWindowStatusBar currentWindow={PANEL_WINDOW} workspaceLabel={scope?.label} /> : null}
       terminal={panelDocked('terminal') ? terminalContent : null}
         sidebarOpen={sidebarOpen}
         sidebarWidth={ui.sidebarWidth}

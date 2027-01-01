@@ -57,6 +57,7 @@ export function useWorkspaceSync({
         onPanelClosedRef.current(message.panel);
         return;
       }
+      if (message.type === 'detached-windows') return;
       if (message.type === 'open-session') {
         if (panelWindow === 'assistant') {
           window.dispatchEvent(

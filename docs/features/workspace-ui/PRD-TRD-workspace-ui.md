@@ -402,3 +402,24 @@ before that feature they are simply absent.
   `.ws-drawer-resizer`) keep their existing classes, ARIA and drag/keyboard/reset wiring, with
   an 8px hit area and a resting hairline that highlights accent on hover, focus-visible and
   active drag.
+
+## Detached status bar, main-only menus and shortcut audit (2027-01-01)
+
+- Detached windows (Assistant, Inspector, Terminal, API Workspace) no longer show a File/Edit/View
+  menu: Windows/Linux attach the native Tauri menu to `main` only, and `AppMenuBar` hides itself
+  in panel/API documents. macOS keeps its shared global NSApp menu (documented caveat).
+- Every detached window renders the shared minimal `DetachedWindowStatusBar` at the bottom
+  (`data-detached-status-bar`): Local-only/workspace identity, current window title, optional API
+  request/verdict detail, and a switcher listing every other open detached window
+  (`data-detached-window-tab`, current excluded) with its focus shortcut hint. Clicking focuses
+  via `focus_panel_window`. The main `ProvenanceStrip` remains the full main-window footer.
+- Open/dock/close sync uses `list_panel_windows`, `fnscope-panel-closed` (now for every
+  `fnscope-panel-*` label including API workbench), and the additive workspace BroadcastChannel
+  message `{ type: 'detached-windows', open }`; browser lanes show no tabs without errors.
+- Added dedicated global shortcuts with visible hints and `SHORTCUT_CATALOG` entries: Source
+  Control `Mod+Shift+G`, Live Operator `Mod+Shift+H`, API Workspace `Mod+Shift+W`, Workspace
+  `Mod+Shift+P`, Switch Theme `Mod+Shift+T`, and detached focus `Mod+Alt+1..4`
+  (Assistant/Inspector/API Workspace/Terminal). All are suppressed while typing or in an
+  `aria-modal` dialog; focus shortcuts no-op when the target is not open. View menu (HTML and
+  native) includes matching items/accelerators and native command ids grew to 26.
+

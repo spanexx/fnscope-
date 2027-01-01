@@ -1,4 +1,5 @@
 /** Guards that keep desktop/webview browser chrome shortcuts out of fnscope. */
+import { globalShortcutForEvent, shouldIgnoreGlobalShortcut } from './shortcuts';
 
 /** Minimal keyboard event shape used by the pure shortcut classifier. */
 export interface ShortcutLike {
@@ -54,6 +55,10 @@ export function installWebviewShortcutGuard(
 ): () => void {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
+    // GlobalShortcutHost owns fnscope's app chords even when they collide with
+    // browser defaults (Ctrl+Shift+P/T); typing/modal cases still fall through
+    // to the normal chrome guard so the browser default never leaks through.
+    if (globalShortcutForEvent(event) && !shouldIgnoreGlobalShortcut(event)) return;
     blockBrowserChromeShortcut(event, {
       allowCtrlJ: options.allowCtrlJ,
       allowAltHistory: false,

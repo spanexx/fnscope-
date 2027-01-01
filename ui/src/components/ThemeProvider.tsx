@@ -13,6 +13,8 @@ import {
   setUiState,
   subscribeUiState,
 } from '../state/uiState';
+import { THEME_TOGGLE_EVENT } from '../state/shortcutEvents';
+import GlobalShortcutHost from './GlobalShortcutHost';
 
 interface ThemeContextValue {
   theme: ThemeName;
@@ -44,8 +46,19 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setUiState({ theme: getUiState().theme === 'paper' ? 'graphite' : 'paper' });
   }, []);
 
+  useEffect(() => {
+    const onToggle = () => toggleTheme();
+    window.addEventListener(THEME_TOGGLE_EVENT, onToggle);
+    return () => window.removeEventListener(THEME_TOGGLE_EVENT, onToggle);
+  }, [toggleTheme]);
+
   const value = useMemo(() => ({ theme, setTheme, toggleTheme }), [theme, setTheme, toggleTheme]);
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+  return (
+    <ThemeContext.Provider value={value}>
+      <GlobalShortcutHost />
+      {children}
+    </ThemeContext.Provider>
+  );
 }
 
 export function useTheme(): ThemeContextValue {
