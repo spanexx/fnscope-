@@ -96,6 +96,21 @@ impl AppState {
         let registry = Arc::new(workspace::ScopeRegistry::new(config));
         let turns = Arc::new(agent::turns::TurnController::new(registry.store()));
         let rescan = rescan::RescanCoordinator::new(registry.store(), Arc::clone(&registry));
+        let watcher_presence = Arc::new(watchers::WatcherPresence::new());
+        if let Some(store) = registry.store() {
+            if let Ok(claims) =
+                store.expire_all_active_watcher_claims("server restarted before dispatch")
+            {
+                for claim in claims {
+                    watcher_presence.record_stop(
+                        &claim.project_scope_id,
+                        &claim.source_watcher_id,
+                        "expired",
+                        "Auto-continue expired: the server restarted before this prompt dispatched.",
+                    );
+                }
+            }
+        }
         Self {
             registry,
             bind,
@@ -109,7 +124,7 @@ impl AppState {
             opencode,
             engines,
             rescan,
-            watcher_presence: Arc::new(watchers::WatcherPresence::new()),
+            watcher_presence,
             sessions: Arc::new(session::SessionRuntime::new()),
             watcher_wakes: std::sync::Mutex::new(std::collections::HashMap::new()),
         }

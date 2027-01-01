@@ -9131,13 +9131,23 @@ test('watcher countdown, stop and origin helpers drive the presence strip', () =
   assert.equal(watcherStopLabel('turn_limit'), 'Turn limit');
   assert.equal(watcherStopLabel('dispatch_failed'), 'Dispatch failed');
   assert.equal(watcherStopLabel('disabled'), 'Disabled');
+  assert.equal(watcherStopLabel('deduped'), 'Deduped');
+  assert.equal(watcherStopLabel('satisfied'), 'Already done');
+  assert.equal(watcherStopLabel('stale'), 'Stale');
+  assert.equal(watcherStopLabel('superseded'), 'Superseded');
+  assert.equal(watcherStopLabel('claim_lost'), 'Claim lost');
+  assert.equal(watcherStopLabel('expired'), 'Expired');
   assert.equal(watcherStopLabel('mystery'), 'Stopped');
 
   assert.equal(watcherStopTone('halt'), 'err');
   assert.equal(watcherStopTone('dispatch_failed'), 'err');
   assert.equal(watcherStopTone('turn_limit'), 'err');
+  assert.equal(watcherStopTone('claim_lost'), 'err');
   assert.equal(watcherStopTone('activity'), 'warn');
   assert.equal(watcherStopTone('cancelled'), 'warn');
+  assert.equal(watcherStopTone('deduped'), 'warn');
+  assert.equal(watcherStopTone('stale'), 'warn');
+  assert.equal(watcherStopTone('satisfied'), 'warn');
 
   const idle = watcherStickerSummary([{ enabled: true }, { enabled: false }]);
   assert.equal(idle.total, 2);

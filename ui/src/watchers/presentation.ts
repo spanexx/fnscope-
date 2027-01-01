@@ -94,6 +94,18 @@ export function watcherStopLabel(reason: string): string {
       return 'Dispatch failed';
     case 'disabled':
       return 'Disabled';
+    case 'deduped':
+      return 'Deduped';
+    case 'satisfied':
+      return 'Already done';
+    case 'stale':
+      return 'Stale';
+    case 'superseded':
+      return 'Superseded';
+    case 'claim_lost':
+      return 'Claim lost';
+    case 'expired':
+      return 'Expired';
     default:
       return 'Stopped';
   }
@@ -101,7 +113,10 @@ export function watcherStopLabel(reason: string): string {
 
 /** Tone for a stop notice: halts and failures read as errors, the rest warn. */
 export function watcherStopTone(reason: string): 'err' | 'warn' {
-  return reason === 'halt' || reason === 'dispatch_failed' || reason === 'turn_limit'
+  return reason === 'halt' ||
+    reason === 'dispatch_failed' ||
+    reason === 'turn_limit' ||
+    reason === 'claim_lost'
     ? 'err'
     : 'warn';
 }

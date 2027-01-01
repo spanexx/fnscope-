@@ -63,6 +63,7 @@ pub(crate) async fn note_human_watcher_activity(state: &AppState, project_scope:
     let Some(store) = state.registry.store() else {
         return;
     };
+    let _ = store.finish_active_watcher_claims(project_scope, "superseded", "human took over");
     let project_scope = project_scope.to_owned();
     let _ =
         tokio::task::spawn_blocking(move || store.reset_watcher_turns_for_project(&project_scope))
@@ -131,6 +132,7 @@ pub(crate) async fn wake_watchers_after_final(
     let Ok(Ok((profiles, states))) = listed else {
         return;
     };
+    let known_profiles = profiles.clone();
     let mut results: Vec<(fnscope_store::WatcherProfile, watchers::WatcherRun)> = Vec::new();
     let mut halt_actor: Option<(String, String)> = None;
     for profile in profiles {
@@ -190,6 +192,11 @@ pub(crate) async fn wake_watchers_after_final(
         state
             .watcher_presence
             .halt(&project_scope, &actor_id, &actor_label);
+        let _ = store.finish_active_watcher_claims(
+            &project_scope,
+            "superseded",
+            "halted by watcher veto",
+        );
         for (profile, run) in &results {
             if profile.id == actor_id
                 || profile.mode != "auto_continue"
@@ -212,6 +219,17 @@ pub(crate) async fn wake_watchers_after_final(
         }
         return;
     }
+    let context = scope
+        .project_root
+        .as_deref()
+        .and_then(|root| store.goal_context(std::path::Path::new(root)).ok())
+        .unwrap_or_default();
+    let view = fnscope_model::WatcherStateView::from_context(&context);
+    let mut candidates: Vec<(
+        fnscope_store::WatcherProfile,
+        String,
+        fnscope_model::WatcherIntent,
+    )> = Vec::new();
     for (profile, run) in results {
         if profile.mode != "auto_continue" || run.verdict == "halt" {
             continue;
@@ -259,17 +277,85 @@ pub(crate) async fn wake_watchers_after_final(
             .await;
             continue;
         }
-        let token = state.watcher_presence.schedule(
+        let intent = watchers::intent_from_run(&profile.id, &run, &prompt, &context);
+        candidates.push((profile, prompt, intent));
+    }
+    // Higher-priority intents (deterministic flow findings) claim first so a
+    // lower-priority planning suggestion is visibly deduped to the owner.
+    candidates.sort_by(|left, right| {
+        right
+            .2
+            .priority
+            .cmp(&left.2.priority)
+            .then_with(|| left.0.id.cmp(&right.0.id))
+    });
+    for (profile, prompt, intent) in candidates {
+        let freshness = view.freshness(&intent);
+        if !freshness.is_fresh() {
+            let (reason, message) = watchers::freshness_stop(&freshness);
+            state
+                .watcher_presence
+                .record_stop(&project_scope, &profile.id, &reason, &message);
+            continue;
+        }
+        let _ = store.finish_watcher_claims_for_source(
             &project_scope,
-            &profile,
-            &prompt,
-            profile.countdown_seconds,
+            &profile.id,
+            "superseded",
+            "replaced by newer watcher verdict",
         );
-        spawn_watcher_countdown(
-            Arc::clone(state),
-            project_scope.clone(),
-            profile.id.clone(),
-            token,
-        );
+        let proposal = match store.propose_watcher_claim(&project_scope, &intent) {
+            Ok(proposal) => proposal,
+            Err(error) => {
+                eprintln!("watcher `{}` claim propose failed: {error}", profile.id);
+                continue;
+            }
+        };
+        match proposal {
+            fnscope_store::WatcherClaimProposal::Duplicate(owner) => {
+                let owner_label =
+                    watchers::watcher_label(&known_profiles, &owner.source_watcher_id);
+                let message = format!("Deduplicated: `{owner_label}` already owns this work item.");
+                state.watcher_presence.record_stop(
+                    &project_scope,
+                    &profile.id,
+                    "deduped",
+                    &message,
+                );
+            }
+            fnscope_store::WatcherClaimProposal::Proposed(claim) => {
+                match store.schedule_watcher_claim(
+                    &project_scope,
+                    &claim.claim_id,
+                    profile.countdown_seconds,
+                ) {
+                    Ok(scheduled) => {
+                        let meta = watchers::claim_meta(&scheduled);
+                        let token = state.watcher_presence.schedule_claim(
+                            &project_scope,
+                            &profile,
+                            &prompt,
+                            profile.countdown_seconds,
+                            Some(meta),
+                        );
+                        spawn_watcher_countdown(
+                            Arc::clone(state),
+                            project_scope.clone(),
+                            profile.id.clone(),
+                            token,
+                        );
+                    }
+                    Err(error) => {
+                        let _ = store.finish_watcher_claim(
+                            &project_scope,
+                            &claim.claim_id,
+                            "cancelled",
+                            "could not schedule countdown",
+                        );
+                        eprintln!("watcher `{}` claim schedule failed: {error}", profile.id);
+                    }
+                }
+            }
+        }
     }
 }

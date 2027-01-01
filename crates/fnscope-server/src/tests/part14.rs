@@ -2,15 +2,18 @@ use super::*;
 
 #[tokio::test]
 async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
-    let continue_reply = Ok(
-        "{\"verdict\":\"continue\",\"rationale\":\"Goal still has work\",\
-             \"nextPrompt\":\"Keep going\",\"findings\":[]}"
-            .to_owned(),
-    );
     let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
         Ok("Main answer done.".to_owned()),
-        continue_reply.clone(),
-        continue_reply,
+        Ok(
+            "{\"verdict\":\"continue\",\"rationale\":\"Goal still has work\",\
+                 \"nextPrompt\":\"Keep A going\",\"findings\":[]}"
+                .to_owned(),
+        ),
+        Ok(
+            "{\"verdict\":\"continue\",\"rationale\":\"Goal still has work\",\
+                 \"nextPrompt\":\"Keep B going\",\"findings\":[]}"
+                .to_owned(),
+        ),
     ]);
     let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
     let app = build_router(Arc::clone(&state));
@@ -61,7 +64,12 @@ async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
     for row in rows {
         assert_eq!(row["countdown"]["state"], "running");
         assert_eq!(row["countdown"]["totalSeconds"], 30);
-        assert_eq!(row["countdown"]["prompt"], "Keep going");
+        let expected_prompt = if row["profile"]["id"] == "wat_a" {
+            "Keep A going"
+        } else {
+            "Keep B going"
+        };
+        assert_eq!(row["countdown"]["prompt"], expected_prompt);
         let remaining = row["countdown"]["remainingSeconds"]
             .as_i64()
             .expect("remaining seconds");
@@ -144,7 +152,7 @@ async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
     assert_eq!(response.status(), StatusCode::OK);
     let taken = body_json(response).await;
     assert_eq!(taken["ok"], true);
-    assert_eq!(taken["prompt"], "Keep going");
+    assert_eq!(taken["prompt"], "Keep A going");
 
     let response = call(
         app.clone(),

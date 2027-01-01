@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use super::watcher_dispatch_claims::*;
 use crate::*;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
@@ -59,6 +60,17 @@ pub(crate) fn spawn_watcher_countdown(
                         .await;
                     break;
                 }
+                watchers::CountdownPoll::ReadyClaim(ready) => {
+                    dispatch_watcher_auto_continue_claimed(
+                        &state,
+                        &project_scope,
+                        &watcher_id,
+                        &ready.prompt,
+                        &ready.claim,
+                    )
+                    .await;
+                    break;
+                }
             }
         }
     });
@@ -71,6 +83,28 @@ pub(crate) async fn dispatch_watcher_auto_continue(
     watcher_id: &str,
     prompt: &str,
 ) {
+    dispatch_watcher_auto_continue_inner(state, project_scope, watcher_id, prompt, None).await;
+}
+
+/// Dispatches one coordinated claim after revalidating freshness and fencing.
+pub(crate) async fn dispatch_watcher_auto_continue_claimed(
+    state: &Arc<AppState>,
+    project_scope: &str,
+    watcher_id: &str,
+    prompt: &str,
+    claim: &watchers::CountdownClaim,
+) {
+    dispatch_watcher_auto_continue_inner(state, project_scope, watcher_id, prompt, Some(claim))
+        .await;
+}
+
+async fn dispatch_watcher_auto_continue_inner(
+    state: &Arc<AppState>,
+    project_scope: &str,
+    watcher_id: &str,
+    prompt: &str,
+    claimed: Option<&watchers::CountdownClaim>,
+) {
     let Some(scope) = state.registry.scope(project_scope) else {
         return;
     };
@@ -80,6 +114,13 @@ pub(crate) async fn dispatch_watcher_auto_continue(
     let profile = match store.get_watcher_profile(watcher_id) {
         Ok(Some(profile)) => profile,
         _ => {
+            finish_claim_on_stop(
+                &store,
+                project_scope,
+                claimed,
+                "cancelled",
+                "watcher missing",
+            );
             state.watcher_presence.record_stop(
                 project_scope,
                 watcher_id,
@@ -90,6 +131,13 @@ pub(crate) async fn dispatch_watcher_auto_continue(
         }
     };
     if !profile.enabled || profile.mode != "auto_continue" {
+        finish_claim_on_stop(
+            &store,
+            project_scope,
+            claimed,
+            "cancelled",
+            "watcher disabled before dispatch",
+        );
         state.watcher_presence.record_stop(
             project_scope,
             watcher_id,
@@ -97,6 +145,11 @@ pub(crate) async fn dispatch_watcher_auto_continue(
             "Auto-continue stopped: the watcher is disabled or no longer in auto-continue mode.",
         );
         return;
+    }
+    if let Some(claim) = claimed {
+        if !check_claim_fresh(state, &store, &scope, project_scope, watcher_id, claim) {
+            return;
+        }
     }
     let conversation_key = session_scope_key(&scope);
     let origin = watchers::session_owner(watcher_id);
@@ -112,6 +165,13 @@ pub(crate) async fn dispatch_watcher_auto_continue(
     {
         Ok(lease) => lease,
         Err(reason) => {
+            finish_claim_on_stop(
+                &store,
+                project_scope,
+                claimed,
+                "cancelled",
+                reason.stop_reason(),
+            );
             state.watcher_presence.record_stop(
                 project_scope,
                 watcher_id,
@@ -127,6 +187,13 @@ pub(crate) async fn dispatch_watcher_auto_continue(
         Ok(Some(profile)) if profile.enabled && profile.mode == "auto_continue" => profile,
         _ => {
             lease.finish("cancelled", Some("watcher disabled before dequeue"));
+            finish_claim_on_stop(
+                &store,
+                project_scope,
+                claimed,
+                "cancelled",
+                "watcher disabled before dequeue",
+            );
             state.watcher_presence.record_stop(
                 project_scope,
                 watcher_id,
@@ -148,6 +215,13 @@ pub(crate) async fn dispatch_watcher_auto_continue(
     .flatten();
     if !row.as_ref().is_some_and(|row| row.enabled) {
         lease.finish("cancelled", Some("watcher disabled before dequeue"));
+        finish_claim_on_stop(
+            &store,
+            project_scope,
+            claimed,
+            "cancelled",
+            "watcher disabled before dequeue",
+        );
         state.watcher_presence.record_stop(
             project_scope,
             watcher_id,
@@ -164,6 +238,13 @@ pub(crate) async fn dispatch_watcher_auto_continue(
         lease.finish(
             "cancelled",
             Some("watcher turn limit reached before dequeue"),
+        );
+        finish_claim_on_stop(
+            &store,
+            project_scope,
+            claimed,
+            "cancelled",
+            "watcher turn limit reached",
         );
         state
             .watcher_presence
@@ -183,6 +264,13 @@ pub(crate) async fn dispatch_watcher_auto_continue(
     let prompt = prompt.trim();
     if prompt.is_empty() {
         lease.finish("cancelled", Some("empty watcher prompt"));
+        finish_claim_on_stop(
+            &store,
+            project_scope,
+            claimed,
+            "cancelled",
+            "empty watcher prompt",
+        );
         state.watcher_presence.record_stop(
             project_scope,
             watcher_id,
@@ -191,6 +279,26 @@ pub(crate) async fn dispatch_watcher_auto_continue(
         );
         return;
     }
+    let mut leased_claim: Option<fnscope_store::WatcherClaim> = None;
+    if let Some(claim) = claimed {
+        match acquire_claim_after_queue(
+            state,
+            &store,
+            &scope,
+            project_scope,
+            watcher_id,
+            &lease,
+            claim,
+        )
+        .await
+        {
+            ClaimAttempt::Ready(claim_row) => leased_claim = Some(claim_row),
+            ClaimAttempt::Stopped => return,
+        }
+    }
+    let heartbeat = leased_claim
+        .as_ref()
+        .map(|claim| start_claim_heartbeat(Arc::clone(&store), project_scope.to_owned(), claim));
     let request = assistant::AssistantRequest {
         question: prompt.to_owned(),
         agent_loop: true,
@@ -201,6 +309,17 @@ pub(crate) async fn dispatch_watcher_auto_continue(
     };
     let response =
         answer_in_scope_with_turn(state, project_scope, request, Some(lease), None).await;
+    if let Some((tx, handle)) = heartbeat {
+        let _ = tx.send(());
+        let _ = handle.await;
+    }
+    if let Some(claim) = leased_claim.as_ref() {
+        let success = response.status().is_success();
+        let finished = complete_claim_after_turn(&store, project_scope, claim, success).await;
+        if !success && !finished {
+            return;
+        }
+    }
     if !response.status().is_success() {
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), 64 * 1024)

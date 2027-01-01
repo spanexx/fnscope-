@@ -102,7 +102,7 @@ fn schema_29_migrates_v27_rows_to_main_and_allows_watcher_coexistence() {
     }
 
     let store = Store::open(&path).expect("migrate v27 store");
-    assert_eq!(STORE_SCHEMA_VERSION, 37);
+    assert_eq!(STORE_SCHEMA_VERSION, 38);
     let version: String = store
         .lock()
         .query_row(

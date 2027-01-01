@@ -584,6 +584,39 @@ CREATE TABLE IF NOT EXISTS watcher_scope_state (
 );
 CREATE INDEX IF NOT EXISTS watcher_scope_state_project
     ON watcher_scope_state(project_scope_id);
+CREATE TABLE IF NOT EXISTS watcher_claims (
+    project_scope_id TEXT NOT NULL,
+    claim_id TEXT PRIMARY KEY,
+    intent_key TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'freeform',
+    target_id TEXT NOT NULL DEFAULT '',
+    plan_id TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT 'freeform',
+    prompt TEXT NOT NULL DEFAULT '',
+    prompt_hash TEXT NOT NULL DEFAULT '',
+    source_watcher_id TEXT NOT NULL,
+    state_fingerprint TEXT NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    generation INTEGER NOT NULL DEFAULT 1,
+    countdown_seconds INTEGER,
+    scheduled_at TEXT,
+    deadline_at TEXT,
+    claimed_at TEXT,
+    heartbeat_at TEXT,
+    expires_at TEXT,
+    turn_id TEXT,
+    outcome TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS watcher_claims_project_status
+    ON watcher_claims(project_scope_id, status);
+CREATE INDEX IF NOT EXISTS watcher_claims_project_source
+    ON watcher_claims(project_scope_id, source_watcher_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS watcher_claims_active_intent
+    ON watcher_claims(project_scope_id, intent_key)
+    WHERE status IN ('proposed','scheduled','dispatching','running');
 CREATE TABLE IF NOT EXISTS open_findings (
     project_scope_id TEXT NOT NULL,
     watcher_id TEXT NOT NULL,

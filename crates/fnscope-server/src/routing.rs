@@ -1,32 +1,4 @@
 use crate::*;
-use axum::body::{Body, Bytes};
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::middleware::{self, Next};
-use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
-use base64::Engine as _;
-use fnscope_model::{
-    DraftFnRecord, FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint,
-    SchemaRecord, TraceEntry,
-};
-use fnscope_store::{
-    CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
-use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
-use tokio_stream::StreamExt as _;
 /// Builds the complete route table with state attached, so tests need no socket.
 pub fn router(config: ServerConfig) -> Router {
     let workspace =
@@ -344,6 +316,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             put(watcher_profile_update).delete(watcher_profile_delete),
         )
         .route("/api/scopes/{id}/watchers", get(scoped_watchers))
+        .route("/api/scopes/{id}/watcher-board", get(scoped_watcher_board))
         .route(
             "/api/scopes/{id}/watchers/{watcher_id}/enable",
             post(scoped_watcher_enable),

@@ -9,8 +9,17 @@ mod planning_strategies;
 #[cfg(test)]
 #[path = "planning_tests.rs"]
 mod planning_tests;
+#[path = "watcher_intent_parse.rs"]
+mod watcher_intent_parse;
+#[cfg(test)]
+#[path = "watcher_intent_tests.rs"]
+mod watcher_intent_tests;
+#[path = "watcher_intents.rs"]
+mod watcher_intents;
 pub use planning_areas::*;
 pub use planning_strategies::*;
+pub use watcher_intent_parse::*;
+pub use watcher_intents::*;
 
 /// Default execution strategy used by every new project.
 pub const DEFAULT_STRATEGY_ID: &str = "feature-pipeline";

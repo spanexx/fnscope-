@@ -10,6 +10,7 @@
 
 mod checks;
 mod context;
+mod coordination;
 mod engine;
 mod flow_checks;
 mod instructions;
@@ -27,6 +28,10 @@ mod wake;
 #[allow(unused_imports)]
 pub use checks::{run_checks, verdict_for};
 #[allow(unused_imports)]
+pub(crate) use coordination::{
+    claim_meta, freshness_for_claim, freshness_stop, intent_from_run, watcher_label,
+};
+#[allow(unused_imports)]
 pub use instructions::{
     chat_standing_instructions, resolve_allowed_tools, session_owner, standing_instructions,
 };
@@ -34,8 +39,8 @@ pub use instructions::{
 pub use persistence::{auto_wake_allowed, record_blocked_wake, store_findings};
 #[allow(unused_imports)]
 pub use presence::{
-    CountdownPoll, CountdownView, StopView, WatcherPresence, COUNTDOWN_POLL_MS,
-    MAX_COUNTDOWN_SECONDS,
+    CountdownClaim, CountdownPoll, CountdownView, ReadyClaim, StopView, WatcherPresence,
+    COUNTDOWN_POLL_MS, MAX_COUNTDOWN_SECONDS,
 };
 #[allow(unused_imports)]
 pub use types::{

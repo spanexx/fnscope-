@@ -53,6 +53,8 @@ mod turns;
 mod types;
 mod value_helpers;
 mod watcher_builtins;
+pub(crate) mod watcher_claim_types;
+pub mod watcher_claims;
 mod watcher_helpers;
 mod watcher_store;
 
