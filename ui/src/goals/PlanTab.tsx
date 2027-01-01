@@ -37,6 +37,7 @@ interface PlanTabProps {
   openDraft: (draftId: string) => void;
   onStrategyChanged?: (strategyId: string) => void;
   onActiveSkillChanged?: (skillId: string) => void;
+  onOpenFile: (path: string) => void;
 }
 
 function patchTone(status: string): 'ok' | 'warn' | 'neutral' {
@@ -62,6 +63,7 @@ export default function PlanTab({
   openDraft,
   onStrategyChanged,
   onActiveSkillChanged,
+  onOpenFile,
 }: PlanTabProps) {
   const [strategyList, setStrategyList] = useState<StrategyListResult | null>(null);
   const [strategyError, setStrategyError] = useState<string | null>(null);
@@ -175,10 +177,10 @@ export default function PlanTab({
           }
         }
         archivedSkills={strategyList?.archivedSkills ?? []}
-        skills={skills}
         busy={busy || savingStrategy}
         onReload={reloadStrategies}
         onStrategyChanged={onStrategyChanged}
+        onOpenFile={onOpenFile}
       />
 
       {planList.length === 0 ? (

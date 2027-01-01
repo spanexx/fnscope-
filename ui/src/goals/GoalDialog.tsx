@@ -33,6 +33,7 @@ interface GoalDialogProps {
   onClose: () => void;
   onOpenSchema: (schemaId: string) => void;
   onOpenDraft: (draftId: string) => void;
+  onOpenFile: (path: string) => void;
   onAskAssistant?: () => void;
   /** Optional tab requested by the opener (status bar or annotation popover). */
   initialTab?: WorkspaceTab;
@@ -60,6 +61,7 @@ export default function GoalDialog({
   onClose,
   onOpenSchema,
   onOpenDraft,
+  onOpenFile,
   onAskAssistant,
   initialTab = 'annotations',
 }: GoalDialogProps) {
@@ -139,6 +141,11 @@ export default function GoalDialog({
   function openDraft(draftId: string) {
     onClose();
     onOpenDraft(draftId);
+  }
+
+  function openFile(path: string) {
+    onClose();
+    onOpenFile(path);
   }
 
   function askAssistant() {
@@ -260,6 +267,7 @@ export default function GoalDialog({
               askAssistant={askAssistant}
               openSchema={openSchema}
               openDraft={openDraft}
+              onOpenFile={openFile}
               onStrategyChanged={(strategyId) =>
                 setGoalState((prev) => ({ ...prev, activeStrategyId: strategyId }))
               }

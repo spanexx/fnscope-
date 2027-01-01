@@ -111,9 +111,10 @@ A post-impl simulation should exercise the store/HTTP/UI behavior with:
   `POST .../strategy/validate`, `GET .../skills/archived`, `DELETE .../skills/{id}`,
   `PUT .../goal-state` and `POST .../plans` rejection with `not allowed by active
   strategy`.
-- UI pure tests: manifest/strategy normalizers, draft round-trip, route skill
-  resolution; source assertions for `StrategyPanel`, `StrategyManifestForm`, `PlanTab`
-  and `GoalDialog`.
+- UI pure tests: manifest/strategy normalizers, starter manifest, route skill
+  resolution; source assertions for `StrategyPanel`, `PlanTab`, `GoalDialog` and `App`
+  (the old `StrategyManifestForm` was removed on 2027-01-02; Add/Edit manifest opens
+  `.agents/strategy.yaml` in the file editor).
 
 ## Technical Design
 
@@ -200,8 +201,11 @@ the lockfile.
 - Server owns HTTP parsing/routes in `goals_parts/strategy_routes.rs` merged via
   `goals::strategy_router()` (keeps `routing.rs` ≤450 lines) and tools/context updates.
 - UI has pure shapes/normalizers in `ui/src/goals/strategies.ts`, fetch helpers in
-  `strategyApi.ts`, focused `StrategyPanel.tsx` and `StrategyManifestForm.tsx`; PlanTab
-  displays route requirements and routes Ask assistant through the `new_feature` skill.
+  `strategyApi.ts`, and focused `StrategyPanel.tsx`; PlanTab displays route requirements and
+  routes Ask assistant through the `new_feature` skill. The in-app manifest form was removed
+  in D-153: **Add manifest** auto-creates a starter manifest with the existing PUT route and
+  opens `.agents/strategy.yaml` in the file editor (`openFileAt`), while **Edit manifest**
+  opens the existing file directly.
 
 ## Non-Goals
 - No automatic creation of missing external skills or changing local skill library.

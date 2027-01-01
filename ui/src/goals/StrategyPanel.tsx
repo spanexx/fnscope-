@@ -10,18 +10,18 @@ import {
 } from 'lucide-react';
 import Badge from '../components/Badge';
 import type { ScopeDescriptor } from '../types/index';
-import type { SkillRecord } from './goals';
-import StrategyManifestForm from './StrategyManifestForm';
 import {
   deleteArchivedSkill,
   detachStrategy,
+  saveStrategyManifest,
   selectStrategy,
 } from './strategyApi';
-import type {
-  ArchivedSkill,
-  StrategyManifestStatus,
-  StrategyRecord,
-  StrategySaveResult,
+import {
+  STRATEGY_FILE_PATH,
+  starterStrategyManifest,
+  type ArchivedSkill,
+  type StrategyManifestStatus,
+  type StrategyRecord,
 } from './strategies';
 
 interface StrategyPanelProps {
@@ -30,10 +30,10 @@ interface StrategyPanelProps {
   activeStrategyId: string;
   manifest: StrategyManifestStatus;
   archivedSkills: ArchivedSkill[];
-  skills: SkillRecord[];
   busy?: boolean;
   onReload: () => Promise<void> | void;
   onStrategyChanged?: (strategyId: string) => void;
+  onOpenFile: (path: string) => void;
 }
 
 const ROUTE_LABELS: Array<['new_feature' | 'bug_or_gap', string]> = [
@@ -45,22 +45,21 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Active strategy selector, manifest routes/validation, form and archived skills. */
+/** Active strategy selector, manifest routes/validation, editor shortcut and archived skills. */
 export default function StrategyPanel({
   scope,
   strategies,
   activeStrategyId,
   manifest,
   archivedSkills,
-  skills,
   busy,
   onReload,
   onStrategyChanged,
+  onOpenFile,
 }: StrategyPanelProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
 
   const activeStrategy = strategies.find((item) => item.id === activeStrategyId);
   const manifestRoutes = manifest.manifest?.routes ?? activeStrategy?.routes;
@@ -98,14 +97,29 @@ export default function StrategyPanel({
     }
   }
 
-  async function saved(result: StrategySaveResult) {
-    setShowForm(false);
+  async function openManifest() {
+    setSaving(true);
     setError(null);
-    setNotice(
-      result.replaced ? 'Strategy manifest replaced.' : 'Strategy manifest saved and activated.'
-    );
-    if (result.state?.activeStrategyId) onStrategyChanged?.(result.state.activeStrategyId);
-    await onReload();
+    setNotice(null);
+    let created = false;
+    try {
+      if (!manifest.present) {
+        const result = await saveStrategyManifest(scope, starterStrategyManifest(manifest.manifest));
+        if (result.state?.activeStrategyId) onStrategyChanged?.(result.state.activeStrategyId);
+        window.dispatchEvent(
+          new CustomEvent('fnscope:workspace-changed', { detail: { paths: [STRATEGY_FILE_PATH] } })
+        );
+        created = true;
+      }
+      await onReload();
+    } catch (caught) {
+      setError(errorMessage(caught));
+      setSaving(false);
+      return;
+    }
+    if (created) setNotice(`${STRATEGY_FILE_PATH} created; opening it for editing.`);
+    setSaving(false);
+    onOpenFile(STRATEGY_FILE_PATH);
   }
 
   async function removeArchived(skillId: string, name: string) {
@@ -149,10 +163,12 @@ export default function StrategyPanel({
         <button
           type="button"
           disabled={saving || busy}
-          onClick={() => setShowForm((value) => !value)}
+          onClick={() => void openManifest()}
+          title={`Open ${STRATEGY_FILE_PATH} in the file editor`}
+          data-strategy-manifest-open
           className="ml-auto rounded-md border border-line-strong bg-bg px-2.5 py-1 text-[11.5px] text-ink hover:bg-raised disabled:opacity-50"
         >
-          {showForm ? 'Close manifest form' : manifest.present ? 'Replace manifest' : 'Add manifest'}
+          {manifest.present ? 'Edit manifest' : 'Add manifest'}
         </button>
         {manifest.present ? (
           <button
@@ -257,17 +273,6 @@ export default function StrategyPanel({
           </div>
         ) : null}
       </section>
-
-      {showForm ? (
-        <StrategyManifestForm
-          key={manifest.manifest?.id ?? 'new-manifest'}
-          scope={scope}
-          manifest={manifest.source === 'project' ? manifest.manifest : undefined}
-          skills={skills}
-          onSaved={(result) => void saved(result)}
-          onCancel={() => setShowForm(false)}
-        />
-      ) : null}
 
       <section className="rounded-xl border border-line bg-bg p-4" data-archived-skills>
         <div className="flex flex-wrap items-center gap-2">
