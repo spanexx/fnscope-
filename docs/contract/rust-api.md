@@ -4299,3 +4299,85 @@ Existing rows load with empty links/default strategy; `forget` behavior is uncha
   claim rows (camelCase). `GET /api/scopes/{id}/watchers` rows gain optional `claim`
   (active claim owned by that watcher). Existing `nextPrompt`, countdown controls,
   manual check/chat, halt veto and turn caps are unchanged.
+
+## 65. OpenCode sidecar idle shutdown (2027-01-01, additive)
+
+Sidecars remain lazily spawned per project scope and per watcher key
+(`watcher_scope_key(project_scope_id, watcher_id)` = `{project}#watcher:{watcher}`), but an
+unused sidecar is now shut down on an idle timeout. Routes, events, engine-session keys and
+`FnGraph`/`InvokeRequest`/`Assistant*` schemas are unchanged.
+
+- Setting: `FNSCOPE_OPENCODE_IDLE_SHUTDOWN_SECS` is a startup-only integer-seconds value
+  read once when the manager is built. Default `120`. Value `0` disables idle shutdown
+  (sidecars stay alive for the app lifetime as before). Parseable values above `86400`
+  clamp to `86400`. Unset, blank, negative, non-numeric and overflowing values fall back
+  to the default `120`.
+- Leases: every OpenCode turn (main, watcher or subagent) holds an RAII `SidecarLease` for
+  the whole sidecar turn; dropping the last lease marks the sidecar idle and arms one
+  cancellable timer for the configured timeout. Any active lease blocks shutdown.
+- Fencing: each pooled entry carries a monotonic sidecar generation and an idle epoch. A
+  timer callback re-locks the pool and shuts down only when the timeout is enabled, no
+  lease is active, generation and epoch still match and the idle duration has elapsed.
+  Re-acquiring cancels the timer and bumps the epoch; respawning or replacing assigns a new
+  generation, so stale timers are no-ops. Config/provider/tool-policy changes still
+  replace old sidecars immediately on the next ensure.
+- Shutdown effect: terminate the sidecar process tree (on Windows `taskkill /PID <pid> /T
+  /F` covers the `.cmd` wrapper and its Node/Bun descendants) and remove the per-key temp
+  directory (`<temp>/fnscope-opencode/<sanitized-key>/` with `opencode.json`,
+  `opencode.log` and trace log). The next use lazily respawns a sidecar and reuses the
+  existing durable engine-session mapping; pending watcher countdowns/wakes need no
+  sidecar until their next turn.
+- Lifecycle ownership: `cleanup_project(project_scope_id)` removes the main key and all
+  `{project_scope_id}#watcher:*` sidecars, cancels their timers, terminates processes and
+  removes their temp directory/state. `shutdown_all()` drains every sidecar and timer,
+  joins timer threads and removes the temp root; dropping the manager/pool does the same
+  cleanly. `prune_stale` keeps its existing age-based stale-directory sweep. A sidecar
+  whose process exited is replaced on the next ensure; terminating/dropping is idempotent.
+- Internal black-box module `fnscope_server::agent::opencode_lifecycle` (crate-private;
+  callers use only the facade):
+
+```rust
+pub(crate) const IDLE_SHUTDOWN_ENV: &str = "FNSCOPE_OPENCODE_IDLE_SHUTDOWN_SECS";
+pub(crate) const DEFAULT_IDLE_SHUTDOWN_SECS: u64 = 120;
+pub(crate) const MAX_IDLE_SHUTDOWN_SECS: u64 = 86_400;
+pub(crate) struct IdleShutdownPolicy { /* timeout: Option<Duration> */ }
+impl IdleShutdownPolicy {
+    pub(crate) const fn disabled() -> Self;
+    pub(crate) fn from_secs(secs: u64) -> Self;
+    pub(crate) fn from_raw(raw: Option<&str>) -> Self;
+    pub(crate) fn from_env() -> Self;
+    pub(crate) fn timeout(&self) -> Option<Duration>;
+    pub(crate) fn is_enabled(&self) -> bool;
+}
+pub(crate) struct IdleObservation { /* timeout, idle_for, active_leases, generations, epochs */ }
+pub(crate) enum IdleDecision { KeepWaiting, Reap }
+pub(crate) fn idle_reap_decision(&IdleObservation) -> IdleDecision;
+pub(crate) trait IdleSidecar {
+    fn shutdown_idle(&self);
+    fn release_temp_ownership(&self) {}
+}
+pub(crate) struct SidecarPool<S: IdleSidecar> { /* private pool state */ }
+impl<S: IdleSidecar> SidecarPool<S> {
+    pub(crate) fn from_env() -> Self;
+    pub(crate) fn with_policy(policy: IdleShutdownPolicy) -> Self;
+    pub(crate) fn disabled() -> Self;
+    pub(crate) fn with_parts(
+        policy: IdleShutdownPolicy,
+        clock: Arc<dyn SidecarClock>,
+        scheduler: Box<dyn TimerScheduler>,
+    ) -> Self;
+    pub(crate) fn ensure<E>(
+        &self,
+        key: &str,
+        accept: impl FnOnce(&S) -> bool,
+        before_replace: impl FnOnce(&S),
+        spawn: impl FnOnce() -> Result<S, E>,
+    ) -> Result<SidecarLease<S>, E>;
+    pub(crate) fn remove_project(&self, project_scope_id: &str) -> bool;
+    pub(crate) fn shutdown(&self);
+}
+pub(crate) struct SidecarLease<S: IdleSidecar> { /* Deref<Target = S> */ }
+impl<S: IdleSidecar> SidecarLease<S> {
+    pub(crate) fn reused(&self) -> bool;
+}
+```

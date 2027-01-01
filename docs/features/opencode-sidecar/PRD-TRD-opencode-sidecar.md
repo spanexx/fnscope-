@@ -33,9 +33,27 @@ and the in-process Tauri desktop app).
 
 ## Sidecar and session lifecycle
 
-- One sidecar process is spawned lazily per project scope and reused while healthy. Its
-  working directory is the project root and its generated `OPENCODE_CONFIG` registers a
-  remote MCP server named `fnscope` pointing at the live fnscope server's scope MCP URL.
+- One sidecar process is spawned lazily per project scope (and per watcher key
+  `watcher_scope_key(project_scope_id, watcher_id)` = `{project}#watcher:{watcher}`) and
+  reused while healthy and its config/turn-env snapshot matches. Its working directory is
+  the project root and its generated `OPENCODE_CONFIG` registers a remote MCP server named
+  `fnscope` pointing at the live fnscope server's scope MCP URL.
+- Idle shutdown: every OpenCode turn holds an RAII lease on its sidecar for the whole turn.
+  When the last lease is released, the sidecar is shut down after
+  `FNSCOPE_OPENCODE_IDLE_SHUTDOWN_SECS` (default `120` seconds; `0` disables idle shutdown;
+  positive integer seconds above `86400` clamp to `86400`; unset, blank, negative,
+  non-numeric or overflowing values fall back to `120`; read once at manager creation).
+  Idle shutdown terminates the process tree (including the Windows `.cmd` wrapper and its
+  Node/Bun descendants) and removes the per-key temp directory with its config, log and
+  trace files. An active lease always blocks shutdown; sidecar generation and idle-epoch
+  fences make stale timers no-ops for re-acquired or respawned sidecars; config/provider
+  changes still replace old sidecars immediately. The next use lazily respawns a sidecar
+  and reuses the durable engine-session mapping. Watcher sidecars are included and pending
+  watcher runs/countdowns simply spawn a fresh sidecar on their next turn.
+- `cleanup_project` removes the main scope sidecar and all `{project}#watcher:*` sidecars
+  with their timers, processes and temp directories. `shutdown_all` drains every sidecar
+  and timer, joins timer threads and removes the temp root; dropping the manager/pool does
+  the same cleanly. `prune_stale` keeps its age-based stale temp-directory sweep.
 - The durable `opencode_sessions` table maps `assistant_session_id` to `opencode_session_id`
   and directory with cascade delete from `assistant_sessions` (schema version 16, which also
   adds the `agent_traces` table).
@@ -79,6 +97,13 @@ and the in-process Tauri desktop app).
 
 - Store mapping round-trip and overwrite tests; trace monotonic/cascade test; schema
   version assertions updated to 16.
+- Idle-shutdown policy tests cover default 120s, env override, `0` disable, invalid
+  fallback and clamping, due/not-due decisions, active-lease blocking and generation/epoch
+  fencing. Runtime tests with injected clock/timer scheduler and stub sidecars cover idle
+  reap after timeout, active-lease protection, stale-timer fencing on re-acquire, clean
+  respawn, watcher keys, replacement with an active lease, `cleanup_project`/`shutdown_all`
+  clearing timers/processes/temp dirs, pool drop cleanup, cancellation/join of production
+  timer threads and the real `Sidecar` adapter's process/temp-directory cleanup.
 - Translator tests cover step/thought/tool/reply deduplication, todo mapping, canonical
   tool labels, observation unwrapping, mutating-tool classification, no fake thoughts,
   snapshot fingerprints and trace persistence/log mirroring.
