@@ -207,6 +207,12 @@ async fn watcher_repeated_auto_prompt_halts_instead_of_continuing() {
         );
     let (assistant, _replies, calls) = ScriptedAssistant::new(vec![repeated.clone(), repeated]);
     let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+    // The test simulates two seals back-to-back to exercise halt detection.
+    state
+        .watcher_budget
+        .write()
+        .expect("budget policy")
+        .min_interval_seconds = 0;
     let scope_id = state.registry.default_scope();
     let store = state.registry.store().expect("store");
     let mut profile = watcher_profile("wat_repeat", "builtin", "auto_continue", 5);
@@ -260,6 +266,12 @@ async fn watcher_reworded_prompt_with_same_findings_halts_no_progress() {
     let (assistant, _replies, calls) =
         ScriptedAssistant::new(vec![Ok(first.to_owned()), Ok(second.to_owned())]);
     let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+    // The test simulates two seals back-to-back to exercise no-progress halt detection.
+    state
+        .watcher_budget
+        .write()
+        .expect("budget policy")
+        .min_interval_seconds = 0;
     let scope_id = state.registry.default_scope();
     let store = state.registry.store().expect("store");
     let mut profile = watcher_profile("wat_reword", "builtin", "auto_continue", 5);

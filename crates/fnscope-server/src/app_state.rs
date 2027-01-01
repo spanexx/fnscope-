@@ -57,6 +57,8 @@ pub(crate) struct AppState {
     pub(crate) rescan: Arc<rescan::RescanCoordinator>,
     /// Human presence clock and pending auto-continue countdowns per project.
     pub(crate) watcher_presence: Arc<watchers::WatcherPresence>,
+    /// Effective watcher cadence/budget policy captured from env at startup.
+    pub(crate) watcher_budget: RwLock<watchers::WatcherBudgetPolicy>,
     /// Server-owned session runtime: durable pending inbox and single-flight pumps.
     pub(crate) sessions: Arc<session::SessionRuntime>,
     /// Per-project serialization for detached post-seal watcher wake cycles.
@@ -127,6 +129,7 @@ impl AppState {
             engines,
             rescan,
             watcher_presence,
+            watcher_budget: RwLock::new(watchers::WatcherBudgetPolicy::from_env()),
             sessions: Arc::new(session::SessionRuntime::new()),
             watcher_wakes: std::sync::Mutex::new(std::collections::HashMap::new()),
             auth_token: RwLock::new(None),

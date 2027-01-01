@@ -412,3 +412,16 @@ Wave 4 lands the worker registry/lease/skill-mix foundation in schema 41 (contra
 Remaining from Wave 4: independent per-worker AssistantBackend/transcript and model/thinking
 enforcement, git worktree/branch locks, and reactive parent wait; then Wave 5 watcher cadence/budget
 enforcement from the Wave 1 clock ledger.
+
+## 11. Wave 5 delivery update (2027-01-02)
+
+Wave 5 connects watcher wakes to the Wave 1 receipt/cadence ledger (contract §72, decision 0016):
+
+- `WatcherBudgetPolicy` rolling-hour project (`20`), global (`60`) and per-watcher cadence (`30s`)
+  defaults with bounded env overrides.
+- Automatic `run_watcher_wake` enforces budget before a turn lease/model call; denial records a
+  visible fail-closed `watcher-budget` finding and increments `watcher.blocked` (project + global).
+- Allowed wakes increment `watcher.runs` (project + global); manual runs bypass caps but count;
+  human chat untouched.
+
+Still open: provider token/cost pricing, durable countdown storage, and new watcher event predicates.

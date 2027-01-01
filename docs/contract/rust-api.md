@@ -4825,3 +4825,21 @@ Additive worker store/HTTP/tool surface; `agent_sessions` stays unchanged.
   child-scope dot guard is removed). Worker loop records turn start/finish/failure/error counters.
 - HTTP: `GET/POST /api/worker-profiles`, `PUT/DELETE /api/worker-profiles/{id}`,
   `GET /api/scopes/{id}/workers` (assignment + session status + scorecard).
+
+## 72. Watcher cadence and budget enforcement (Wave 5)
+
+Uses the Wave 1 receipt/cadence ledger (no new schema table).
+
+- `watchers::WatcherBudgetPolicy { max_runs_per_hour, min_interval_seconds,
+  global_max_runs_per_hour }` defaults `20 / 30 / 60`, env overrides
+  `FNSCOPE_WATCHER_MAX_RUNS_PER_HOUR`, `FNSCOPE_WATCHER_MIN_INTERVAL_SECS`,
+  `FNSCOPE_WATCHER_GLOBAL_MAX_RUNS_PER_HOUR` clamped to valid bounds; `AppState.watcher_budget`
+  captures the resolved policy once at startup.
+- `check_watcher_budget(store, scope_key, watcher_id, policy, now)` counts rolling-hour
+  `last_watcher_nudge` receipts per project root and globally and checks each watcher's latest
+  receipt age; returns `Allowed` or `Denied { key: "watcher-budget", title, rationale }`.
+- `run_watcher_wake` enforces the policy before acquiring a turn lease for automatic triggers;
+  denial records a fail-closed `watcher-budget` blocked finding (no model call, no lease). Allowed
+  wakes increment cadence counters `watcher.runs` (project root + global scope); blocked wakes
+  increment `watcher.blocked` (project root + global). Manual `Run check now` bypasses caps but
+  counts as allowed; human watcher chat is untouched.

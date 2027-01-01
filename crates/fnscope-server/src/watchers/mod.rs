@@ -8,6 +8,7 @@
 //! checks, verdict parsing, instructions/tools, persistence, wake/chat, and
 //! in-memory countdown presence. Callers keep the same `watchers::*` API.
 
+mod budget;
 mod checks;
 mod context;
 mod coordination;
@@ -25,6 +26,11 @@ mod verdict;
 mod views;
 mod wake;
 
+#[allow(unused_imports)]
+pub use budget::{
+    check_watcher_budget, record_watcher_budget, WatcherBudgetDecision, WatcherBudgetPolicy,
+    WATCHER_BLOCKED_COUNTER, WATCHER_BUDGET_KEY, WATCHER_RUNS_COUNTER,
+};
 #[allow(unused_imports)]
 pub use checks::{run_checks, verdict_for};
 #[allow(unused_imports)]
