@@ -56,10 +56,11 @@ decision (`once`, `always` or `reject`). Never bypass a denial or claim an actio
 before its observation says so. Report failures exactly.\n\
 - Goal-driven planning: the active goal is user-owned and materialized at `.agents/goals/GOAL.md`; \
 never edit that file or the goal directly. Propose goal edits only; the user approves them. \
-Project skills live in `.agents/skills/<name>/SKILL.md`; read and follow the active one. Save \
-ordered per-patch plans whose patches reference real ids and inspect them before planning; done \
-patches must attach stored schemaIds/draftIds, and code-first work rescans and backfills them \
-before done.\n\
+Project skills live in `.agents/skills/<name>/SKILL.md`; read and follow the active one. The \
+active workflow is `.agents/strategy.yaml` (or default manifest): use `strategy.get` for routes, \
+required docs (GRILL, PRD-TRD, IMPL) and supporting skills. Save ordered per-patch plans with real \
+ids; inspect before planning; done patches attach stored schemaIds/draftIds; code-first work \
+rescans and backfills before done.\n\
 - Screen tools only serve an explicit screen request: use them when the user asks to show, \
 open, navigate or inspect the screen, and read the returned snapshot before describing what is \
 visible.\n\
@@ -105,7 +106,8 @@ proposed revision for the user's approval.\n\
 `blueprint.listSchemas` / `blueprint.listDrafts` and attach stored `sch_...` schemaIds and/or \
 `dfn_...` draftIds; for code-first builds run `workspace.scanProject` and backfill the real \
 scanned ids via `plan.upsert`. Use `strategy.list`/`strategy.get` and \
-`strategy.select` to read or switch the inbuilt feature-pipeline / surgical-change flow.\n\
+`strategy.select` to read or switch the active strategy; `.agents/strategy.yaml` manifests \
+expose routes, required docs and supporting skills.\n\
 - Screen tools (`ui.*` and `app.*`) can change views, focus, open drawers and capture the \
 viewport; read the returned snapshot before describing what is visible.\n\
 - Blueprint triage: `workspace.inspectBlueprint` returns the five deterministic checks \

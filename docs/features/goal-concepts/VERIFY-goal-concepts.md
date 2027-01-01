@@ -1,5 +1,13 @@
 # VERIFY — Goal, detachable Skill and per-patch Plan
 
+> 2027-01-01 addendum: strategy/skill contract extended by
+> `docs/features/detachable-implementation-strategy/` (contract §64, schema 38):
+> `.agents/strategy.yaml` strict pointer manifest, bundled local skills +
+> companions, route-aware `save_plan` skill validation (`new_feature` fallback),
+> archived custom skill lifecycle and Plan UI strategy controls. Verification for
+> that addendum is tracked in `VERIFY-detachable-implementation-strategy.md`; this
+> pack's historical evidence remains valid for the original goal/skill/plan scope.
+
 Pack: `goal-concepts`
 Date: 2026-12-18
 Worktree branch: `feature/goal-concepts`

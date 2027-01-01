@@ -367,6 +367,20 @@ impl Store {
                 connection.execute_batch(ddl)?;
             }
         }
+        // Schema 38: archived custom skills and explicit strategy-selection marker.
+        if !columns_for("skills")?.iter().any(|name| name == "archived") {
+            connection.execute_batch(
+                "ALTER TABLE skills ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        if !columns_for("project_goal_state")?
+            .iter()
+            .any(|name| name == "active_strategy_explicit")
+        {
+            connection.execute_batch(
+                "ALTER TABLE project_goal_state ADD COLUMN active_strategy_explicit INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
         // Created after the v17 -> v18 rebuild because legacy event/trace tables lack session_id.
         connection.execute_batch(
             r#"

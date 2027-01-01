@@ -75,25 +75,37 @@ impl Store {
 
     /// Reads the active goal/skill row or the builtin defaults.
     pub(crate) fn load_goal_state(connection: &Connection, project_id: i64) -> Result<GoalState> {
-        let row: Option<(Option<String>, String, String)> = connection
+        Ok(Self::load_goal_state_with_explicit(connection, project_id)?.0)
+    }
+
+    /// Reads the goal state plus whether the user explicitly chose its strategy.
+    pub(crate) fn load_goal_state_with_explicit(
+        connection: &Connection,
+        project_id: i64,
+    ) -> Result<(GoalState, bool)> {
+        let row: Option<(Option<String>, String, String, i64)> = connection
             .query_row(
-                "SELECT active_goal_id, active_skill_id, active_strategy_id
+                "SELECT active_goal_id, active_skill_id, active_strategy_id,
+                        active_strategy_explicit
                  FROM project_goal_state WHERE project_id = ?1",
                 [project_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
         Ok(match row {
-            Some((active_goal_id, active_skill_id, active_strategy_id)) => GoalState {
-                active_goal_id,
-                active_skill_id,
-                active_strategy_id,
-            },
-            None => GoalState::default(),
+            Some((active_goal_id, active_skill_id, active_strategy_id, explicit)) => (
+                GoalState {
+                    active_goal_id,
+                    active_skill_id,
+                    active_strategy_id,
+                },
+                explicit != 0,
+            ),
+            None => (GoalState::default(), false),
         })
     }
 
-    /// Upserts the project's active goal/skill pointers.
+    /// Upserts the project's active goal/skill pointers, preserving the explicit-strategy flag.
     pub(crate) fn write_goal_state(
         connection: &Connection,
         project_id: i64,
@@ -114,6 +126,37 @@ impl Store {
                 state.active_goal_id,
                 state.active_skill_id,
                 state.active_strategy_id,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Upserts goal state and records whether the strategy choice is explicit.
+    pub(crate) fn write_goal_state_with_explicit(
+        connection: &Connection,
+        project_id: i64,
+        state: &GoalState,
+        explicit: bool,
+        now: &str,
+    ) -> Result<()> {
+        connection.execute(
+            "INSERT INTO project_goal_state
+             (project_id, active_goal_id, active_skill_id, active_strategy_id,
+              active_strategy_explicit, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(project_id) DO UPDATE SET
+                active_goal_id = excluded.active_goal_id,
+                active_skill_id = excluded.active_skill_id,
+                active_strategy_id = excluded.active_strategy_id,
+                active_strategy_explicit = excluded.active_strategy_explicit,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                state.active_goal_id,
+                state.active_skill_id,
+                state.active_strategy_id,
+                if explicit { 1 } else { 0 },
                 now
             ],
         )?;

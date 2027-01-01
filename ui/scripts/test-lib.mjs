@@ -39,6 +39,18 @@ const {
   plainSummary,
   goalMarkdownBody,
 } = await bundle('src/goals/goals.ts', 'goals');
+const {
+  normalizeStrategies,
+  normalizeStrategyManifestStatus,
+  normalizeStrategyManifest,
+  normalizeStrategyRoutes,
+  manifestFromDraft,
+  draftFromManifest,
+  activeStrategyRoutes,
+  newFeatureRouteSkill,
+  emptyManifestStatus,
+  STRATEGY_REQUIRED_DOCS,
+} = await bundle('src/goals/strategies.ts', 'strategies');
 const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
   'src/types/typeLinks.ts',
   'type-links'
@@ -13803,4 +13815,189 @@ test('provider retry events project to a live waiting notice and resolved marker
   const merge = read('src/assistant/turnMerge.ts');
   assert.match(merge, /event\.kind === 'ProviderRetrying'/);
   assert.match(merge, /event\.kind === 'ProviderRetryResolved'/);
+});
+
+test('strategy manifest normalizers, drafts, route selection and Plan controls', async () => {
+  const rawList = {
+    activeStrategyId: 'team-flow',
+    strategies: [
+      {
+        id: 'feature-pipeline',
+        name: 'Feature Pipeline',
+        description: 'Default workflow',
+        instructions: 'pipeline body',
+        kind: 'pipeline',
+        watcherMode: 'nudge',
+        workflow: ['goal'],
+        builtin: true,
+        source: 'builtin',
+        routes: {
+          new_feature: { skill: 'feature-pipeline', required_docs: ['GRILL', 'PRD-TRD', 'IMPL'], sync_docs: false },
+          bug_or_gap: { skill: 'surgical-change', required_docs: [], sync_docs: true },
+        },
+        supportingSkills: ['feature-pipeline', 'surgical-change'],
+      },
+      {
+        id: 'team-flow',
+        name: 'Team Flow',
+        description: 'Custom manifest',
+        instructions: 'Follow .agents/strategy.yaml routes',
+        kind: 'pipeline',
+        builtin: false,
+        source: 'project',
+        routes: {
+          new_feature: { skill: 'team-plan', required_docs: ['GRILL', 'PRD-TRD'], sync_docs: true },
+          bug_or_gap: { skill: 'surgical-change', required_docs: [], sync_docs: true },
+        },
+        supporting_skills: ['team-plan', 'tdd'],
+      },
+    ],
+    manifest: {
+      source: 'project',
+      present: true,
+      path: '.agents/strategy.yaml',
+      valid: true,
+      manifest: {
+        schemaVersion: 1,
+        id: 'team-flow',
+        name: 'Team Flow',
+        description: 'Custom manifest',
+        routes: {
+          new_feature: { skill: 'team-plan', required_docs: ['GRILL', 'PRD-TRD'], sync_docs: true },
+          bug_or_gap: { skill: 'surgical-change', required_docs: [], sync_docs: true },
+        },
+        supporting_skills: ['team-plan', 'tdd'],
+      },
+      resolvedSkills: [
+        { slug: 'team-plan', skillId: 'skill_team', name: 'Team plan', source: 'project', available: true },
+        { slug: 'surgical-change', skillId: 'surgical-change', name: 'Surgical Change', source: 'builtin', available: true },
+        { slug: 'tdd', skillId: 'tdd', name: 'tdd', source: 'builtin', available: true },
+      ],
+      missingSkills: [],
+    },
+    archivedSkills: [
+      {
+        id: 'skill_old',
+        name: 'Old plan',
+        description: 'Archived custom skill',
+        instructions: 'Old instructions',
+        builtin: false,
+        archived: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ],
+  };
+  const list = normalizeStrategies(rawList);
+  assert.equal(list.activeStrategyId, 'team-flow');
+  assert.equal(list.strategies.length, 2);
+  assert.equal(list.strategies[1].routes.new_feature.skill, 'team-plan');
+  assert.equal(list.strategies[1].supportingSkills[1], 'tdd');
+  assert.equal(list.strategies[1].source, 'project');
+  assert.equal(list.manifest.valid, true);
+  assert.equal(list.manifest.present, true);
+  assert.equal(list.archivedSkills[0].archived, true);
+  assert.equal(activeStrategyRoutes(list).new_feature.skill, 'team-plan');
+  assert.deepEqual(newFeatureRouteSkill(list), { slug: 'team-plan', skillId: 'skill_team' });
+
+  // Invalid manifests keep their error and missing skills instead of disappearing.
+  const invalid = normalizeStrategyManifestStatus({
+    source: 'project',
+    present: true,
+    valid: false,
+    error: 'routes.new_feature.skill must be a safe lowercase skill slug',
+    resolvedSkills: [],
+    missingSkills: ['ghost'],
+  });
+  assert.equal(invalid.valid, false);
+  assert.match(invalid.error, /safe lowercase skill slug/);
+  assert.deepEqual(invalid.missingSkills, ['ghost']);
+
+  // Empty response falls back to default manifest shape and active strategy id.
+  const empty = normalizeStrategies({});
+  assert.equal(empty.activeStrategyId, 'feature-pipeline');
+  assert.equal(empty.manifest.source, 'default');
+  assert.equal(empty.manifest.valid, true);
+  assert.deepEqual(empty.archivedSkills, []);
+  assert.deepEqual(emptyManifestStatus().resolvedSkills, []);
+
+  // Tolerant route/manifest normalizers accept camel and snake keys.
+  assert.equal(normalizeStrategyRoutes({ newFeature: { skill: 'a', requiredDocs: ['GRILL'] } }).new_feature.skill, 'a');
+  assert.equal(
+    normalizeStrategyManifest({
+      schemaVersion: 1,
+      id: 'x',
+      name: 'X',
+      routes: { new_feature: { skill: 'feature-pipeline' }, bug_or_gap: { skill: 'surgical-change' } },
+      supporting_skills: ['feature-pipeline'],
+    }).supporting_skills[0],
+    'feature-pipeline'
+  );
+  assert.deepEqual([...STRATEGY_REQUIRED_DOCS], ['GRILL', 'PRD-TRD', 'IMPL']);
+
+  // Compact form draft round-trips and derives supporting skills from routes.
+  const defaults = draftFromManifest(null);
+  const manifest = manifestFromDraft({
+    ...defaults,
+    id: ' team-flow ',
+    name: ' Team Flow ',
+    description: ' Custom ',
+    newFeatureSkill: 'team-plan',
+    bugOrGapSkill: 'surgical-change',
+    newFeatureDocs: ['GRILL', 'PRD-TRD', 'BOGUS', 'GRILL'],
+    newFeatureSyncDocs: true,
+    supportingSkills: ['tdd', 'tdd', 'team-plan'],
+  });
+  assert.equal(manifest.id, 'team-flow');
+  assert.equal(manifest.name, 'Team Flow');
+  assert.deepEqual(manifest.routes.new_feature.required_docs, ['GRILL', 'PRD-TRD']);
+  assert.equal(manifest.routes.new_feature.sync_docs, true);
+  assert.deepEqual(manifest.supporting_skills, ['tdd', 'team-plan', 'surgical-change']);
+  const draft = draftFromManifest(manifest);
+  assert.equal(draft.newFeatureSkill, 'team-plan');
+  assert.equal(draft.newFeatureDocs.includes('IMPL'), false);
+  assert.equal(draft.bugOrGapSyncDocs, true);
+  const target = newFeatureRouteSkill({
+    ...list,
+    activeStrategyId: 'feature-pipeline',
+    manifest: { ...list.manifest, resolvedSkills: [] },
+  });
+  assert.deepEqual(target, { slug: 'feature-pipeline', skillId: 'feature-pipeline' });
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const panel = read('src/goals/StrategyPanel.tsx');
+  assert.match(panel, /data-strategy-manifest/);
+  assert.match(panel, /data-strategy-route=\{key\}/);
+  assert.match(panel, /Required docs/);
+  assert.match(panel, /sync docs/);
+  assert.match(panel, /Supporting skills/);
+  assert.match(panel, /\(missing\)/);
+  assert.match(panel, /data-archived-skills/);
+  assert.match(panel, /Delete archived skill/);
+  assert.match(panel, /StrategyManifestForm/);
+  assert.match(panel, /detachStrategy\(scope\)/);
+  assert.match(panel, /selectStrategy\(scope/);
+  assert.match(panel, /\.agents\/strategy\.yaml/);
+  const form = read('src/goals/StrategyManifestForm.tsx');
+  assert.match(form, /manifestFromDraft\(draft\)/);
+  assert.match(form, /saveStrategyManifest\(scope/);
+  assert.match(form, /validateStrategyManifest\(scope/);
+  assert.match(form, /Required docs/);
+  assert.match(form, /Sync docs with each change/);
+  assert.match(form, /Supporting skills \(route skills are included automatically\)/);
+  const planTab = read('src/goals/PlanTab.tsx');
+  assert.match(planTab, /StrategyPanel/);
+  assert.match(planTab, /data-plan-routes/);
+  assert.match(planTab, /newFeatureRouteSkill\(strategyList\)/);
+  assert.match(planTab, /selectActiveSkill\(scope, target\.skillId\)/);
+  assert.match(planTab, /await selectActiveSkill\(scope, target\.skillId\);[\s\S]*askAssistant\(\)/);
+  assert.match(planTab, /required docs: \$\{routes\.new_feature\.required_docs\.join/);
+  const dialog = read('src/goals/GoalDialog.tsx');
+  assert.match(dialog, /activeSkillId=\{activeSkillIdNow\}/);
+  assert.match(dialog, /onActiveSkillChanged=/);
+  const api = read('src/goals/strategyApi.ts');
+  assert.match(api, /\/api\/strategies\?scopeId=/);
+  assert.match(api, /\/strategy\/validate/);
+  assert.match(api, /\/skills\/archived/);
+  assert.match(api, /method: 'DELETE'/);
 });

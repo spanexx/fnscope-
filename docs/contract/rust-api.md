@@ -4252,3 +4252,186 @@ Existing rows load with empty links/default strategy; `forget` behavior is uncha
   coverage percentages, stale goal-revision state and per-patch quoted `goalRefs`;
   `GoalDialog` delegates to `PlanTab`; watcher UI hides delete for builtin profiles and
   understands `builtin`.
+
+## 64. Detachable implementation strategy manifests, bundled skills and archival (2027-01-01, schema 38, additive)
+
+This section is additive to §46 and §63. Store schema 38 adds `skills.archived INTEGER NOT
+NULL DEFAULT 0` and `project_goal_state.active_strategy_explicit INTEGER NOT NULL DEFAULT 0`
+(both additive `ALTER`s on older databases). `FnGraph`, `schemaVersion: "1.0.0"`, the
+built-in `feature-pipeline` / `surgical-change` strategy ids, legacy `.agents/strategies/*.json`
+manifests and all existing routes/fields stay compatible.
+
+### Manifest schema (`.agents/strategy.yaml`)
+
+```rust
+pub const STRATEGY_FILE_PATH: &str = ".agents/strategy.yaml";
+pub const STRATEGY_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_STRATEGY_MANIFEST_ID: &str = "default-feature-pipeline";
+pub const ROUTE_NEW_FEATURE: &str = "new_feature";
+pub const ROUTE_BUG_OR_GAP: &str = "bug_or_gap";
+pub const STRATEGY_REQUIRED_DOCS: [&str; 3] = ["GRILL", "PRD-TRD", "IMPL"];
+
+#[serde(deny_unknown_fields)]
+pub struct StrategyManifest {
+    pub schema_version: u32,            // serde "schemaVersion", must be 1
+    pub id: String,                     // safe lowercase slug, not reserved
+    pub name: String,                   // non-empty
+    pub description: String,            // optional
+    pub routes: StrategyRoutes,         // both routes required
+    pub supporting_skills: Vec<String>, // unique safe skill slugs
+}
+pub struct StrategyRoutes { new_feature: StrategyRoute, bug_or_gap: StrategyRoute }
+pub struct StrategyRoute {
+    pub skill: String,           // required safe skill slug
+    pub required_docs: Vec<String>, // only GRILL / PRD-TRD / IMPL, unique
+    pub sync_docs: bool,         // serde "sync_docs", default false
+}
+pub struct StrategyManifestStatus {
+    pub source: String,        // "default" | "project"
+    pub present: bool,         // `.agents/strategy.yaml` exists
+    pub path: Option<String>,  // ".agents/strategy.yaml"
+    pub valid: bool,
+    pub error: Option<String>,
+    pub manifest: Option<StrategyManifest>,
+    pub resolved_skills: Vec<StrategySkillBinding>, // {slug,skillId,name,source,available}
+    pub missing_skills: Vec<String>,
+}
+pub struct StrategySaveOutcome { manifest, state, archived_skills, replaced }
+pub struct StrategyDetachOutcome { detached, manifest, state, archived_skills }
+```
+
+YAML keys are exactly `schemaVersion`, `id`, `name`, `description`, `routes`,
+`routes.new_feature`, `routes.bug_or_gap`, `skill`, `required_docs`, `sync_docs`,
+`supporting_skills`. Unknown fields, wrong types, missing fields, an unsupported
+`schemaVersion`, an unsafe id/slug, invalid/duplicate docs, duplicate supporting skills,
+reserved builtin ids (`feature-pipeline`, `surgical-change`, `default-feature-pipeline`) or
+route/supporting skills that do not resolve to an active non-archived builtin/project skill
+are rejected with a clear validation message. `parse_strategy_manifest`,
+`render_strategy_manifest`, `default_strategy_manifest`,
+`default_strategy_manifest_status` and `strategy_from_manifest` live in `fnscope-model`
+alongside the pure validators.
+
+Selection precedence (effective `GoalState.activeStrategyId`, returned by `goal_state`):
+1. Absent manifest: stored strategy id (`feature-pipeline` by default) when known, else the
+   default `feature-pipeline`; the built-in default manifest routes apply.
+2. Valid project manifest and no explicit user choice: manifest id is auto-active.
+3. Valid project manifest and explicit stored choice (via `set_active_strategy` or
+   `PUT goal-state {activeStrategyId}`): the explicit builtin/legacy/manifest strategy wins.
+4. Invalid project manifest: status reports `valid:false` + `error` (never silently
+   disappears); the stored known strategy or default `feature-pipeline` applies, and the
+   manifest is never listed as selectable.
+5. Saving a manifest activates its id unless another known strategy is explicitly selected;
+   detaching removes `.agents/strategy.yaml` and resets active strategy to `feature-pipeline`.
+
+`ExecutionStrategy` gains additive `routes: StrategyRoutes` (omitted when empty),
+`supportingSkills: Vec<String>` (omitted when empty) and `source: String`
+(`builtin` | `project` | `legacy`). Builtins expose the default manifest routes so default
+planning works with zero files. Legacy `.agents/strategies/*.json` entries stay selectable
+with `source:"legacy"`; strategies without routes keep the old plan-skill allowance.
+
+### Bundled built-in skills and materialization
+
+`crates/fnscope-model/src/skills/<slug>/` bundles the local anchor content verbatim:
+`feature-pipeline/SKILL.md` + `PRD-TRD-FORMAT.md` + `IMPL-FORMAT.md`,
+`surgical-change/SKILL.md`, plus every existing local dependency referenced by them:
+`agent-notify` (+ `references/*`), `caveman`, `cline-one`, `drift`, `execute-pack`,
+`feature-pipeline-review`, `grill-with-docs` (+ `ADR-FORMAT.md`, `CONTEXT-FORMAT.md`),
+`handoff`, `opensrc`, `plain-english-first` (+ `QUICK-REFERENCE.md`), `say`,
+`situation-awareness`, `speechspark`, `tdd` (+ its five sibling Markdown files). Missing
+external skills (`interconnected-simulation`, `git-flow`, `typecheck`, `update-backlog`)
+are not invented. `builtin_skills()` returns 20 records (default + 3 tool cookbooks + 16
+bundled local skills); `builtin_skill`, `is_builtin_skill_id`, `skill_folder_slug` and
+`skill.get` resolve those slugs and stay read-only/protected. `list_skills` / `get_skill`
+materialize `.agents/skills/<slug>/SKILL.md` for every builtin and the exact companion
+files for bundled skills; bundled `SkillRecord.instructions` equals the exact local
+Markdown body after frontmatter. Builtin folders/files keep the ownership-marker
+protection.
+
+### Archived custom skills
+
+`SkillRecord` gains `archived: bool` (default false). Replacing/detaching a strategy never
+hard-deletes custom skills: affected project custom skills referenced by the old manifest
+and not referenced by the new manifest (or the default manifest on detach) get a hidden
+`.agents/skills/<slug>/.fnscope-archived` marker and `archived=1` in SQLite; files and rows
+are preserved. Archived skills are hidden from `list_skills`, `skill.list`, manifest route
+validation, `set_goal_state`/goal-state active-skill resolution and `save_plan`; they remain
+inspectable through `list_archived_skills`, `get_skill` (id or slug, returns `archived:
+true`) and `/api/strategies`/`/api/scopes/{id}/strategy` `archivedSkills`, and can be
+explicitly deleted through `delete_skill` / `DELETE /api/scopes/{id}/skills/{skill_id}`
+(removing folder/marker/row). Builtin skills can never be archived, edited or deleted.
+Archiving the active skill resets `activeSkillId` to `builtin-default`. Removing the marker
+on disk unarchives on the next reconcile; editing an archived skill is rejected.
+
+### Plan skill validation
+
+`save_plan` (HTTP `POST /api/scopes/{id}/plans` and tool `plan.upsert`) validates against the
+effective active strategy:
+- When the active strategy exposes routes or supporting skills (default manifest, builtin
+  strategies, valid project manifest), an omitted `skillId` resolves to the `new_feature`
+  route skill; an explicit `skillId` must resolve (id or slug) to an active skill listed by
+  a route or `supporting_skills`. Errors name the active strategy, allowed skills, routes
+  and the `supporting_skills` remedy. No `builtin-default` exemption is granted while rules
+  exist.
+- Legacy JSON strategies with no routes/supporting skills keep the old behavior (active
+  non-archived skill or `builtin-default`).
+
+### Store API (inherent `Store` methods)
+
+`strategy_manifest_status(root)`, `validate_strategy_manifest_yaml(root, yaml)`,
+`save_strategy_manifest(root, yaml) -> StrategySaveOutcome`,
+`detach_strategy_manifest(root) -> StrategyDetachOutcome`,
+`list_archived_skills(root) -> Vec<SkillRecord>`, plus the existing
+`list_execution_strategies`, `get_execution_strategy`, `strategy_known`,
+`set_active_strategy`, `list_skills`, `get_skill`, `create_skill`, `update_skill`,
+`delete_skill`, `set_goal_state`, `set_goal_state_with_strategy`, `save_plan`,
+`goal_state`, `goal_context`. `goal_context` gains optional `strategy` and
+`strategy_manifest` and its rendered pointer names `.agents/strategy.yaml`, active routes
+(or default fallback / invalid-manifest error), required docs and supporting skills.
+`save_strategy_manifest` accepts raw YAML; JSON manifest objects are rendered to
+canonical YAML by the HTTP route before calling it.
+
+### HTTP routes (scoped, additive)
+
+- `GET /api/strategies?scopeId=` → `{ strategies, activeStrategyId, manifest, archivedSkills }`
+  (without scopeId: builtins with default manifest status, `archivedSkills: []`).
+- `GET /api/scopes/{id}/strategy` → `{ manifest, state, archivedSkills }`.
+- `PUT /api/scopes/{id}/strategy` accepts raw YAML (`text/yaml`), `{ "yaml": "..." }` or a
+  JSON `StrategyManifest` object; validates strictly, writes LF YAML, archives displaced
+  custom skills and returns `200 { ok, manifest, state, archivedSkills, replaced }`; invalid
+  manifests are `400 { error }` and never written.
+- `POST /api/scopes/{id}/strategy/validate` same body; never writes; returns
+  `200 { ok:true, manifest: <status> }` (with `valid:false` + `error` for invalid input).
+- `DELETE /api/scopes/{id}/strategy` → `200 { ok, detached, manifest, state, archivedSkills }`;
+  removes the manifest, archives displaced custom skills and falls back to `feature-pipeline`.
+- `GET /api/scopes/{id}/skills/archived` → `{ ok:true, archivedSkills }`.
+- Existing `GET /api/scopes/{id}/skills` returns only active skills; `DELETE
+  /api/scopes/{id}/skills/{skill_id}` now also explicitly deletes archived custom skills.
+- `PUT /api/scopes/{id}/goal-state` accepts builtin ids, manifest ids, legacy JSON ids or
+  custom skill ids/slugs for `activeSkillId`; archived skills are rejected.
+
+### Tools, watchers and UI
+
+- `strategy.list` returns `{ strategies, activeStrategyId, manifest, archivedSkills }`;
+  `strategy.get` returns `{ strategy, manifest }` (routes/supportingSkills/source on the
+  strategy); `strategy.select` returns `{ state, strategy, manifest }`. `skill.get` accepts
+  custom slugs; `skill.list`/plan-mode policy hide archived skills from active listing
+  while `skill.get` can inspect them.
+- Shared guidance and goal context name `.agents/strategy.yaml`, active routes, required
+  docs (GRILL/PRD-TRD/IMPL) and supporting skills. Flow watcher instructions/errors reference
+  `.agents/strategy.yaml` and the default routes; manifest strategies use `kind:"pipeline"`
+  so existing flow checks keep working.
+- UI: `PlanTab` shows route requirements (`new_feature`/`bug_or_gap`, required docs, sync
+  docs), hosts the focused `StrategyPanel` + `StrategyManifestForm`, and its "Ask assistant
+  to plan" action selects the `new_feature` route skill via `PUT goal-state {activeSkillId}`
+  before opening the assistant. `StrategyPanel` exposes active strategy selection, manifest
+  id/name/description/routes/validation errors, supporting-skill availability, save/replace
+  form (id/name/description/route skills/docs/sync_docs/supporting skills), detach, and
+  archived-skill inspect/delete; pure normalizers/helpers live in
+  `ui/src/goals/strategies.ts` + `strategyApi.ts`.
+
+### Verification note
+
+The feature pack is `docs/features/detachable-implementation-strategy/` and drift entry
+D-145 records this additive contract. Orchestrator gates (fmt, Rust workspace tests, UI
+build/tests, modularity, culture, three-surface check) run after implementation; see
+`VERIFY-detachable-implementation-strategy.md`.

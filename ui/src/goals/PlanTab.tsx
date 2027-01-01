@@ -8,19 +8,25 @@ import {
   planProgress,
   patchStatusLabel,
   skillName,
-  type ExecutionStrategy,
   type GoalArea,
   type GoalRecord,
   type PlanRecord,
   type SkillRecord,
 } from './goals';
-import { fetchStrategies, selectStrategy } from './strategies';
+import StrategyPanel from './StrategyPanel';
+import { fetchStrategies, selectActiveSkill } from './strategyApi';
+import {
+  activeStrategyRoutes,
+  newFeatureRouteSkill,
+  type StrategyListResult,
+} from './strategies';
 
 interface PlanTabProps {
   scope: ScopeDescriptor;
   activeGoal: GoalRecord | null;
   goalAreas: GoalArea[];
   activeStrategyId: string;
+  activeSkillId?: string;
   activeSkillLabel: string;
   planList: PlanRecord[];
   skills: SkillRecord[];
@@ -30,6 +36,7 @@ interface PlanTabProps {
   openSchema: (schemaId: string) => void;
   openDraft: (draftId: string) => void;
   onStrategyChanged?: (strategyId: string) => void;
+  onActiveSkillChanged?: (skillId: string) => void;
 }
 
 function patchTone(status: string): 'ok' | 'warn' | 'neutral' {
@@ -44,6 +51,7 @@ export default function PlanTab({
   activeGoal,
   goalAreas,
   activeStrategyId,
+  activeSkillId,
   activeSkillLabel,
   planList,
   skills,
@@ -53,8 +61,9 @@ export default function PlanTab({
   openSchema,
   openDraft,
   onStrategyChanged,
+  onActiveSkillChanged,
 }: PlanTabProps) {
-  const [strategies, setStrategies] = useState<ExecutionStrategy[]>([]);
+  const [strategyList, setStrategyList] = useState<StrategyListResult | null>(null);
   const [strategyError, setStrategyError] = useState<string | null>(null);
   const [savingStrategy, setSavingStrategy] = useState(false);
 
@@ -63,7 +72,10 @@ export default function PlanTab({
     const controller = new AbortController();
     fetchStrategies(scope, controller.signal)
       .then((result) => {
-        if (alive) setStrategies(result.strategies);
+        if (alive) {
+          setStrategyList(result);
+          setStrategyError(null);
+        }
       })
       .catch((error: unknown) => {
         if (alive) setStrategyError(error instanceof Error ? error.message : String(error));
@@ -74,12 +86,28 @@ export default function PlanTab({
     };
   }, [scope]);
 
-  async function changeStrategy(strategyId: string) {
+  async function reloadStrategies() {
+    try {
+      const result = await fetchStrategies(scope);
+      setStrategyList(result);
+      setStrategyError(null);
+    } catch (error) {
+      setStrategyError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function askForPlan() {
+    const target = strategyList
+      ? newFeatureRouteSkill(strategyList)
+      : { slug: 'feature-pipeline', skillId: 'feature-pipeline' };
     setSavingStrategy(true);
     setStrategyError(null);
     try {
-      await selectStrategy(scope, strategyId);
-      onStrategyChanged?.(strategyId);
+      if (activeSkillId !== target.skillId && activeSkillId !== target.slug) {
+        await selectActiveSkill(scope, target.skillId);
+        onActiveSkillChanged?.(target.skillId);
+      }
+      askAssistant();
     } catch (error) {
       setStrategyError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -87,7 +115,7 @@ export default function PlanTab({
     }
   }
 
-  const activeStrategy = strategies.find((item) => item.id === activeStrategyId);
+  const routes = strategyList ? activeStrategyRoutes(strategyList) : null;
 
   return (
     <div
@@ -105,14 +133,26 @@ export default function PlanTab({
             Active skill: <span className="text-ink">{activeSkillLabel}</span>. Each patch quotes
             the goal areas it serves and links to real schemas and drafts.
           </p>
+          {routes ? (
+            <p className="mt-1 max-w-[720px] text-[12px] leading-5 text-muted" data-plan-routes>
+              Routes: <code className="font-mono text-[11px]">new_feature</code> →{' '}
+              <span className="font-medium text-ink">{routes.new_feature.skill || 'unset'}</span>
+              {routes.new_feature.required_docs.length
+                ? ` (required docs: ${routes.new_feature.required_docs.join(', ')})`
+                : ' (no required docs)'}
+              ; <code className="font-mono text-[11px]">bug_or_gap</code> →{' '}
+              <span className="font-medium text-ink">{routes.bug_or_gap.skill || 'unset'}</span>
+              {routes.bug_or_gap.sync_docs ? ' (sync docs)' : ''}
+            </p>
+          ) : null}
         </div>
         {onAskAssistant ? (
           <Button
             variant="primary"
             size="md"
-            disabled={busy || !activeGoal}
-            onClick={askAssistant}
-            title="Open the assistant to plan from the active goal and skill"
+            disabled={busy || !activeGoal || savingStrategy}
+            onClick={() => void askForPlan()}
+            title="Select the new_feature route skill, then open the assistant to plan"
           >
             <Sparkles className="h-4 w-4" aria-hidden="true" />
             Ask assistant to plan
@@ -120,29 +160,26 @@ export default function PlanTab({
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-4 py-3">
-        <span className="text-[12px] font-medium text-ink">Implementation strategy</span>
-        <select
-          aria-label="Implementation strategy"
-          className="rounded-md border border-line-strong bg-bg px-2 py-1 text-[12px] text-ink"
-          value={activeStrategyId}
-          disabled={savingStrategy || strategies.length === 0}
-          onChange={(event) => void changeStrategy(event.target.value)}
-        >
-          {strategies.length === 0 ? (
-            <option value={activeStrategyId}>{activeStrategyId}</option>
-          ) : null}
-          {strategies.map((strategy) => (
-            <option key={strategy.id} value={strategy.id}>
-              {strategy.name} ({strategy.kind})
-            </option>
-          ))}
-        </select>
-        {activeStrategy ? (
-          <span className="text-[12px] text-muted">{activeStrategy.description}</span>
-        ) : null}
-        {strategyError ? <span className="text-[12px] text-err">{strategyError}</span> : null}
-      </div>
+      {strategyError ? <p className="text-[12px] text-err">{strategyError}</p> : null}
+      <StrategyPanel
+        scope={scope}
+        strategies={strategyList?.strategies ?? []}
+        activeStrategyId={activeStrategyId}
+        manifest={
+          strategyList?.manifest ?? {
+            source: 'default',
+            present: false,
+            valid: true,
+            resolvedSkills: [],
+            missingSkills: [],
+          }
+        }
+        archivedSkills={strategyList?.archivedSkills ?? []}
+        skills={skills}
+        busy={busy || savingStrategy}
+        onReload={reloadStrategies}
+        onStrategyChanged={onStrategyChanged}
+      />
 
       {planList.length === 0 ? (
         <section className="rounded-xl border border-dashed border-line-strong bg-bg px-6 py-8 text-center">
@@ -161,8 +198,8 @@ export default function PlanTab({
               <Button
                 variant="primary"
                 size="md"
-                disabled={busy || !activeGoal}
-                onClick={askAssistant}
+                disabled={busy || !activeGoal || savingStrategy}
+                onClick={() => void askForPlan()}
               >
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
                 Ask assistant to plan

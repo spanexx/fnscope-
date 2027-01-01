@@ -394,6 +394,7 @@ CREATE TABLE IF NOT EXISTS skills (
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     instructions TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (project_id, id)
@@ -429,6 +430,7 @@ CREATE TABLE IF NOT EXISTS project_goal_state (
     active_goal_id TEXT,
     active_skill_id TEXT NOT NULL DEFAULT 'builtin-default',
     active_strategy_id TEXT NOT NULL DEFAULT 'feature-pipeline',
+    active_strategy_explicit INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS type_definitions (

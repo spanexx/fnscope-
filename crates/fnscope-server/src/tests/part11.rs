@@ -243,7 +243,7 @@ async fn goal_skill_plan_routes_round_trip_and_map_errors() {
     let plan_id = saved_plan["id"].as_str().expect("plan id").to_owned();
     assert_eq!(saved_plan["goalId"], goal_id);
     assert_eq!(saved_plan["goalRevision"], 3);
-    assert_eq!(saved_plan["skillId"], skill_id);
+    assert_eq!(saved_plan["skillId"], "feature-pipeline");
     assert_eq!(saved_plan["patches"].as_array().unwrap().len(), 2);
     assert_eq!(saved_plan["patches"][1]["dependsOn"][0], "patch_schema");
     assert_eq!(

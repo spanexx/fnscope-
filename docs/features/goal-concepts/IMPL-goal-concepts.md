@@ -48,3 +48,14 @@ Worktree: `feature/goal-concepts`
 - [x] Browser walkthrough: created `Goal Walkthrough`, wrote/imported Markdown goal, swapped
       skill, prompted in-browser AI to produce schemas/drafts/3-patch plan, verified clickable
       type and plan links; updated goal ledger.
+
+## Addendum — 2027-01-01 detachable strategy manifest delivery note
+
+The strategy/skill contract changed additively under
+`docs/features/detachable-implementation-strategy/`: `.agents/strategy.yaml` pointer
+manifests, bundled local skills with companion files, archived custom skill lifecycle,
+route-aware plan skill validation, Plan UI strategy panel/form, and schema 38
+(`skills.archived`, `project_goal_state.active_strategy_explicit`). Existing goal/skill/plan
+routes and builtin strategy ids remain; plan `skillId` now defaults to the active
+`new_feature` route skill when strategy rules exist. Verification is pending the
+orchestrator gates; see `VERIFY-detachable-implementation-strategy.md` and drift D-145.

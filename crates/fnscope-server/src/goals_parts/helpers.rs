@@ -147,6 +147,8 @@ pub(crate) async fn list_strategies(
         return Json(json!({
             "strategies": fnscope_model::builtin_strategies(),
             "activeStrategyId": fnscope_model::DEFAULT_STRATEGY_ID,
+            "manifest": fnscope_model::default_strategy_manifest_status(),
+            "archivedSkills": [],
         }))
         .into_response();
     };
@@ -158,13 +160,22 @@ pub(crate) async fn list_strategies(
         let root = FsPath::new(&root);
         let strategies = store.list_execution_strategies(root)?;
         let state = store.goal_state(root)?;
-        Ok::<_, anyhow::Error>((strategies, state.active_strategy_id))
+        let manifest = store.strategy_manifest_status(root)?;
+        let archived_skills = store.list_archived_skills(root)?;
+        Ok::<_, anyhow::Error>((
+            strategies,
+            state.active_strategy_id,
+            manifest,
+            archived_skills,
+        ))
     })
     .await;
     match loaded {
-        Ok(Ok((strategies, active))) => Json(json!({
+        Ok(Ok((strategies, active, manifest, archived_skills))) => Json(json!({
             "strategies": strategies,
             "activeStrategyId": active,
+            "manifest": manifest,
+            "archivedSkills": archived_skills,
         }))
         .into_response(),
         Ok(Err(error)) => bad_request(format!("could not list strategies: {error}")),

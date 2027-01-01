@@ -21,7 +21,7 @@ impl Store {
         let canonical = canonical_root(root)?;
         let root_path = Path::new(&canonical);
         let skills_root = root_path.join(".agents").join("skills");
-        let mut disk: Vec<(String, String, String, String)> = Vec::new();
+        let mut disk: Vec<(String, String, String, String, bool)> = Vec::new();
         if let Ok(entries) = fs::read_dir(&skills_root) {
             let mut directories: Vec<PathBuf> = entries
                 .filter_map(|entry| entry.ok().map(|item| item.path()))
@@ -45,16 +45,17 @@ impl Store {
                 else {
                     continue;
                 };
-                disk.push((folder.to_owned(), name, description, instructions));
+                let archived = directory.join(ARCHIVED_SKILL_MARKER).is_file();
+                disk.push((folder.to_owned(), name, description, instructions, archived));
             }
         }
 
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
-        let existing_rows: Vec<(String, String, String, String, String, String)> = {
+        let existing_rows: Vec<(String, String, String, String, i64, String, String)> = {
             let mut statement = tx.prepare(
-                "SELECT id, name, description, instructions, created_at, updated_at
+                "SELECT id, name, description, instructions, archived, created_at, updated_at
                  FROM skills WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
             )?;
             let rows = statement.query_map([project_id], |row| {
@@ -65,6 +66,7 @@ impl Store {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -72,14 +74,17 @@ impl Store {
         let mut rows: Vec<SkillRecord> = existing_rows
             .into_iter()
             .map(
-                |(id, name, description, instructions, created_at, updated_at)| SkillRecord {
-                    id,
-                    name,
-                    description,
-                    instructions,
-                    builtin: false,
-                    created_at,
-                    updated_at,
+                |(id, name, description, instructions, archived, created_at, updated_at)| {
+                    SkillRecord {
+                        id,
+                        name,
+                        description,
+                        instructions,
+                        builtin: false,
+                        archived: archived != 0,
+                        created_at,
+                        updated_at,
+                    }
                 },
             )
             .collect();
@@ -87,7 +92,7 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         let mut adopted = Vec::new();
 
-        for (folder, name, description, instructions) in disk {
+        for (folder, name, description, instructions, archived) in disk {
             let found = rows.iter().position(|skill| {
                 let candidate = SkillRecord {
                     id: skill.id.clone(),
@@ -117,7 +122,11 @@ impl Store {
                         || skill.name.eq_ignore_ascii_case(&name);
                     let description_matches = skill.description == description
                         || (skill.description.is_empty() && description == skill.name);
-                    if !name_matches || !description_matches || skill.instructions != instructions {
+                    if !name_matches
+                        || !description_matches
+                        || skill.instructions != instructions
+                        || skill.archived != archived
+                    {
                         if !name_matches {
                             skill.name = name.clone();
                         }
@@ -125,15 +134,17 @@ impl Store {
                             skill.description = description.clone();
                         }
                         skill.instructions = instructions.clone();
+                        skill.archived = archived;
                         skill.updated_at = now.clone();
                         tx.execute(
                             "UPDATE skills SET name = ?1, description = ?2, instructions = ?3,
-                                              updated_at = ?4
-                             WHERE project_id = ?5 AND id = ?6",
+                                              archived = ?4, updated_at = ?5
+                             WHERE project_id = ?6 AND id = ?7",
                             params![
                                 skill.name,
                                 skill.description,
                                 skill.instructions,
+                                if skill.archived { 1 } else { 0 },
                                 now,
                                 project_id,
                                 skill.id
@@ -157,9 +168,18 @@ impl Store {
                     let id = new_assistant_id("skill");
                     tx.execute(
                         "INSERT INTO skills
-                         (project_id, id, name, description, instructions, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                        params![project_id, id, name, description, instructions, now],
+                         (project_id, id, name, description, instructions, archived,
+                          created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                        params![
+                            project_id,
+                            id,
+                            name,
+                            description,
+                            instructions,
+                            if archived { 1 } else { 0 },
+                            now
+                        ],
                     )?;
                     let skill = SkillRecord {
                         id,
@@ -167,6 +187,7 @@ impl Store {
                         description,
                         instructions,
                         builtin: false,
+                        archived,
                         created_at: now.clone(),
                         updated_at: now.clone(),
                     };
@@ -195,7 +216,7 @@ impl Store {
         if state.active_skill_id != DEFAULT_SKILL_ID
             && !retained
                 .iter()
-                .any(|skill| skill.id == state.active_skill_id)
+                .any(|skill| skill.id == state.active_skill_id && !skill.archived)
         {
             let next_state = GoalState {
                 active_goal_id: state.active_goal_id,

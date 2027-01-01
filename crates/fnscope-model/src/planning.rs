@@ -4,12 +4,18 @@ use serde::{Deserialize, Serialize};
 
 #[path = "planning_areas.rs"]
 mod planning_areas;
+#[path = "planning_bundled_skills.rs"]
+mod planning_bundled_skills;
+#[path = "planning_manifest.rs"]
+mod planning_manifest;
 #[path = "planning_strategies.rs"]
 mod planning_strategies;
 #[cfg(test)]
 #[path = "planning_tests.rs"]
 mod planning_tests;
 pub use planning_areas::*;
+pub use planning_bundled_skills::*;
+pub use planning_manifest::*;
 pub use planning_strategies::*;
 
 /// Default execution strategy used by every new project.
@@ -111,6 +117,9 @@ pub struct SkillRecord {
     /// True only for the code-owned default skill.
     #[serde(default)]
     pub builtin: bool,
+    /// True when a detached/replaced strategy archived this project skill.
+    #[serde(default)]
+    pub archived: bool,
     /// Creation instant; empty for the builtin skill.
     #[serde(default)]
     pub created_at: String,
@@ -247,4 +256,10 @@ pub struct GoalContext {
     /// Builtin plus custom skills.
     #[serde(default)]
     pub skills: Vec<SkillRecord>,
+    /// Effective active execution strategy (builtin or `.agents/strategy.yaml`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<ExecutionStrategy>,
+    /// Active manifest status, including default fallback and validation errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_manifest: Option<StrategyManifestStatus>,
 }

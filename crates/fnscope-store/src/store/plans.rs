@@ -71,8 +71,11 @@ impl Store {
         Self::load_plan(&connection, project_id, plan_id)
     }
 
-    /// Creates or replaces a plan after validating goal, skill and patch references.
+    /// Creates or replaces a plan after validating goal, skill, strategy route and patch references.
     pub fn save_plan(&self, root: &Path, plan: &PlanRecord) -> Result<PlanRecord> {
+        let active_state = self.goal_state(root)?;
+        let active_strategy =
+            self.get_execution_strategy(root, &active_state.active_strategy_id)?;
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
@@ -87,25 +90,68 @@ impl Store {
         };
         let goal = Self::load_goal(&tx, project_id, &goal_id)?
             .ok_or_else(|| anyhow!("unknown goal: {goal_id}"))?;
-        let skill_id = if plan.skill_id.trim().is_empty() {
-            state.active_skill_id.clone()
+        let strategy_rules = active_strategy.as_ref().filter(|strategy| {
+            !strategy.routes.is_empty() || !strategy.supporting_skills.is_empty()
+        });
+        let raw_skill = if plan.skill_id.trim().is_empty() {
+            strategy_rules
+                .and_then(|strategy| {
+                    let skill = strategy.routes.new_feature.skill.trim();
+                    (!skill.is_empty()).then(|| skill.to_owned())
+                })
+                .unwrap_or_else(|| state.active_skill_id.clone())
         } else {
             plan.skill_id.trim().to_owned()
         };
-        let skill_ok = if skill_id == DEFAULT_SKILL_ID {
-            true
+        let skill_id = if let Some(strategy) = strategy_rules {
+            let mut allowed_slugs: Vec<String> = Vec::new();
+            for (_, route) in strategy.routes.entries() {
+                let slug = route.skill.trim();
+                if !slug.is_empty() && !allowed_slugs.iter().any(|item| item == slug) {
+                    allowed_slugs.push(slug.to_owned());
+                }
+            }
+            for slug in &strategy.supporting_skills {
+                let slug = slug.trim();
+                if !slug.is_empty() && !allowed_slugs.iter().any(|item| item == slug) {
+                    allowed_slugs.push(slug.to_owned());
+                }
+            }
+            let mut allowed_ids = BTreeSet::new();
+            for slug in &allowed_slugs {
+                if let Some(skill) = find_skill_in(&tx, project_id, slug, true, false)? {
+                    allowed_ids.insert(skill.id);
+                }
+            }
+            let resolved = find_skill_in(&tx, project_id, &raw_skill, true, false)?;
+            let allowed = resolved
+                .as_ref()
+                .is_some_and(|skill| allowed_ids.contains(&skill.id));
+            if !allowed {
+                let allowed_list = if allowed_slugs.is_empty() {
+                    "none".to_owned()
+                } else {
+                    allowed_slugs.join(", ")
+                };
+                let routes = strategy
+                    .routes
+                    .entries()
+                    .iter()
+                    .map(|(key, route)| format!("{key} -> {}", route.skill))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                bail!(
+                    "plan skillId `{raw_skill}` is not allowed by active strategy `{}`; allowed skills: {allowed_list} (routes: {routes}); use a route skill or add the skill to supporting_skills",
+                    strategy.id
+                );
+            }
+            resolved.map(|skill| skill.id).unwrap_or(raw_skill)
         } else {
-            tx.query_row(
-                "SELECT 1 FROM skills WHERE project_id = ?1 AND id = ?2",
-                params![project_id, skill_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_some()
+            let Some(skill) = find_skill_in(&tx, project_id, &raw_skill, true, false)? else {
+                bail!("unknown or archived skill: {raw_skill}");
+            };
+            skill.id
         };
-        if !skill_ok {
-            bail!("unknown skill: {skill_id}");
-        }
         let plan_id = if plan.id.trim().is_empty() {
             new_assistant_id("plan")
         } else {

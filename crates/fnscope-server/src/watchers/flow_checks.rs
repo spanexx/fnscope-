@@ -66,7 +66,7 @@ pub fn flow_findings(store: &Store, root: &Path) -> Vec<WatcherFinding> {
             "flow-strategy-unknown".to_owned(),
             "Unknown active execution strategy".to_owned(),
             format!(
-                "Active strategy `{}` is not built-in or present under .agents/strategies/*.json.",
+                "Active strategy `{}` is not built-in, absent from .agents/strategy.yaml or not a valid legacy .agents/strategies/*.json manifest.",
                 context.state.active_strategy_id
             ),
         )];
@@ -80,8 +80,10 @@ pub fn flow_findings(store: &Store, root: &Path) -> Vec<WatcherFinding> {
             "warn",
             "flow-plan-missing".to_owned(),
             "Feature pipeline has no plan".to_owned(),
-            "The active feature-pipeline strategy needs an approved plan before implementation."
-                .to_owned(),
+            format!(
+                "The active pipeline strategy `{}` (routes: new_feature -> {}) needs an approved plan before implementation.",
+                strategy.id, strategy.routes.new_feature.skill
+            ),
         ));
     }
     findings.extend(blueprint_link_findings(store, root, plan));

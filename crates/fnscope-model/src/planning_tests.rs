@@ -115,8 +115,191 @@ fn builtin_strategies_and_skills_include_pipeline_and_surgical() {
     assert_eq!(builtin_strategy("").unwrap().id, PIPELINE_STRATEGY_ID);
     assert!(is_builtin_strategy_id(SURGICAL_STRATEGY_ID));
     let skills = strategy_skills();
-    assert_eq!(skills.len(), 2);
-    assert!(skills.iter().all(|skill| skill.builtin));
+    assert_eq!(skills.len(), 16);
+    assert!(skills.iter().all(|skill| skill.builtin && !skill.archived));
     assert!(crate::is_builtin_skill_id(PIPELINE_STRATEGY_ID));
     assert!(crate::is_builtin_skill_id(SURGICAL_STRATEGY_ID));
+    for slug in [
+        "agent-notify",
+        "caveman",
+        "cline-one",
+        "drift",
+        "execute-pack",
+        "feature-pipeline-review",
+        "grill-with-docs",
+        "handoff",
+        "opensrc",
+        "plain-english-first",
+        "say",
+        "situation-awareness",
+        "speechspark",
+        "tdd",
+    ] {
+        assert!(crate::is_builtin_skill_id(slug), "{slug} must be builtin");
+        assert_eq!(crate::builtin_skill(slug).expect(slug).id, slug);
+    }
+    assert_eq!(crate::builtin_skills().len(), 20);
+    let pipeline = builtin_strategy(PIPELINE_STRATEGY_ID).unwrap();
+    assert_eq!(pipeline.routes.new_feature.skill, PIPELINE_STRATEGY_ID);
+    assert_eq!(
+        pipeline.routes.new_feature.required_docs,
+        vec!["GRILL".to_owned(), "PRD-TRD".to_owned(), "IMPL".to_owned()]
+    );
+    assert_eq!(pipeline.routes.bug_or_gap.skill, SURGICAL_STRATEGY_ID);
+    assert!(pipeline.routes.bug_or_gap.sync_docs);
+    assert_eq!(pipeline.source, "builtin");
+}
+
+fn markdown_body(bytes: &[u8]) -> String {
+    let text = std::str::from_utf8(bytes).expect("utf8 skill");
+    let rest = text
+        .strip_prefix("---\n")
+        .expect("frontmatter opener")
+        .to_owned();
+    let close = rest.find("\n---\n").expect("frontmatter closer");
+    let body = rest[close + "\n---\n".len()..].to_owned();
+    body.strip_prefix('\n').unwrap_or(&body).to_owned()
+}
+
+#[test]
+fn bundled_skills_preserve_local_bodies_and_dependencies_resolve() {
+    let skill_md = bundled_skill_file("feature-pipeline", "SKILL.md").expect("pipeline SKILL.md");
+    assert_eq!(
+        skill_md.len(),
+        15_231,
+        "local feature-pipeline SKILL.md bytes"
+    );
+    assert_eq!(
+        bundled_skill_file("feature-pipeline", "PRD-TRD-FORMAT.md")
+            .expect("PRD format")
+            .len(),
+        2_657
+    );
+    assert_eq!(
+        bundled_skill_file("feature-pipeline", "IMPL-FORMAT.md")
+            .expect("IMPL format")
+            .len(),
+        2_640
+    );
+    let pipeline = crate::builtin_skill(PIPELINE_STRATEGY_ID).expect("pipeline skill");
+    assert_eq!(pipeline.instructions, markdown_body(skill_md));
+    assert!(pipeline.instructions.starts_with("# Feature Pipeline"));
+    assert!(pipeline.instructions.contains("ISOLATION GATE"));
+    assert!(pipeline
+        .instructions
+        .contains("agent-worktree feature <slug>"));
+    assert!(pipeline.instructions.ends_with("the source of truth."));
+    assert!(pipeline.builtin && !pipeline.archived);
+    assert_eq!(
+        pipeline.description,
+        feature_pipeline_strategy().description
+    );
+
+    let surgical_md = bundled_skill_file("surgical-change", "SKILL.md").expect("surgical SKILL.md");
+    assert_eq!(
+        surgical_md.len(),
+        13_150,
+        "local surgical-change SKILL.md bytes"
+    );
+    let surgical = crate::builtin_skill(SURGICAL_STRATEGY_ID).expect("surgical skill");
+    assert_eq!(surgical.instructions, markdown_body(surgical_md));
+    assert!(surgical.instructions.starts_with("# Surgical Change"));
+    assert!(surgical.instructions.contains("agent-worktree fix <slug>"));
+    assert_eq!(
+        surgical.instructions,
+        surgical_change_strategy().instructions
+    );
+
+    for (slug, file) in [
+        ("feature-pipeline", "PRD-TRD-FORMAT.md"),
+        ("feature-pipeline", "IMPL-FORMAT.md"),
+        ("grill-with-docs", "CONTEXT-FORMAT.md"),
+        ("grill-with-docs", "ADR-FORMAT.md"),
+        ("agent-notify", "references/delivery-poke-format.md"),
+        ("tdd", "tests.md"),
+    ] {
+        let bytes = bundled_skill_file(slug, file).unwrap_or_else(|| panic!("{slug}/{file}"));
+        assert!(!bytes.is_empty(), "{slug}/{file}");
+        assert_eq!(
+            bundled_skill_records()
+                .into_iter()
+                .find(|item| item.id == slug)
+                .expect("record")
+                .instructions,
+            markdown_body(bundled_skill_file(slug, "SKILL.md").expect("SKILL.md"))
+        );
+    }
+    // Every local skill referenced by the two anchor skills resolves as builtin.
+    for slug in [
+        "agent-notify",
+        "say",
+        "speechspark",
+        "grill-with-docs",
+        "feature-pipeline-review",
+        "caveman",
+        "situation-awareness",
+        "drift",
+        "handoff",
+        "tdd",
+        "execute-pack",
+        "opensrc",
+        "cline-one",
+        "plain-english-first",
+    ] {
+        assert!(crate::builtin_skill(slug).is_some(), "{slug}");
+    }
+}
+
+#[test]
+fn strategy_manifest_defaults_and_strict_validation() {
+    let default = default_strategy_manifest();
+    assert_eq!(default.id, DEFAULT_STRATEGY_MANIFEST_ID);
+    assert_eq!(default.schema_version, 1);
+    assert_eq!(default.routes.new_feature.skill, PIPELINE_STRATEGY_ID);
+    assert_eq!(default.routes.bug_or_gap.skill, SURGICAL_STRATEGY_ID);
+    assert!(default.validate().is_ok());
+    let status = default_strategy_manifest_status();
+    assert!(status.valid && status.source == "default" && !status.present);
+    assert!(status.missing_skills.is_empty());
+
+    let yaml = "\
+schemaVersion: 1
+id: team-flow
+name: Team Flow
+description: Custom pipeline
+routes:
+  new_feature:
+    skill: feature-pipeline
+    required_docs: [GRILL, PRD-TRD, IMPL]
+  bug_or_gap:
+    skill: surgical-change
+    sync_docs: true
+supporting_skills:
+  - feature-pipeline
+  - surgical-change
+";
+    let parsed = parse_strategy_manifest(yaml).expect("valid manifest");
+    assert_eq!(parsed.id, "team-flow");
+    assert!(parsed.routes.bug_or_gap.sync_docs);
+    assert!(parsed.routes.new_feature.required_docs.len() == 3);
+    let rendered = render_strategy_manifest(&parsed).expect("render");
+    let round_trip = parse_strategy_manifest(&rendered).expect("round trip");
+    assert_eq!(round_trip, parsed);
+    let strategy = strategy_from_manifest(&parsed);
+    assert_eq!(strategy.source, "project");
+    assert_eq!(strategy.routes, parsed.routes);
+    assert!(!strategy.builtin);
+
+    for (bad, needle) in [
+        ("schemaVersion: 2\nid: x\nname: X\nroutes:\n  new_feature:\n    skill: feature-pipeline\n  bug_or_gap:\n    skill: surgical-change\n", "schemaVersion"),
+        ("schemaVersion: 1\nid: Bad Id\nname: X\nroutes:\n  new_feature:\n    skill: feature-pipeline\n  bug_or_gap:\n    skill: surgical-change\n", "id must be"),
+        ("schemaVersion: 1\nid: x\nname: X\nunknown: true\n", "unknown field"),
+        ("schemaVersion: 1\nid: x\nname: X\nroutes:\n  new_feature:\n    skill: feature-pipeline\n    required_docs: [GRILL, SPEC]\n  bug_or_gap:\n    skill: surgical-change\n", "required_docs"),
+        ("schemaVersion: 1\nid: x\nname: X\nroutes:\n  new_feature:\n    skill: feature-pipeline\n", "bug_or_gap"),
+        ("schemaVersion: 1\nid: x\nname: X\nroutes:\n  new_feature:\n    skill: feature-pipeline\n  bug_or_gap:\n    skill: surgical-change\nsupporting_skills: [tdd, tdd]\n", "more than once"),
+        ("schemaVersion: 1\nid: x\nname: X\nroutes:\n  new_feature:\n    skill: feature-pipeline\n    sync_docs: maybe\n  bug_or_gap:\n    skill: surgical-change\n", "invalid strategy manifest"),
+    ] {
+        let error = parse_strategy_manifest(bad).expect_err(needle);
+        assert!(error.contains(needle), "{error} should contain {needle}");
+    }
 }

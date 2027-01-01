@@ -20,7 +20,7 @@ pub(crate) fn spec(name: &str) -> ToolSpec {
         "plan.list" => "List saved plans, optionally filtered by goalId.",
         "plan.get" => "Read one plan with its ordered patches.",
         "plan.upsert" => {
-            "Create or replace a goal-driven plan. Patches are ordered; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids. A patch with status \"done\" must attach stored schemaIds (sch_...) and/or draftIds (dfn_...) when the Blueprint has records: call blueprint.listSchemas / blueprint.listDrafts, and for code-first work call workspace.scanProject and backfill the scanned ids before marking done. planned and in_progress patches may omit links."
+            "Create or replace a goal-driven plan. skillId must be an active route or supporting skill of the active strategy (default: the new_feature route skill; see strategy.get). Patches are ordered; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids. A patch with status \"done\" must attach stored schemaIds (sch_...) and/or draftIds (dfn_...) when the Blueprint has records: call blueprint.listSchemas / blueprint.listDrafts, and for code-first work call workspace.scanProject and backfill the scanned ids before marking done. planned and in_progress patches may omit links."
         }
         "plan.delete" => "Delete one saved plan.",
         "annotation.list" => {
@@ -39,9 +39,15 @@ pub(crate) fn spec(name: &str) -> ToolSpec {
         "annotation.markInProgress" => {
             "Mark an agent-authored annotation note you own as in_progress. Agents may only move their own notes between open and in_progress."
         }
-        "strategy.list" => "List built-in and project custom implementation strategies and the active one.",
-        "strategy.get" => "Read one implementation strategy by id with its instructions and workflow.",
-        "strategy.select" => "Select the project's active implementation strategy (feature-pipeline or surgical-change).",
+        "strategy.list" => {
+            "List built-in, project manifest and legacy strategies with the active one, manifest status and archived skills. Routes, required docs and supporting skills are included."
+        }
+        "strategy.get" => {
+            "Read one implementation strategy by id with its routes, supporting skills, instructions, workflow and manifest status."
+        }
+        "strategy.select" => {
+            "Select the project's active implementation strategy (builtin id, strategy manifest id or legacy JSON id)."
+        }
         _ => "Goal workspace tool.",
     };
     let parameters = match name {
