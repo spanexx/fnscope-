@@ -456,3 +456,15 @@ opensrc entry and IMPL update.
   existing class, selector and `:active + .ws-drawer` rule unchanged.
 - Source/unit assertions added in `ui/scripts/test-lib.mjs`; orchestrator verifies UI tests,
   build, modularity/culture and surface gates.
+
+### 2027-01-01 — explorer function-count badges hide zero counts (D-143)
+
+- `ui/src/explorer/fileTree.ts` adds pure `functionCountBadgeLabel(count)` returning the
+  formatted count only for positive values (`null` for zero/negative); `treeFunctionCount` is
+  unchanged.
+- `ui/src/explorer/ModuleTree.tsx` uses the helper for folder descendant totals and per-file
+  function counts, renders a badge only when the count is positive, and gives positive badges a
+  `1 function` / `N functions` title plus `data-folder-function-count` /
+  `data-file-function-count` attributes.
+- `ui/scripts/test-lib.mjs` pins the helper semantics and asserts via render and source checks
+  that zero-function folders/files show no count chip. Full gates are left to the orchestrator.

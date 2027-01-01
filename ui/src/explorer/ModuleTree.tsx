@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode, Folder, FolderOpen, Pencil, Trash2 } from 'lucide-react';
 import EmptyState from '../components/EmptyState';
-import { formatCount } from '../lib/format';
 import type { FnGraph, ScopeFileEntry } from '../types/index';
-import { ancestorFolderPaths, buildExplorerFileTree, collectTreeFolderPaths, resolveInlineFolder, treeFunctionCount, type ExplorerFolderNode, type ExplorerTreeNode } from './fileTree';
+import { ancestorFolderPaths, buildExplorerFileTree, collectTreeFolderPaths, functionCountBadgeLabel, resolveInlineFolder, treeFunctionCount, type ExplorerFolderNode, type ExplorerTreeNode } from './fileTree';
 import { FunctionRow } from './FunctionList';
 import { normalizePath } from './grouping';
 import { readExplorerTreeState, writeExplorerExpansion } from './explorerTreeState';
@@ -130,6 +129,8 @@ export default function ModuleTree({
     const indent = 10 + depth * 12;
     if (node.kind === 'folder') {
       const open = expandedFolders.has(node.path);
+      const folderCount = treeFunctionCount(node);
+      const folderBadge = functionCountBadgeLabel(folderCount);
       return (
         <div key={`folder:${node.path}`}>
           <button
@@ -153,9 +154,15 @@ export default function ModuleTree({
             <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">
               {node.name}
             </span>
-            <span className="rounded bg-raised px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
-              {formatCount(treeFunctionCount(node))}
-            </span>
+            {folderBadge ? (
+              <span
+                className="rounded bg-raised px-1.5 py-0.5 font-mono text-[10.5px] text-muted"
+                title={`${folderCount} function${folderCount === 1 ? '' : 's'}`}
+                data-folder-function-count={folderCount}
+              >
+                {folderBadge}
+              </span>
+            ) : null}
           </button>
           {inlineInput && inlineKey === node.path ? (
             <div style={{ paddingLeft: indent + 16 }} className="pb-1.5 pr-2">
@@ -169,6 +176,8 @@ export default function ModuleTree({
     const fileOpen = expandedFiles.has(node.path);
     const isOpenFile = openFile === node.path;
     const hasFunctions = node.functions.length > 0;
+    const fileCount = node.functions.length;
+    const fileBadge = functionCountBadgeLabel(fileCount);
     return (
       <div key={`file:${node.path}`}>
         <div className="group flex items-center pr-2" style={{ paddingLeft: indent }}>
@@ -208,9 +217,15 @@ export default function ModuleTree({
               aria-hidden="true"
             />
             <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]">{node.name}</span>
-            <span className="font-mono text-[10.5px] text-faint">
-              {formatCount(node.functions.length)}
-            </span>
+            {fileBadge ? (
+              <span
+                className="font-mono text-[10.5px] text-faint"
+                title={`${fileCount} function${fileCount === 1 ? '' : 's'}`}
+                data-file-function-count={fileCount}
+              >
+                {fileBadge}
+              </span>
+            ) : null}
           </button>
           {onRenameFile || onDeleteFile ? (
             <span className="ml-1 flex shrink-0 items-center gap-0.5">

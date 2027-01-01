@@ -1,4 +1,5 @@
 /** Recursive parent-child file tree for the IDE-style workspace explorer. */
+import { formatCount } from '../lib/format';
 import type { FnRecord, ScopeFileEntry } from '../types/index';
 import { normalizePath } from './grouping';
 
@@ -132,6 +133,12 @@ export function ancestorFolderPaths(path: string, includeSelf = false): string[]
 export function treeFunctionCount(node: ExplorerTreeNode): number {
   if (node.kind === 'file') return node.functions.length;
   return node.children.reduce((sum, child) => sum + treeFunctionCount(child), 0);
+}
+
+/** Formats a badge label only when it has functions; zero counts stay hidden. */
+export function functionCountBadgeLabel(count: number): string | null {
+  const value = Number(count) || 0;
+  return value > 0 ? formatCount(value) : null;
 }
 
 /** Resolves the deepest existing ancestor folder for inline create/rename. */

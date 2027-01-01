@@ -55,7 +55,7 @@ hardcoded function-name allowlist is used.
 
 **Given** a scope is loaded
 **When** the user expands a group/file or types in search
-**Then** the module tree groups by real paths, shows per-file counts, auto-expands the selected
+**Then** the module tree groups by real paths, shows per-file function counts only when positive, auto-expands the selected
 function, and search matches name/id/module/file path case-insensitively with results capped and
 an explicit match count. Clearing restores the previous list.
 
@@ -354,6 +354,12 @@ before that feature they are simply absent.
   conflict); `GET /api/scopes/{id}/files` now also returns `directories: string[]` so empty
   folders appear in the Module tree. `POST /files` accepts truly empty content and gets the
   same JSON body allowance as save.
+- Module tree count badges are function counts only: a folder badge is that folder's descendant
+  function total (`treeFunctionCount`), a file badge is that file's parsed function count, and a
+  badge renders only when the count is positive. Zero-function folders (for example `.agents`,
+  `goals`, `skills`) and zero-function files show no `0` chip; positive badges carry an
+  accessible `1 function` / `N functions` title (`data-folder-function-count` /
+  `data-file-function-count`).
 - `Ctrl/Cmd+Shift+S` and File → Save active file as… open the save picker (`showSaveFilePicker`)
   with a download fallback so a file can be copied to another computer location.
 
