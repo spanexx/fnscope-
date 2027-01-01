@@ -59,7 +59,17 @@ node scripts/check-desktop-acl.mjs
 
 if git diff --name-only main...HEAD -- apps/desktop/src-tauri | grep -q .; then
   step "Tauri crate check"
-  cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+  # WSL Debian may lack the WebKitGTK/JavaScriptCore pkg-config files that the
+  # Linux desktop deps need. When the Windows GNU target is installed, compile
+  # the same desktop crate for that target instead of skipping the check.
+  if pkg-config --exists javascriptcoregtk-4.1 2>/dev/null; then
+    cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+  elif rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-gnu'; then
+    echo "host WebKitGTK pkg-config unavailable; checking desktop crate for x86_64-pc-windows-gnu"
+    cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --target x86_64-pc-windows-gnu
+  else
+    cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+  fi
 fi
 
 TREE="$(git rev-parse 'HEAD^{tree}')"
