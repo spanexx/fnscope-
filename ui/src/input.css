@@ -1802,6 +1802,9 @@ html[data-panel-window='terminal'] .ws-terminal {
 html[data-api-workbench='true'] [data-live-operator] {
   z-index: 135;
 }
+html[data-panel-window] [data-live-operator] {
+  z-index: 135;
+}
 html[data-api-workbench='true'] .ws-assistant-dock[data-open='true'] {
   position: fixed;
   top: 0;

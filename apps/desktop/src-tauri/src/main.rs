@@ -124,10 +124,15 @@ fn create_panel_window(
     Ok(())
 }
 
-/// Focuses and unminimizes an open native detachable panel window.
+/// Only the main window label or prefixed panel/API labels may be focused.
+fn focusable_window_label(label: &str) -> bool {
+    label == "main" || label.starts_with(PANEL_WINDOW_PREFIX)
+}
+
+/// Focuses and unminimizes the main window or an open detachable panel window.
 #[tauri::command]
 fn focus_panel_window(app: AppHandle, label: String) -> bool {
-    if !label.starts_with(PANEL_WINDOW_PREFIX) {
+    if !focusable_window_label(&label) {
         return false;
     }
     let Some(window) = app.get_webview_window(&label) else {
@@ -400,6 +405,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_accepts_main_and_panel_labels_only() {
+        assert!(focusable_window_label("main"));
+        assert!(focusable_window_label("fnscope-panel-assistant"));
+        assert!(focusable_window_label("fnscope-panel-api-workbench"));
+        assert!(!focusable_window_label("other-window"));
+        assert!(!focusable_window_label("fnscope-panel-"));
+    }
 
     #[test]
     fn every_panel_window_label_emits_its_panel_id_on_close() {

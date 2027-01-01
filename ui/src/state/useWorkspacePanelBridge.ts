@@ -2,7 +2,8 @@ import { useCallback, useMemo } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { FnRecord, ViewId } from '../types/index';
 import type { EditorReveal } from '../files/editorReveal';
-import { getUiState } from './uiState';
+import type { HudPoint } from '../assistant/hud';
+import { getUiState, setUiState } from './uiState';
 import type { PanelId } from './uiState';
 import type { WorkspaceSnapshot } from './panelSync';
 import { useWorkspaceSync } from './useWorkspaceSync';
@@ -17,6 +18,8 @@ interface WorkspacePanelBridgeOptions {
   theme: string;
   openFile: string | null;
   reveal: EditorReveal | null;
+  liveOperatorEnabled: boolean;
+  liveOperatorPos: HudPoint | null;
   scopeIdRef: { current: string | null };
   selectedIdRef: { current: string | null };
   graphIndexRef: { current: Map<string, FnRecord> | null };
@@ -50,6 +53,8 @@ export function useWorkspacePanelBridge({
   theme,
   openFile,
   reveal,
+  liveOperatorEnabled,
+  liveOperatorPos,
   scopeIdRef,
   selectedIdRef,
   graphIndexRef,
@@ -90,6 +95,12 @@ export function useWorkspacePanelBridge({
         return current === next ? current : next;
       });
       if (state.openFile) onOpenRemoteFile(state.openFile, state.reveal);
+      if (state.liveOperatorEnabled !== undefined && state.liveOperatorEnabled !== getUiState().liveOperatorEnabled) {
+        setUiState({ liveOperatorEnabled: state.liveOperatorEnabled });
+      }
+      if (state.liveOperatorPos !== undefined && JSON.stringify(state.liveOperatorPos) !== JSON.stringify(getUiState().liveOperatorPos)) {
+        setUiState({ liveOperatorPos: state.liveOperatorPos });
+      }
     },
     [
       scopeIdRef,
@@ -115,8 +126,10 @@ export function useWorkspacePanelBridge({
       theme,
       openFile,
       reveal,
+      liveOperatorEnabled,
+      liveOperatorPos,
     }),
-    [scopeId, selectedId, draftSelectedIds, schemaSelectedIds, view, theme, openFile, reveal]
+    [scopeId, selectedId, draftSelectedIds, schemaSelectedIds, view, theme, openFile, reveal, liveOperatorEnabled, liveOperatorPos]
   );
   useWorkspaceSync({
     panelWindow,

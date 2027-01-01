@@ -493,9 +493,7 @@ function WorkspaceApp() {
     draftSelectedIds,
     schemaSelectedIds,
     view,
-    theme: ui.theme,
-    openFile,
-    reveal: editorReveal,
+    theme: ui.theme, openFile, reveal: editorReveal, liveOperatorEnabled: ui.liveOperatorEnabled, liveOperatorPos: ui.liveOperatorPos,
     scopeIdRef,
     selectedIdRef,
     graphIndexRef,
@@ -3388,15 +3386,8 @@ function WorkspaceApp() {
         onCancel={cancelRemoveScope}
       />
       <SourceControlHost scope={scope} controller={sourceControl} />
-      {!PANEL_WINDOW && ui.liveOperatorEnabled && scope ? (
-        <LiveOperatorHud
-          enabled
-          position={ui.liveOperatorPos}
-          onPositionChange={(position) => setUiState({ liveOperatorPos: position })}
-          onExpand={openAssistantAt}
-          drawerOpen={assistantOpen}
-          onOpenSettings={openAiSettings}
-        />
+      {ui.liveOperatorEnabled && scope ? (
+        <LiveOperatorHud enabled position={ui.liveOperatorPos} onPositionChange={(position) => setUiState({ liveOperatorPos: position })} onExpand={PANEL_WINDOW ? () => void popOutPanel('assistant') : openAssistantAt} drawerOpen={PANEL_WINDOW ? false : assistantOpen} onOpenSettings={openAiSettings} />
       ) : null}
       </>
       </AnnotationsProvider>

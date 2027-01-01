@@ -7,6 +7,7 @@
  * than trusted, and stamps reject stale snapshots so selections cannot roll back.
  */
 import type { EditorReveal } from '../files/editorReveal';
+import type { HudPoint } from '../assistant/hud';
 import { normalizeQuotedRange, type QuotedFileRange } from '../assistant/quotedRanges';
 import { normalizeDetachedWindowLabels } from './detachedWindows';
 
@@ -25,6 +26,10 @@ export interface WorkspaceSnapshot {
   openFile: string | null;
   /** Function span to scroll to and highlight inside that file. */
   reveal: EditorReveal | null;
+  /** Floating Live Operator visibility mirrored to every detached window. */
+  liveOperatorEnabled?: boolean;
+  /** Floating Live Operator checkpoint position shared across windows. */
+  liveOperatorPos?: HudPoint | null;
   /** Monotonic sender stamp used to reject stale broadcasts. */
   stamp: number;
 }
@@ -80,6 +85,16 @@ export function normalizeWorkspaceSnapshot(value: unknown): WorkspaceSnapshot | 
     typeof record.stamp === 'number' && Number.isFinite(record.stamp) && record.stamp >= 0
       ? Math.floor(record.stamp)
       : 0;
+  const liveOperatorEnabled =
+    typeof record.liveOperatorEnabled === 'boolean' ? record.liveOperatorEnabled : undefined;
+  let liveOperatorPos: HudPoint | null | undefined;
+  if (record.liveOperatorPos === null) liveOperatorPos = null;
+  else if (typeof record.liveOperatorPos === 'object' && record.liveOperatorPos !== null && !Array.isArray(record.liveOperatorPos)) {
+    const point = record.liveOperatorPos as Record<string, unknown>;
+    if (typeof point.x === 'number' && Number.isFinite(point.x) && typeof point.y === 'number' && Number.isFinite(point.y)) {
+      liveOperatorPos = { x: Math.round(point.x), y: Math.round(point.y) };
+    }
+  }
   return {
     scopeId,
     selectedId,
@@ -89,6 +104,8 @@ export function normalizeWorkspaceSnapshot(value: unknown): WorkspaceSnapshot | 
     theme: record.theme,
     openFile,
     reveal: normalizeReveal(record.reveal),
+    ...(liveOperatorEnabled === undefined ? {} : { liveOperatorEnabled }),
+    ...(liveOperatorPos === undefined ? {} : { liveOperatorPos }),
     stamp,
   };
 }

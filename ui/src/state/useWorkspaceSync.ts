@@ -117,11 +117,4 @@ export function useWorkspaceSync({
     syncRef.current?.post({ type: 'state', state: snapshot });
   }, [snapshot]);
 
-  useEffect(() => {
-    if (!panelWindow) return undefined;
-    const sendClose = () =>
-      syncRef.current?.post({ type: 'panel-closed', panel: panelWindow });
-    window.addEventListener('beforeunload', sendClose);
-    return () => window.removeEventListener('beforeunload', sendClose);
-  }, [panelWindow]);
 }

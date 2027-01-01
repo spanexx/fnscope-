@@ -23,8 +23,12 @@ export const API_WORKSPACE_SHORTCUT = 'Mod+Shift+W';
 export const WORKSPACE_SHORTCUT = 'Mod+Shift+P';
 export const THEME_SHORTCUT = 'Mod+Shift+T';
 
-/** Direct focus chords for every detachable native window. */
+/** Focus chord returning to the main workspace from any detached window. */
+export const MAIN_WINDOW_SHORTCUT = 'Mod+Alt+0';
+
+/** Direct focus chords for the main window and every detachable native window. */
 export const DETACHED_WINDOW_SHORTCUTS = {
+  main: MAIN_WINDOW_SHORTCUT,
   assistant: 'Mod+Alt+1',
   inspector: 'Mod+Alt+2',
   'api-workbench': 'Mod+Alt+3',
@@ -55,6 +59,7 @@ export const SHORTCUT_CATALOG: readonly ShortcutDefinition[] = [
   { id: 'api-workspace', keys: API_WORKSPACE_SHORTCUT, label: 'Open or focus the API workspace', group: 'General' },
   { id: 'workspace', keys: WORKSPACE_SHORTCUT, label: 'Open the project workspace', group: 'General' },
   { id: 'theme', keys: THEME_SHORTCUT, label: 'Switch theme', group: 'General' },
+  { id: 'window-main', keys: DETACHED_WINDOW_SHORTCUTS.main, label: 'Focus the main window', group: 'Windows' },
   { id: 'window-assistant', keys: DETACHED_WINDOW_SHORTCUTS.assistant, label: 'Focus the Assistant window', group: 'Windows' },
   { id: 'window-inspector', keys: DETACHED_WINDOW_SHORTCUTS.inspector, label: 'Focus the Inspector window', group: 'Windows' },
   { id: 'window-api-workspace', keys: DETACHED_WINDOW_SHORTCUTS['api-workbench'], label: 'Focus the API Workspace window', group: 'Windows' },
@@ -167,7 +172,7 @@ export type GlobalShortcutAction =
   | { type: 'api-workspace' }
   | { type: 'workspace' }
   | { type: 'theme' }
-  | { type: 'focus-window'; windowId: DetachedWindowId };
+  | { type: 'focus-window'; windowId: DetachedWindowId | 'main' };
 
 /** Resolve a keyboard event to one global action, or null when unbound. */
 export function globalShortcutForEvent(event: ShortcutEventLike): GlobalShortcutAction | null {
@@ -176,7 +181,7 @@ export function globalShortcutForEvent(event: ShortcutEventLike): GlobalShortcut
   if (matchesShortcut(event, API_WORKSPACE_SHORTCUT)) return { type: 'api-workspace' };
   if (matchesShortcut(event, WORKSPACE_SHORTCUT)) return { type: 'workspace' };
   if (matchesShortcut(event, THEME_SHORTCUT)) return { type: 'theme' };
-  for (const windowId of ['assistant', 'inspector', 'api-workbench', 'terminal'] as const) {
+  for (const windowId of ['main', 'assistant', 'inspector', 'api-workbench', 'terminal'] as const) {
     if (matchesShortcut(event, DETACHED_WINDOW_SHORTCUTS[windowId])) {
       return { type: 'focus-window', windowId };
     }

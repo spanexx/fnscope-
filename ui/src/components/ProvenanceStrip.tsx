@@ -3,6 +3,7 @@ import { Loader2, PanelsTopLeft, Shield } from 'lucide-react';
 import { ApiWorkspaceControl } from '../apiworkbench/workspaceWindow';
 import Badge from './Badge';
 import OperatorMark from './OperatorMark';
+import MainWindowRouteTabs from './MainWindowRouteTabs';
 import { formatCount } from '../lib/format';
 import { formatGeneratedAt, graphSummary } from '../graph/graph';
 import { isLiveMode, liveRunnerLabel } from '../invoke/invokeMode';
@@ -155,6 +156,7 @@ export default function ProvenanceStrip({
       {status === 'error' ? <Badge tone="err">load error</Badge> : null}
       {status === 'empty' ? <Badge tone="warn">empty</Badge> : null}
       {compatibility ? <Badge tone="warn">legacy single-scope API</Badge> : null}
+      <MainWindowRouteTabs />
       <ApiWorkspaceControl scope={scope} />
       <button
         type="button"

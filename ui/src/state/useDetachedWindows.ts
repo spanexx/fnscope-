@@ -13,14 +13,13 @@ import {
   listPanelWindows,
 } from '../platform/desktop';
 import {
-  DETACHED_WINDOWS,
-  currentDetachedWindowId,
-  detachedWindowLabel,
+  windowRouteById,
   detachedWindowLabelFromEvent,
   normalizeDetachedWindowLabels,
   switcherWindows,
   type DetachedWindowDescriptor,
   type DetachedWindowId,
+  type WindowRouteId,
 } from './detachedWindows';
 import {
   WORKSPACE_SYNC_CHANNEL,
@@ -95,9 +94,9 @@ export function isDetachedWindowOpen(labelOrId: string): boolean {
   return Boolean(label && openLabels.includes(label));
 }
 
-/** Resolve one detached window descriptor by id. */
-export function detachedWindowById(id: DetachedWindowId): DetachedWindowDescriptor | null {
-  return DETACHED_WINDOWS.find((entry) => entry.id === id) ?? null;
+/** Resolve one window route descriptor by id, including the main workspace. */
+export function detachedWindowById(id: WindowRouteId): DetachedWindowDescriptor | null {
+  return windowRouteById(id);
 }
 
 /**
@@ -142,18 +141,9 @@ export function useDetachedWindowSync(): void {
       else disposeNative = dispose;
     });
 
-    const ownId = currentDetachedWindowId();
-    const ownLabel = ownId ? detachedWindowLabel(ownId) : null;
-    const onBeforeUnload = () => {
-      if (!ownId || !ownLabel) return;
-      broadcastWorkspaceMessage({ type: 'panel-closed', panel: ownId });
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-
     return () => {
       disposed = true;
       window.removeEventListener('focus', onFocus);
-      window.removeEventListener('beforeunload', onBeforeUnload);
       disposeNative?.();
       if (channel) {
         channel.onmessage = null;

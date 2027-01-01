@@ -1421,6 +1421,7 @@ test('live operator reply surface keeps replies readable and threads bounded', (
   const reply = read('src/assistant/LiveOperatorReply.tsx');
   const workbench = read('src/apiworkbench/ApiWorkbench.tsx');
   const css = read('src/input.css');
+  const app = read('src/App.tsx');
   // Reply card lives in its own black-box module; no six-second auto-dismiss.
   assert.match(hud, /import \{ HudReplySurface \} from '\.\/LiveOperatorReply'/);
   assert.match(hud, /<HudReplySurface/);
@@ -1440,9 +1441,12 @@ test('live operator reply surface keeps replies readable and threads bounded', (
   // The HUD, docked assistant and floating assistant sit above the full-screen workbench.
   assert.match(workbench, /document\.documentElement\.dataset\.apiWorkbench = 'true'/);
   assert.match(css, /html\[data-api-workbench='true'\] \[data-live-operator\] \{\s*z-index: 135;/);
+  assert.match(css, /html\[data-panel-window\] \[data-live-operator\] \{\s*z-index: 135;/);
   assert.match(css, /html\[data-api-workbench='true'\] \.ws-assistant-dock\[data-open='true'\] \{[^}]*z-index: 135;/);
   assert.match(css, /html\[data-api-workbench='true'\] \[data-detachable-panel='assistant'\]\[data-panel-mode='floating'\] \{\s*z-index: 135;/);
   assert.equal(/html\[data-api-workbench='true'\][^{]*\{[^}]*z-index: 130/.test(css), false);
+  assert.match(app, /\{ui\.liveOperatorEnabled && scope \? \(/);
+  assert.equal(app.includes('!PANEL_WINDOW && ui.liveOperatorEnabled && scope'), false);
 });
 
 test('API workspace resolves its scope or falls back to a safe synthetic descriptor', () => {
@@ -14392,7 +14396,7 @@ test('detached window catalog labels, normalization and switcher exclusion stay 
   assert.equal(detachedWindowTitle('api-workbench'), 'API Workspace');
   assert.equal(detachedWindowLabelFromEvent('api-workbench'), 'fnscope-panel-api-workbench');
   assert.equal(detachedWindowLabelFromEvent('fnscope-panel-terminal'), 'fnscope-panel-terminal');
-  assert.equal(detachedWindowLabelFromEvent('main'), null);
+  assert.equal(detachedWindowLabelFromEvent('main'), 'main');
   assert.equal(detachedWindowForLabel('fnscope-panel-inspector')?.id, 'inspector');
   assert.equal(detachedWindowForLabel('fnscope-panel-bogus'), null);
 
@@ -14417,15 +14421,15 @@ test('detached window catalog labels, normalization and switcher exclusion stay 
   ];
   assert.deepEqual(
     switcherWindows(open, 'assistant').map((entry) => entry.title),
-    ['Inspector', 'API Workspace', 'Terminal']
+    ['Main', 'Inspector', 'API Workspace', 'Terminal']
   );
   assert.deepEqual(
     switcherWindows(open, 'api-workbench').map((entry) => entry.title),
-    ['Assistant', 'Inspector', 'Terminal']
+    ['Main', 'Assistant', 'Inspector', 'Terminal']
   );
   assert.deepEqual(
     switcherWindows(['fnscope-panel-assistant'], 'assistant').map((entry) => entry.id),
-    []
+    ['main']
   );
   assert.deepEqual(
     switcherWindows(open, null).map((entry) => entry.id),
@@ -14433,6 +14437,21 @@ test('detached window catalog labels, normalization and switcher exclusion stay 
   );
   assert.equal(currentDetachedWindowId(), null);
 
+  const withHud = normalizeWorkspaceSnapshot({
+    scopeId: 'default',
+    selectedId: null,
+    draftSelectedIds: [],
+    schemaSelectedIds: [],
+    view: 'story',
+    theme: 'paper',
+    openFile: null,
+    reveal: null,
+    liveOperatorEnabled: true,
+    liveOperatorPos: { x: 12.4, y: 30.6 },
+    stamp: 1,
+  });
+  assert.equal(withHud.liveOperatorEnabled, true);
+  assert.deepEqual(withHud.liveOperatorPos, { x: 12, y: 31 });
   const sync = normalizeWorkspaceMessage({
     type: 'detached-windows',
     open: ['fnscope-panel-terminal', 'fnscope-panel-api-workbench', 'bogus'],
@@ -14453,6 +14472,7 @@ test('global shortcut catalog covers status actions and detached window focus', 
     'api-workspace': API_WORKSPACE_SHORTCUT,
     workspace: WORKSPACE_SHORTCUT,
     theme: THEME_SHORTCUT,
+    'window-main': DETACHED_WINDOW_SHORTCUTS.main,
     'window-assistant': DETACHED_WINDOW_SHORTCUTS.assistant,
     'window-inspector': DETACHED_WINDOW_SHORTCUTS.inspector,
     'window-api-workspace': DETACHED_WINDOW_SHORTCUTS['api-workbench'],
@@ -14464,6 +14484,7 @@ test('global shortcut catalog covers status actions and detached window focus', 
   assert.equal(WORKSPACE_SHORTCUT, 'Mod+Shift+P');
   assert.equal(THEME_SHORTCUT, 'Mod+Shift+T');
   assert.deepEqual(DETACHED_WINDOW_SHORTCUTS, {
+    main: 'Mod+Alt+0',
     assistant: 'Mod+Alt+1',
     inspector: 'Mod+Alt+2',
     'api-workbench': 'Mod+Alt+3',
@@ -14542,7 +14563,19 @@ test('detached status bar renders other-window tabs with shortcut hints and focu
   const apiWindow = read('src/apiworkbench/workspaceWindow.tsx');
   const apiWorkbench = read('src/apiworkbench/ApiWorkbench.tsx');
   const css = read('src/input.css');
+  const provenance = read('src/components/ProvenanceStrip.tsx');
+  const routeTabs = read('src/components/MainWindowRouteTabs.tsx');
+  const workspaceSync = read('src/state/useWorkspaceSync.ts');
+  const shortcutHost = read('src/components/GlobalShortcutHost.tsx');
 
+  assert.match(provenance, /<MainWindowRouteTabs \/>/);
+  assert.match(routeTabs, /useDetachedWindows\(null\)/);
+  assert.match(routeTabs, /data-main-window-route=\{route\.id\}/);
+  assert.match(routeTabs, /focusPanelWindow\(route\.label\)/);
+  assert.equal(raw.includes('beforeunload'), false);
+  assert.equal(workspaceSync.includes("type: 'panel-closed', panel: panelWindow"), false);
+  assert.match(shortcutHost, /closest\?\.\('a\[href\]'\)/);
+  assert.match(shortcutHost, /href\.startsWith\('#'\)/);
   assert.match(bar, /data-detached-status-bar/);
   assert.match(bar, /data-detached-window=\{currentWindow \?\? 'overlay'\}/);
   assert.match(bar, /data-detached-window-switcher/);
@@ -14621,10 +14654,12 @@ test('detached status bar static render excludes the current window and degrades
   assert.match(assistant, /data-detached-window="assistant"/);
   assert.match(assistant, /data-detached-workspace[^>]*>Demo App</);
   assert.match(assistant, /data-detached-window-title[^>]*>Assistant</);
+  assert.match(assistant, /data-detached-window-tab="main"/);
   assert.match(assistant, /data-detached-window-tab="inspector"/);
   assert.match(assistant, /data-detached-window-tab="api-workbench"/);
   assert.match(assistant, /data-detached-window-tab="terminal"/);
   assert.equal(assistant.includes('data-detached-window-tab="assistant"'), false);
+  assert.match(assistant, /title="Focus Main \(Ctrl\+Alt\+0\)"/);
   assert.match(assistant, /title="Focus Inspector \(Ctrl\+Alt\+2\)"/);
   assert.match(assistant, /title="Focus API Workspace \(Ctrl\+Alt\+3\)"/);
   assert.match(assistant, /title="Focus Terminal \(Ctrl\+Alt\+4\)"/);
@@ -14647,7 +14682,8 @@ test('detached status bar static render excludes the current window and degrades
     openLabels: ['fnscope-panel-assistant'],
   });
   assert.match(alone, /data-detached-window-switcher/);
-  assert.equal(alone.includes('data-detached-window-tab='), false);
+  assert.match(alone, /data-detached-window-tab="main"/);
+  assert.equal(alone.includes('data-detached-window-tab="assistant"'), false);
 
   const browserOverlay = render({
     currentWindow: null,

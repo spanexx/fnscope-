@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { focusPanelWindow } from '../platform/desktop';
+import { API_WORKSPACE, PANEL_WINDOW } from '../state/panelRecovery';
 import { currentDetachedWindowId } from '../state/detachedWindows';
 import {
   API_WORKSPACE_TOGGLE_EVENT,
@@ -44,7 +45,8 @@ export default function GlobalShortcutHost() {
           return;
         case 'focus-window': {
           const descriptor = detachedWindowById(action.windowId);
-          if (!descriptor || currentDetachedWindowId() === descriptor.id) return;
+          const current = currentDetachedWindowId();
+          if (!descriptor || current === descriptor.id || (descriptor.id === 'main' && !current)) return;
           void focusPanelWindow(descriptor.label).then((focused) => {
             if (!focused) void refreshDetachedWindows();
           });
@@ -55,5 +57,24 @@ export default function GlobalShortcutHost() {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
+
+  useEffect(() => {
+    if (!PANEL_WINDOW && !API_WORKSPACE) return undefined;
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as Element | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = anchor.getAttribute('href') ?? '';
+      if (!href || href.startsWith('#')) return;
+      // Route links inside detached documents must not navigate the webview
+      // away from its panel/API route or broadcast a false panel-closed signal.
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener('click', onClick, true);
+    return () => window.removeEventListener('click', onClick, true);
+  }, []);
+
   return null;
 }
