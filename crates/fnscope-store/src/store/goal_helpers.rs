@@ -120,6 +120,32 @@ impl Store {
         Ok(())
     }
 
+    /// Removes one goal cache row with its revisions, plans and patches.
+    pub(crate) fn delete_goal_records(
+        connection: &Connection,
+        project_id: i64,
+        goal_id: &str,
+    ) -> Result<()> {
+        connection.execute(
+            "DELETE FROM plan_patches WHERE project_id = ?1
+             AND plan_id IN (SELECT id FROM plans WHERE project_id = ?1 AND goal_id = ?2)",
+            params![project_id, goal_id],
+        )?;
+        connection.execute(
+            "DELETE FROM plans WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+        )?;
+        connection.execute(
+            "DELETE FROM goal_revisions WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+        )?;
+        connection.execute(
+            "DELETE FROM goals WHERE project_id = ?1 AND id = ?2",
+            params![project_id, goal_id],
+        )?;
+        Ok(())
+    }
+
     /// Loads one plan and its ordered patches.
     pub(crate) fn load_plan(
         connection: &Connection,

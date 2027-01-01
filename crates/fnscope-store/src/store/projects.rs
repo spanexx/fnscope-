@@ -13,14 +13,14 @@ use crate::*;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    builtin_skill, builtin_skills, is_builtin_skill_id, skill_folder_slug,
-    skill_slug, Annotation, AnnotationAnchor, AnnotationCounts, AnnotationDetail, AnnotationReply,
-    BlueprintSnapshot, CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch, DraftFnInput,
-    DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord,
-    FnSchemaEdge, FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter,
-    PlanPatch, PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge,
-    SchemaField, SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb,
-    TypeDefinition, DEFAULT_SKILL_ID, GOAL_FILE_PATH,
+    builtin_skill, builtin_skills, is_builtin_skill_id, skill_folder_slug, skill_slug, Annotation,
+    AnnotationAnchor, AnnotationCounts, AnnotationDetail, AnnotationReply, BlueprintSnapshot,
+    CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch, DraftFnInput, DraftFnRecord,
+    DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge,
+    FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch,
+    PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField,
+    SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, TypeDefinition,
+    DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 

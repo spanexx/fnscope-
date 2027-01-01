@@ -25,9 +25,9 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 impl Store {
-    /// Lists every goal in creation order, adopting an existing goal file first.
+    /// Lists every goal in creation order after aligning the active goal with disk.
     pub fn list_goals(&self, root: &Path) -> Result<Vec<GoalRecord>> {
-        let _ = self.adopt_goal_file(root)?;
+        let _ = self.reconcile_goal_file(root)?;
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         let mut statement = connection.prepare(
@@ -60,12 +60,12 @@ impl Store {
         }
         drop(statement);
         drop(connection);
-        self.sync_goal_file_with(root, false)?;
         Ok(goals)
     }
 
-    /// Reads one goal by id.
+    /// Reads one goal by id after disk reconciliation.
     pub fn get_goal(&self, root: &Path, goal_id: &str) -> Result<Option<GoalRecord>> {
+        let _ = self.reconcile_goal_file(root)?;
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         Self::load_goal(&connection, project_id, goal_id)
@@ -85,14 +85,29 @@ impl Store {
         if title.is_empty() || intent.is_empty() {
             bail!("goal title and intent are required");
         }
-        let _ = self.adopt_goal_file(root)?;
+        let _ = self.reconcile_goal_file(root)?;
         let constraints = normalize_string_list(constraints);
         let constraints_json = serde_json::to_string(&constraints)?;
+        let project_root = PathBuf::from(canonical_root(root)?);
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
         let now = Utc::now().to_rfc3339();
         let id = new_assistant_id("goal");
+        let record = GoalRecord {
+            id: id.clone(),
+            title: title.to_owned(),
+            intent: intent.to_owned(),
+            constraints: constraints.clone(),
+            revision: 1,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        let mut state = Self::load_goal_state(&tx, project_id)?;
+        let activated = state.active_goal_id.is_none();
+        if activated {
+            write_goal_file(&project_root, Some(&record), true)?;
+        }
         let before_goal = artifact_snapshot(&tx, project_id, "goal", &id)?;
         tx.execute(
             "INSERT INTO goals
@@ -116,8 +131,6 @@ impl Store {
                 now,
             ],
         )?;
-        let mut state = Self::load_goal_state(&tx, project_id)?;
-        let activated = state.active_goal_id.is_none();
         if activated {
             state.active_goal_id = Some(id.clone());
         }
@@ -137,17 +150,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        drop(connection);
-        self.sync_goal_file_with(root, activated)?;
-        Ok(GoalRecord {
-            id,
-            title: title.to_owned(),
-            intent: intent.to_owned(),
-            constraints,
-            revision: 1,
-            created_at: now.clone(),
-            updated_at: now,
-        })
+        Ok(record)
     }
 
     /// Applies a user edit as a new approved revision.
@@ -166,8 +169,10 @@ impl Store {
         if title.is_empty() || intent.is_empty() {
             bail!("goal title and intent are required");
         }
+        let _ = self.reconcile_goal_file(root)?;
         let constraints = normalize_string_list(constraints);
         let constraints_json = serde_json::to_string(&constraints)?;
+        let project_root = PathBuf::from(canonical_root(root)?);
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
@@ -182,6 +187,22 @@ impl Store {
             params![project_id, goal_id],
             |row| row.get(0),
         )?;
+        let updated = GoalRecord {
+            id: existing.id,
+            title: title.to_owned(),
+            intent: intent.to_owned(),
+            constraints,
+            revision: next_revision,
+            created_at: existing.created_at,
+            updated_at: now.clone(),
+        };
+        let active = Self::load_goal_state(&tx, project_id)?
+            .active_goal_id
+            .as_deref()
+            == Some(goal_id);
+        if active {
+            write_goal_file(&project_root, Some(&updated), true)?;
+        }
         tx.execute(
             "UPDATE goals SET title = ?1, intent = ?2, constraints_json = ?3, revision = ?4,
                               updated_at = ?5
@@ -234,17 +255,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        drop(connection);
-        self.sync_goal_file(root)?;
-        Ok(Some(GoalRecord {
-            id: existing.id,
-            title: title.to_owned(),
-            intent: intent.to_owned(),
-            constraints,
-            revision: next_revision,
-            created_at: existing.created_at,
-            updated_at: now,
-        }))
+        Ok(Some(updated))
     }
 
     /// Appends an agent-proposed edit; the live goal stays unchanged until approved.
@@ -319,6 +330,7 @@ impl Store {
         goal_id: &str,
         revision: i64,
     ) -> Result<Option<GoalRecord>> {
+        let project_root = PathBuf::from(canonical_root(root)?);
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
@@ -338,6 +350,22 @@ impl Store {
         };
         let constraints = parse_string_list(&constraints_json);
         let now = Utc::now().to_rfc3339();
+        let approved = GoalRecord {
+            id: existing.id,
+            title: title.clone(),
+            intent: intent.clone(),
+            constraints,
+            revision,
+            created_at: existing.created_at,
+            updated_at: now.clone(),
+        };
+        let active = Self::load_goal_state(&tx, project_id)?
+            .active_goal_id
+            .as_deref()
+            == Some(goal_id);
+        if active {
+            write_goal_file(&project_root, Some(&approved), true)?;
+        }
         tx.execute(
             "UPDATE goal_revisions SET status = 'approved'
              WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3",
@@ -358,17 +386,7 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        drop(connection);
-        self.sync_goal_file(root)?;
-        Ok(Some(GoalRecord {
-            id: existing.id,
-            title,
-            intent,
-            constraints,
-            revision,
-            created_at: existing.created_at,
-            updated_at: now,
-        }))
+        Ok(Some(approved))
     }
 
     /// Rejects a proposed revision; the goal stays unchanged.

@@ -25,8 +25,9 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 impl Store {
-    /// Returns the project's active goal and skill pointers.
+    /// Returns the project's active goal and skill pointers after disk alignment.
     pub fn goal_state(&self, root: &Path) -> Result<GoalState> {
+        let _ = self.reconcile_goal_file(root)?;
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         Self::load_goal_state(&connection, project_id)
@@ -39,19 +40,22 @@ impl Store {
         active_goal_id: Option<&str>,
         active_skill_id: Option<&str>,
     ) -> Result<GoalState> {
+        let project_root = PathBuf::from(canonical_root(root)?);
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
         let mut state = Self::load_goal_state(&tx, project_id)?;
+        let mut goal_disk_change: Option<Option<GoalRecord>> = None;
         if let Some(goal_id) = active_goal_id {
             let goal_id = goal_id.trim();
             if goal_id.is_empty() {
                 state.active_goal_id = None;
+                goal_disk_change = Some(None);
             } else {
-                if Self::load_goal(&tx, project_id, goal_id)?.is_none() {
-                    bail!("unknown goal: {goal_id}");
-                }
+                let goal = Self::load_goal(&tx, project_id, goal_id)?
+                    .ok_or_else(|| anyhow!("unknown goal: {goal_id}"))?;
                 state.active_goal_id = Some(goal_id.to_owned());
+                goal_disk_change = Some(Some(goal));
             }
         }
         if let Some(skill_id) = active_skill_id {
@@ -77,11 +81,12 @@ impl Store {
             }
             state.active_skill_id = skill_id.to_owned();
         }
+        if let Some(goal) = &goal_disk_change {
+            write_goal_file(&project_root, goal.as_ref(), true)?;
+        }
         let now = Utc::now().to_rfc3339();
         Self::write_goal_state(&tx, project_id, &state, &now)?;
         tx.commit()?;
-        drop(connection);
-        self.sync_goal_file(root)?;
         Ok(state)
     }
 
@@ -108,19 +113,22 @@ impl Store {
             }
             None => None,
         };
+        let project_root = PathBuf::from(canonical_root(root)?);
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
         let mut state = Self::load_goal_state(&tx, project_id)?;
+        let mut goal_disk_change: Option<Option<GoalRecord>> = None;
         if let Some(goal_id) = active_goal_id {
             let goal_id = goal_id.trim();
             if goal_id.is_empty() {
                 state.active_goal_id = None;
+                goal_disk_change = Some(None);
             } else {
-                if Self::load_goal(&tx, project_id, goal_id)?.is_none() {
-                    bail!("unknown goal: {goal_id}");
-                }
+                let goal = Self::load_goal(&tx, project_id, goal_id)?
+                    .ok_or_else(|| anyhow!("unknown goal: {goal_id}"))?;
                 state.active_goal_id = Some(goal_id.to_owned());
+                goal_disk_change = Some(Some(goal));
             }
         }
         if let Some(skill_id) = active_skill_id {
@@ -149,11 +157,12 @@ impl Store {
         if let Some(strategy) = strategy {
             state.active_strategy_id = strategy;
         }
+        if let Some(goal) = &goal_disk_change {
+            write_goal_file(&project_root, goal.as_ref(), true)?;
+        }
         let now = Utc::now().to_rfc3339();
         Self::write_goal_state(&tx, project_id, &state, &now)?;
         tx.commit()?;
-        drop(connection);
-        self.sync_goal_file(root)?;
         Ok(state)
     }
 

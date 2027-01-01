@@ -84,7 +84,9 @@ fn skills_are_materialized_under_agent_skills_folder_and_cleaned_up() {
     store
         .create_project(&root, &sample_blueprint())
         .expect("create project");
-    store.list_skills(&root).expect("list skills materializes builtins");
+    store
+        .list_skills(&root)
+        .expect("list skills materializes builtins");
     let builtin_file = root
         .join(".agents")
         .join("skills")

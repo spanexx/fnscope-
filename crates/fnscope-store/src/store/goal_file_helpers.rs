@@ -116,15 +116,26 @@ pub(crate) fn parse_goal_file_markdown(text: &str) -> Option<(String, String, Ve
     Some((title, intent, constraints))
 }
 
-/// Syncs `.agents/goals/GOAL.md`: writes the active goal or removes a stale file.
+/// Reads and parses the canonical `.agents/goals/GOAL.md` without modifying it.
+pub(crate) fn read_goal_file(project_root: &Path) -> Result<Option<(String, String, Vec<String>)>> {
+    let path = project_root.join(GOAL_FILE_PATH);
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(parse_goal_file_markdown(&text))
+}
+
+/// Writes the active goal to `.agents/goals/GOAL.md`, or removes it when none is active.
 ///
-/// Only files carrying a matching ownership marker may be overwritten or
-/// removed. `takeover` lets an explicit goal mutation adopt an unmarked file;
-/// read paths pass false so a user-authored goal stays byte-for-byte intact.
+/// Explicit UI/assistant mutations call this before updating SQLite, so the disk
+/// file is canonical and the database row is only a cache.
 pub(crate) fn write_goal_file(
     project_root: &Path,
     goal: Option<&GoalRecord>,
-    takeover: bool,
+    _takeover: bool,
 ) -> Result<()> {
     let path = project_root.join(GOAL_FILE_PATH);
     let Some(parent) = path.parent() else {
@@ -135,42 +146,18 @@ pub(crate) fn write_goal_file(
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating goal folder {}", parent.display()))?;
             let body = goal_file_body(goal);
-            let existing = fs::read_to_string(&path).ok();
-            let owned = file_is_owned(parent, "GOAL.md");
-            if existing.as_deref() == Some(body.as_str()) {
-                // A pre-existing file that happens to match the canonical body is
-                // still user-owned until fnscope writes it or the user edits it here.
-                if owned || takeover {
-                    mark_file_owned(parent, "GOAL.md", &body)?;
-                    clear_ignore_marker(parent);
-                }
-            } else if existing.is_none() || owned || takeover {
-                fs::write(&path, &body)
-                    .with_context(|| format!("writing goal file {}", path.display()))?;
-                mark_file_owned(parent, "GOAL.md", &body)?;
-                clear_ignore_marker(parent);
-            }
+            fs::write(&path, &body)
+                .with_context(|| format!("writing goal file {}", path.display()))?;
+            let _ = mark_file_owned(parent, "GOAL.md", &body);
+            clear_ignore_marker(parent);
         }
         None => {
-            if path.exists() && file_is_owned(parent, "GOAL.md") {
+            if path.exists() {
                 fs::remove_file(&path)
-                    .with_context(|| format!("removing stale goal file {}", path.display()))?;
-                clear_owner_marker(parent);
+                    .with_context(|| format!("removing goal file {}", path.display()))?;
             }
-        }
-    }
-    Ok(())
-}
-
-/// Dismisses an unowned GOAL.md after an explicit goal delete so listing does not re-adopt it.
-pub(crate) fn ignore_unowned_goal_file(project_root: &Path) -> Result<()> {
-    let path = project_root.join(GOAL_FILE_PATH);
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    if path.exists() && !file_is_owned(parent, "GOAL.md") {
-        if let Ok(content) = fs::read_to_string(&path) {
-            mark_file_ignored(parent, &content)?;
+            clear_owner_marker(parent);
+            clear_ignore_marker(parent);
         }
     }
     Ok(())

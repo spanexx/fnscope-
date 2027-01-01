@@ -79,8 +79,9 @@ impl Store {
         Ok(revisions)
     }
 
-    /// Deletes one goal with its revisions, plans and patches.
+    /// Deletes one goal and updates `.agents/goals/GOAL.md` before the cache row.
     pub fn delete_goal(&self, root: &Path, goal_id: &str) -> Result<bool> {
+        let project_root = PathBuf::from(canonical_root(root)?);
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
@@ -95,38 +96,33 @@ impl Store {
             return Ok(false);
         }
         let before_goal = artifact_snapshot(&tx, project_id, "goal", goal_id)?;
-        tx.execute(
-            "DELETE FROM plan_patches WHERE project_id = ?1
-             AND plan_id IN (SELECT id FROM plans WHERE project_id = ?1 AND goal_id = ?2)",
-            params![project_id, goal_id],
-        )?;
-        tx.execute(
-            "DELETE FROM plans WHERE project_id = ?1 AND goal_id = ?2",
-            params![project_id, goal_id],
-        )?;
-        tx.execute(
-            "DELETE FROM goal_revisions WHERE project_id = ?1 AND goal_id = ?2",
-            params![project_id, goal_id],
-        )?;
-        tx.execute(
-            "DELETE FROM goals WHERE project_id = ?1 AND id = ?2",
-            params![project_id, goal_id],
-        )?;
         let state = Self::load_goal_state(&tx, project_id)?;
-        if state.active_goal_id.as_deref() == Some(goal_id) {
+        let active = state.active_goal_id.as_deref() == Some(goal_id);
+        let mut active_after = state.active_goal_id.clone();
+        let now = Utc::now().to_rfc3339();
+        if active {
             let next: Option<String> = tx
                 .query_row(
-                    "SELECT id FROM goals WHERE project_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
-                    [project_id],
+                    "SELECT id FROM goals WHERE project_id = ?1 AND id <> ?2
+                     ORDER BY created_at DESC, id DESC LIMIT 1",
+                    params![project_id, goal_id],
                     |row| row.get(0),
                 )
                 .optional()?;
+            let next_goal = match next.as_deref() {
+                Some(id) => Self::load_goal(&tx, project_id, id)?,
+                None => None,
+            };
+            write_goal_file(&project_root, next_goal.as_ref(), true)?;
+            active_after = next;
+        }
+        Self::delete_goal_records(&tx, project_id, goal_id)?;
+        if active {
             let next_state = GoalState {
-                active_goal_id: next,
+                active_goal_id: active_after,
                 active_skill_id: state.active_skill_id,
                 active_strategy_id: state.active_strategy_id,
             };
-            let now = Utc::now().to_rfc3339();
             Self::write_goal_state(&tx, project_id, &next_state, &now)?;
         }
         if let Some((title, before_text)) = before_goal {
@@ -143,10 +139,6 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        drop(connection);
-        self.sync_goal_file_with(root, true)?;
-        let canonical = canonical_root(root)?;
-        ignore_unowned_goal_file(Path::new(&canonical))?;
         Ok(true)
     }
 }

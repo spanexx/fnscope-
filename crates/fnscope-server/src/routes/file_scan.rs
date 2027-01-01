@@ -192,7 +192,7 @@ fn walk_files(
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(".fnscope-tmp-") || name.starts_with(".fnscope-bak-") {
+        if name.starts_with(".fnscope-") {
             continue;
         }
         let path = entry.path();
@@ -256,10 +256,7 @@ fn walk_directories(dir: &Path, root: &Path, out: &mut Vec<String>, depth: usize
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if IGNORED_DIRS.contains(&name.as_str())
-            || name.starts_with(".fnscope-tmp-")
-            || name.starts_with(".fnscope-bak-")
-        {
+        if IGNORED_DIRS.contains(&name.as_str()) || name.starts_with(".fnscope-") {
             continue;
         }
         let path = entry.path();

@@ -79,22 +79,7 @@ pub(crate) fn write_skill_file_with(
     Ok(())
 }
 
-/// Materializes every skill of one project into its `.agents/skills` folder.
-pub(crate) fn sync_skill_files(project_root: &Path, skills: &[SkillRecord]) -> Result<()> {
-    for skill in skills {
-        write_skill_file_with(project_root, skill, false)?;
-        if !skill.builtin {
-            let current = skill_folder_slug(skill);
-            let legacy = skill_slug(&skill.id);
-            if legacy != current {
-                remove_skill_folder(project_root, &legacy);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Removes one managed skill folder by slug when it exists (legacy id folders only).
+/// Removes one skill folder by slug when it exists (explicit rename/delete only).
 pub(crate) fn remove_skill_folder(project_root: &Path, slug: &str) {
     let directory = project_root.join(".agents").join("skills").join(slug);
     if directory.is_dir() {
@@ -119,31 +104,6 @@ pub(crate) fn skill_disk_slugs(project_root: &Path, skill: &SkillRecord) -> Vec<
         slugs.push(raw.to_owned());
     }
     slugs
-}
-
-/// Dismisses an unowned skill folder after an explicit delete so listing does not re-adopt it.
-pub(crate) fn ignore_unowned_skill_folder(project_root: &Path, slug: &str) -> Result<()> {
-    let directory = project_root.join(".agents").join("skills").join(slug);
-    if !directory.is_dir() || file_is_owned(&directory, "SKILL.md") {
-        return Ok(());
-    }
-    if let Ok(content) = fs::read_to_string(directory.join("SKILL.md")) {
-        mark_file_ignored(&directory, &content)?;
-    }
-    Ok(())
-}
-
-/// Removes a skill folder only when its ownership marker proves fnscope wrote it.
-pub(crate) fn remove_owned_skill_folder(project_root: &Path, slug: &str) {
-    let directory = project_root.join(".agents").join("skills").join(slug);
-    if !directory.is_dir() {
-        return;
-    }
-    let marker_exists = owner_marker_path(&directory).exists();
-    let skill_missing = !directory.join("SKILL.md").exists();
-    if file_is_owned(&directory, "SKILL.md") || (marker_exists && skill_missing) {
-        let _ = fs::remove_dir_all(directory);
-    }
 }
 
 /// Parses a hand-authored `SKILL.md` (frontmatter plus Markdown body) into skill fields.

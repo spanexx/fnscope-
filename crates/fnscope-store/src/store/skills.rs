@@ -25,12 +25,16 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 impl Store {
-    /// Lists the builtin skills followed by project custom skills, adopting disk skills first.
+    /// Lists builtin skills followed by project custom skills, adopting disk edits first.
     pub fn list_skills(&self, root: &Path) -> Result<Vec<SkillRecord>> {
-        let _ = self.adopt_skill_files(root)?;
+        let _ = self.reconcile_skill_files(root)?;
+        let project_root = PathBuf::from(canonical_root(root)?);
+        let mut skills = builtin_skills();
+        for skill in &skills {
+            let _ = write_skill_file(&project_root, skill);
+        }
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
-        let mut skills = builtin_skills();
         let mut statement = connection.prepare(
             "SELECT id, name, description, instructions, created_at, updated_at
              FROM skills WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
@@ -57,17 +61,17 @@ impl Store {
                 updated_at,
             });
         }
-        sync_skill_files(Path::new(&canonical_root(root)?), &skills)?;
         Ok(skills)
     }
 
-    /// Reads one skill by id, including every code-owned builtin.
+    /// Reads one skill by id, reconciling custom skills with disk first.
     pub fn get_skill(&self, root: &Path, skill_id: &str) -> Result<Option<SkillRecord>> {
         let project_root = PathBuf::from(canonical_root(root)?);
         if let Some(skill) = builtin_skill(skill_id) {
-            write_skill_file(&project_root, &skill)?;
+            let _ = write_skill_file(&project_root, &skill);
             return Ok(Some(skill));
         }
+        let _ = self.reconcile_skill_files(root)?;
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         let row: Option<(String, String, String, String, String, String)> = connection
@@ -87,7 +91,7 @@ impl Store {
                 },
             )
             .optional()?;
-        let skill = row.map(
+        Ok(row.map(
             |(id, name, description, instructions, created_at, updated_at)| SkillRecord {
                 id,
                 name,
@@ -97,11 +101,7 @@ impl Store {
                 created_at,
                 updated_at,
             },
-        );
-        if let Some(skill) = &skill {
-            write_skill_file(&project_root, skill)?;
-        }
-        Ok(skill)
+        ))
     }
 
     /// Imports a custom planning skill for one project.
@@ -117,9 +117,10 @@ impl Store {
         if name.is_empty() || instructions.is_empty() {
             bail!("skill name and instructions are required");
         }
-        let _ = self.adopt_skill_files(root)?;
+        let _ = self.reconcile_skill_files(root)?;
         let id = new_assistant_id("skill");
         let now = Utc::now().to_rfc3339();
+        let project_root = PathBuf::from(canonical_root(root)?);
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let project_id = Self::project_id_in(&transaction, root)?;
@@ -155,6 +156,16 @@ impl Store {
                 bail!("a skill with the same folder name `{slug}` already exists");
             }
         }
+        let skill = SkillRecord {
+            id: id.clone(),
+            name: name.to_owned(),
+            description: description.trim().to_owned(),
+            instructions: instructions.to_owned(),
+            builtin: false,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        write_skill_file_with(&project_root, &skill, true)?;
         transaction.execute(
             "INSERT INTO skills
              (project_id, id, name, description, instructions, created_at, updated_at)
@@ -178,16 +189,6 @@ impl Store {
         }
         transaction.commit()?;
         drop(connection);
-        let skill = SkillRecord {
-            id,
-            name: name.to_owned(),
-            description: description.trim().to_owned(),
-            instructions: instructions.to_owned(),
-            builtin: false,
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        write_skill_file_with(Path::new(&canonical_root(root)?), &skill, true)?;
         Ok(skill)
     }
 
@@ -211,7 +212,9 @@ impl Store {
         if name.is_empty() || instructions.is_empty() {
             bail!("skill name and instructions are required");
         }
+        let _ = self.reconcile_skill_files(root)?;
         let now = Utc::now().to_rfc3339();
+        let project_root = PathBuf::from(canonical_root(root)?);
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let project_id = Self::project_id_in(&transaction, root)?;
@@ -247,14 +250,27 @@ impl Store {
                 bail!("a skill with the same folder name `{slug}` already exists");
             }
         }
-        let previous_name: Option<String> = transaction
+        let current: Option<(String, String)> = transaction
             .query_row(
-                "SELECT name FROM skills WHERE project_id = ?1 AND id = ?2",
+                "SELECT name, created_at FROM skills WHERE project_id = ?1 AND id = ?2",
                 params![project_id, skill_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        let Some((previous_name, created_at)) = current else {
+            return Ok(None);
+        };
+        let skill = SkillRecord {
+            id: skill_id.to_owned(),
+            name: name.to_owned(),
+            description: description.trim().to_owned(),
+            instructions: instructions.to_owned(),
+            builtin: false,
+            created_at,
+            updated_at: now.clone(),
+        };
         let before_skill = artifact_snapshot(&transaction, project_id, "skill", skill_id)?;
+        write_skill_file_with(&project_root, &skill, true)?;
         let changed = transaction.execute(
             "UPDATE skills SET name = ?1, description = ?2, instructions = ?3, updated_at = ?4
              WHERE project_id = ?5 AND id = ?6",
@@ -290,37 +306,18 @@ impl Store {
                 "user",
             )?;
         }
-        let created_at: String = transaction.query_row(
-            "SELECT created_at FROM skills WHERE project_id = ?1 AND id = ?2",
-            params![project_id, skill_id],
-            |row| row.get(0),
-        )?;
         transaction.commit()?;
         drop(connection);
-        let skill = SkillRecord {
+        let root_path = project_root.as_path();
+        let previous = SkillRecord {
             id: skill_id.to_owned(),
-            name: name.to_owned(),
-            description: description.trim().to_owned(),
-            instructions: instructions.to_owned(),
+            name: previous_name,
             builtin: false,
-            created_at,
-            updated_at: now,
+            ..SkillRecord::default()
         };
-        let canonical = canonical_root(root)?;
-        let root_path = Path::new(&canonical);
-        write_skill_file_with(root_path, &skill, true)?;
-        if let Some(previous_name) = previous_name {
-            let previous = SkillRecord {
-                id: skill_id.to_owned(),
-                name: previous_name,
-                builtin: false,
-                ..SkillRecord::default()
-            };
-            for previous_slug in skill_disk_slugs(root_path, &previous) {
-                if previous_slug != slug {
-                    remove_owned_skill_folder(root_path, &previous_slug);
-                    ignore_unowned_skill_folder(root_path, &previous_slug)?;
-                }
+        for previous_slug in skill_disk_slugs(root_path, &previous) {
+            if previous_slug != slug {
+                remove_skill_folder(root_path, &previous_slug);
             }
         }
         let legacy_slug = skill_slug(skill_id);
@@ -338,6 +335,9 @@ impl Store {
         if is_builtin_skill_id(skill_id) {
             bail!("skill `{skill_id}` is built-in and read-only; it cannot be deleted");
         }
+        let _ = self.reconcile_skill_files(root)?;
+        let project_root = PathBuf::from(canonical_root(root)?);
+        let root_path = project_root.as_path();
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
@@ -348,6 +348,19 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
+        let Some(name) = deleted_name else {
+            return Ok(false);
+        };
+        let skill = SkillRecord {
+            id: skill_id.to_owned(),
+            name,
+            builtin: false,
+            ..SkillRecord::default()
+        };
+        for slug in skill_disk_slugs(root_path, &skill) {
+            remove_skill_folder(root_path, &slug);
+        }
+        remove_skill_folder(root_path, &skill_slug(skill_id));
         let before_skill = artifact_snapshot(&tx, project_id, "skill", skill_id)?;
         let deleted = tx.execute(
             "DELETE FROM skills WHERE project_id = ?1 AND id = ?2",
@@ -375,23 +388,6 @@ impl Store {
             }
         }
         tx.commit()?;
-        if deleted > 0 {
-            let canonical = canonical_root(root)?;
-            let root_path = Path::new(&canonical);
-            if let Some(name) = deleted_name {
-                let skill = SkillRecord {
-                    id: skill_id.to_owned(),
-                    name,
-                    builtin: false,
-                    ..SkillRecord::default()
-                };
-                for slug in skill_disk_slugs(root_path, &skill) {
-                    remove_owned_skill_folder(root_path, &slug);
-                    ignore_unowned_skill_folder(root_path, &slug)?;
-                }
-            }
-            remove_skill_folder(root_path, &skill_slug(skill_id));
-        }
         Ok(deleted > 0)
     }
 }
