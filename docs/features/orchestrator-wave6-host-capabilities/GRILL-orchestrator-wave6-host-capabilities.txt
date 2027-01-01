@@ -1,0 +1,52 @@
+Status: Locked
+Date: 2027-01-02
+Decisions by: agent (delegated by user, 2027-01-02)
+Pack: orchestrator-wave6-host-capabilities
+Scope: Wave 6 Era B host-capability consent boundary — per-app allow/deny policy, kill switch,
+audit log and capability-gated HTTP seam (schema 42). Host OS execution remains NOT PRESENT.
+
+SOURCE
+User prompt: "wave 5 and 6 go do not stop stack delivery". docs/orchestrator-master-spec.md:287-296,
+339 says Era B is NOT PRESENT and the locked per-app allow/deny boundary still needs matching rules,
+revocation, audit, consent tiers, preemption and kill-switch details before Wave 6.
+
+DECISIONS
+
+[agent decision] D1. Ship the Era B policy/consent boundary as schema 42 tables and default-deny
+policy; do not claim OS capture/input/accessibility execution.
+A: add `host_capability_policy(id=1, default_consent, allow_apps_json, deny_apps_json,
+screen_capture, input_injection, accessibility, kill_switch, updated_at)` and
+`host_capability_audit(id, capability, app_id, decision, reason, created_at)`. Capabilities
+(`screen_capture`, `input_injection`, `accessibility`) default false; defaultConsent defaults
+`deny`; kill switch denies everything. Every authorization returns `hostExecution: "not_present"`
+and status lists OS capabilities false.
+WHY: Era B host control must be explicitly gated and auditable before any OS implementation;
+policy-only seam is safe to land and test without enabling mouse/keyboard/screen control.
+SOURCE: docs/orchestrator-master-spec.md:287-296,339.
+
+[agent decision] D2. Matching rules: deny list wins; allow list if non-empty requires a match;
+otherwise defaultConsent applies; patterns are case-insensitive exact app ids or trailing `*`
+prefix wildcards.
+A: normalize app ids/patterns to lowercase trimmed strings (max 128 chars, 256 entries), match
+exact or `prefix*` via `app_matches_pattern`; `cmd.exe` deny beats `chrome*`/default allow; empty
+allow list falls back to `defaultConsent`; unknown capability or empty appId returns an error.
+WHY: operators need predictable, least-surprise per-app rules with deny precedence and simple
+wildcards that work across Windows `.exe` names and app bundle ids.
+SOURCE: docs/orchestrator-master-spec.md:294-296,339; Era B per-app allow/deny lock.
+
+[agent decision] D3. Audit every decision and expose a capability-gated HTTP seam.
+A: `Store::authorize_host_capability` evaluates the policy, inserts a `host_capability_audit`
+row (`hca_<hex>`), and returns `{ allowed, capability, appId, reason, auditId, hostExecution:
+"not_present" }`. `Store` exposes `get/set_host_capability_policy` and
+`list_host_capability_audit`. HTTP routes: `GET /api/host/capabilities`,
+`GET/PUT /api/host/capabilities/policy`, `POST /api/host/capabilities/authorize`,
+`GET /api/host/capabilities/audit?limit=`. No host capture/input/accessibility tool is exposed.
+WHY: every prospective host action must be checked and recorded against one policy before a real
+OS implementation is added; the explicit `hostExecution: "not_present"` makes the current limit
+unambiguous.
+SOURCE: docs/orchestrator-master-spec.md:294-296,339; existing user-owned policy routes.
+
+NON-GOALS (Wave 6)
+- No OS screen capture/OCR/redaction, no mouse/keyboard injection, no accessibility automation.
+- No desktop host-control tools/UI, no consent modal beyond the HTTP policy seam, no host kill-switch
+  hotkey; those require a separate OS capability implementation and platform review.

@@ -4843,3 +4843,24 @@ Uses the Wave 1 receipt/cadence ledger (no new schema table).
   wakes increment cadence counters `watcher.runs` (project root + global scope); blocked wakes
   increment `watcher.blocked` (project root + global). Manual `Run check now` bypasses caps but
   counts as allowed; human watcher chat is untouched.
+
+## 73. Era B host-capability consent boundary (Wave 6, schema 42)
+
+Policy/audit seam only; OS host execution remains `NOT PRESENT`.
+
+- Schema 42 adds `host_capability_policy(id INTEGER PRIMARY KEY CHECK (id = 1), default_consent,
+  allow_apps_json, deny_apps_json, screen_capture, input_injection, accessibility, kill_switch,
+  updated_at)` and `host_capability_audit(id PK, capability, app_id, decision, reason, created_at)`.
+- `HostCapabilityPolicy { defaultConsent: "deny"|"allow", allowApps, denyApps, screenCapture,
+  inputInjection, accessibility, killSwitch, updatedAt }`: default deny, capabilities off, kill
+  switch off; pattern lists normalized lower-case/trimmed/deduplicated (max 128 chars, 256 entries).
+- `Store::{get_host_capability_policy, set_host_capability_policy, authorize_host_capability,
+  list_host_capability_audit}`. Capability names accept `screen_capture|input_injection|
+  accessibility` (plus camel/kebab/aliases). Matching precedence: kill switch > capability flag >
+  deny list > allow list when non-empty > `defaultConsent`; exact or trailing `*` prefix match.
+  Every authorization inserts an audit row and returns `HostCapabilityAuthorization { allowed,
+  capability, appId, reason, auditId, hostExecution: "not_present" }`.
+- HTTP: `GET /api/host/capabilities` (era B, capabilities false, `hostExecution: "not_present"`,
+  policy), `GET/PUT /api/host/capabilities/policy`, `POST /api/host/capabilities/authorize`
+  `{ appId, capability }`, `GET /api/host/capabilities/audit?limit=`. No OS capture, input
+  injection or accessibility tool/route executes host actions.

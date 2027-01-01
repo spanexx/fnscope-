@@ -33,6 +33,7 @@ mod goal_history;
 mod goal_state;
 mod goals;
 mod graph_read;
+pub(crate) mod host_capabilities;
 mod inbox;
 mod inbox_helpers;
 mod migrations;

@@ -462,6 +462,25 @@ CREATE TABLE IF NOT EXISTS worker_leases (
     expires_at TEXT,
     released_at TEXT
 );
+CREATE TABLE IF NOT EXISTS host_capability_policy (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    default_consent TEXT NOT NULL DEFAULT 'deny',
+    allow_apps_json TEXT NOT NULL DEFAULT '[]',
+    deny_apps_json TEXT NOT NULL DEFAULT '[]',
+    screen_capture INTEGER NOT NULL DEFAULT 0,
+    input_injection INTEGER NOT NULL DEFAULT 0,
+    accessibility INTEGER NOT NULL DEFAULT 0,
+    kill_switch INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS host_capability_audit (
+    id TEXT PRIMARY KEY,
+    capability TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS plans (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     id TEXT NOT NULL,

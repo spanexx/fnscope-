@@ -339,7 +339,7 @@ Remaining risks (not Wave 1):
 7. **Worker registry/leases and per-worker skill mix are partially delivered (Wave 4).** Wave 4 adds specialist profiles, assignments/scorecards, concurrency leases, per-worker skill mix, pause/resume and nested workers (contract §71); independent per-worker backend/history, model enforcement and git worktree/branch locks remain follow-up work.
 8. **Store is one per-OS-user SQLite DB (schema 39, 59 tables).** New `work_receipts`/`cadence_counters` are cleaned for canonical and derived project keys on forget; global rows remain. Windows and WSL keep separate stores unless `FNSCOPE_DB` points both at one file.
 9. **Recovery/leave-behind risk on process exit remains.** Desktop shuts the in-process server down on `RunEvent::Exit`; CLI owns the server in its terminal process. Only SQLite rows/claims survive; no daemon supervisor yet.
-10. **Era B detailed accessibility policy still needs a contract.** Per-app allow/deny lists are the locked boundary, but matching rules, revocation, audit, consent tiers, preemption and kill-switch details require the remainder of the Era B specification before Wave 6.
+10. **Era B host execution remains NOT PRESENT (policy seam delivered in Wave 6).** Schema 42 and `/api/host/capabilities` now provide default-deny policy, per-app allow/deny matching, kill switch and audit (contract §73); actual OS screen capture, input injection, accessibility automation, desktop consent UI and kill-switch hotkey remain future work.
 11. **External image/durable-subagent parity is partial.** External adapters can opt into `images: true` and receive `image`, but durable external child-session rows and fnscope `agent.spawn` via MCP are not implemented; OpenCode still rejects images.
 
 ## 7. Primary evidence map
@@ -425,3 +425,19 @@ Wave 5 connects watcher wakes to the Wave 1 receipt/cadence ledger (contract §7
   human chat untouched.
 
 Still open: provider token/cost pricing, durable countdown storage, and new watcher event predicates.
+
+## 12. Wave 6 delivery update (2027-01-02)
+
+Wave 6 lands the Era B consent/policy boundary while keeping OS host execution explicitly
+`NOT PRESENT` (contract §73, decision 0017):
+
+- Schema 42 `host_capability_policy` (default consent deny, screen capture/input injection/
+  accessibility off, per-app allow/deny lists, kill switch) and `host_capability_audit`.
+- Pure evaluation precedence kill switch > capability enabled > deny list > allow list (non-empty
+  requires match) > defaultConsent, with exact/trailing-`*` case-insensitive app matching; every
+  authorization is audited and returns `hostExecution: "not_present"`.
+- HTTP status/policy/authorize/audit routes under `/api/host/capabilities`; no OS capture, input
+  injection or accessibility automation tools are registered.
+
+Remaining Era B work: OS screen feed/OCR/redaction, input injection, accessibility automation,
+desktop consent UI, global kill-switch hotkey and platform sandboxing/review.
