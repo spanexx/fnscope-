@@ -58,6 +58,14 @@ pub(crate) async fn scoped_watcher_countdown(
         },
         "cancel" => {
             if state.watcher_presence.cancel(&scope.id, &watcher_id) {
+                if let Some(store) = state.registry.store() {
+                    let _ = store.finish_watcher_claims_for_source(
+                        &scope.id,
+                        &watcher_id,
+                        "cancelled",
+                        "countdown cancelled by the human",
+                    );
+                }
                 Json(json!({ "ok": true })).into_response()
             } else {
                 error_response(
@@ -67,7 +75,17 @@ pub(crate) async fn scoped_watcher_countdown(
             }
         }
         "take_over" => match state.watcher_presence.take_over(&scope.id, &watcher_id) {
-            Some(prompt) => Json(json!({ "ok": true, "prompt": prompt })).into_response(),
+            Some(prompt) => {
+                if let Some(store) = state.registry.store() {
+                    let _ = store.finish_watcher_claims_for_source(
+                        &scope.id,
+                        &watcher_id,
+                        "cancelled",
+                        "prompt taken over by the human",
+                    );
+                }
+                Json(json!({ "ok": true, "prompt": prompt })).into_response()
+            }
             None => error_response(
                 StatusCode::NOT_FOUND,
                 format!("no active countdown for watcher: {watcher_id}"),
@@ -176,6 +194,13 @@ pub(crate) async fn scoped_watcher_chat(
     state
         .watcher_presence
         .human_preempt(&scope.id, "Stopped: the human sent a message to a watcher.");
+    if let Some(store) = state.registry.store() {
+        let _ = store.finish_active_watcher_claims(
+            &scope.id,
+            "superseded",
+            "human took over with watcher chat",
+        );
+    }
     if let Err(message) = run_watcher_chat(&state, &scope, &profile, &message).await {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
     }

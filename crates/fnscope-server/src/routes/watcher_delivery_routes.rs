@@ -61,6 +61,12 @@ pub(crate) async fn scoped_watcher_run(
     // A manual run cancels its own pending countdown first so a stale prompt
     // cannot race the fresh verdict, and works regardless of project enablement.
     state.watcher_presence.cancel(&scope.id, &watcher_id);
+    let _ = store.finish_watcher_claims_for_source(
+        &scope.id,
+        &watcher_id,
+        "cancelled",
+        "manual watcher check cancelled pending countdown",
+    );
     match run_watcher_wake(&state, &scope, &profile, watchers::WatcherTrigger::Manual).await {
         Ok(run) => {
             // A fresh manual run replaces any stale stop or cancellation notice.
@@ -90,6 +96,12 @@ pub(crate) async fn scoped_watcher_reset(
     let owner = watchers::session_owner(&watcher_id);
     state.watcher_presence.cancel(&scope.id, &watcher_id);
     state.watcher_presence.clear_stop(&scope.id, &watcher_id);
+    let _ = store.finish_watcher_claims_for_source(
+        &scope.id,
+        &watcher_id,
+        "cancelled",
+        "watcher session reset",
+    );
     match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         store.reset_watcher_scope_state(&project_scope, &watcher_id)?;
         // Reset forgets the persistent watcher conversation itself, not only its pointer.

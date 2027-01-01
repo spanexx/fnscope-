@@ -69,6 +69,20 @@ export interface WatcherStop {
   at: string;
 }
 
+/** One durable auto-continue claim owned by a watcher intent. */
+export interface WatcherClaim {
+  claimId: string;
+  intentKey: string;
+  kind: string;
+  targetId: string;
+  planId: string;
+  action: string;
+  status: string;
+  generation: number;
+  sourceWatcherId: string;
+  outcome?: string | null;
+}
+
 /** One profile joined with this project's enablement and last run state. */
 export interface WatcherScopeView {
   profile: WatcherProfileView;
@@ -78,6 +92,7 @@ export interface WatcherScopeView {
   lastFinding?: string;
   countdown?: WatcherCountdown;
   stop?: WatcherStop;
+  claim?: WatcherClaim;
 }
 
 /** Actions the human can take on one pending auto-continue countdown. */

@@ -226,11 +226,25 @@ pub(crate) async fn scoped_watchers(
     let listed = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
         let profiles = store.list_watcher_profiles()?;
         let states = store.list_watcher_scope_states(&project_scope)?;
+        let claims = store.list_watcher_claims(&project_scope, 50)?;
+        let active = |watcher_id: &str| {
+            claims.iter().find(|claim| {
+                claim.source_watcher_id == watcher_id
+                    && matches!(
+                        claim.status.as_str(),
+                        "proposed" | "scheduled" | "dispatching" | "running"
+                    )
+            })
+        };
         Ok(profiles
             .iter()
             .map(|profile| {
                 let state = states.iter().find(|state| state.watcher_id == profile.id);
-                watchers::scope_watcher_view(profile, state)
+                let mut view = watchers::scope_watcher_view(profile, state);
+                if let Some(claim) = active(&profile.id) {
+                    view["claim"] = json!(claim);
+                }
+                view
             })
             .collect())
     })
@@ -293,12 +307,20 @@ pub(crate) async fn scoped_watcher_enable(
     };
     let project_scope = scope.id.clone();
     let enabled = body.enabled;
-    if !enabled && state.watcher_presence.cancel(&scope.id, &watcher_id) {
-        state.watcher_presence.record_stop(
+    if !enabled {
+        if state.watcher_presence.cancel(&scope.id, &watcher_id) {
+            state.watcher_presence.record_stop(
+                &scope.id,
+                &watcher_id,
+                "disabled",
+                "Auto-continue stopped: the watcher was disabled for this project.",
+            );
+        }
+        let _ = store.finish_watcher_claims_for_source(
             &scope.id,
             &watcher_id,
-            "disabled",
-            "Auto-continue stopped: the watcher was disabled for this project.",
+            "cancelled",
+            "watcher disabled for this project",
         );
     }
     match tokio::task::spawn_blocking(move || {

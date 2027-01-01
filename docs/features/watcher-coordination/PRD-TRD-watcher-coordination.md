@@ -1,6 +1,6 @@
 # PRD-TRD — watcher coordination and liveness
 
-Status: Planned (design locked in GRILL; implementation follows)
+Status: Implemented (2027-01-01, schema 38; design locked in GRILL)
 
 ## Problem
 
@@ -47,9 +47,11 @@ by planning supervisor proposing the same patch 3 implementation (m21).
   - `priority`: error > warn > info; flow finding for patch work outranks a
     planning suggestion for the same patch;
   - `source_watcher_id`.
-- Deterministic target inference uses stable finding keys first; optional
-  structured `target` in the watcher JSON verdict is validated against the
-  snapshot. Unknown/stale targets are rejected (fail closed to human prompt).
+- Deterministic target inference uses stable finding keys first, then an
+  explicit patch id, patch title, or `patch N` ordinal mentioned in
+  `nextPrompt`; unmatched prompts stay freeform (hashed normalized text).
+  Targets are validated against the current plan snapshot; unknown/stale
+  targets fail closed to a human prompt/stale stop.
 
 ### `WatcherStateView` (pure projection)
 
@@ -61,9 +63,12 @@ by planning supervisor proposing the same patch 3 implementation (m21).
 - `Stale` if the goal revision, plan content or target patch fields changed
   since `observed`.
 
-### `WatcherBoard` (store-backed facade, new server module)
+### `WatcherBoard` (store-backed facade on `Store`)
 
-- Owns durable rows in a new table `watcher_claims` (store schema bump).
+- Delivered as `fnscope-store::watcher_claims` (`watcher_claims` store methods,
+  schema 38) with the server freshness adapter in
+  `crates/fnscope-server/src/watchers/coordination.rs`.
+- Owns durable rows in the `watcher_claims` table (schema 38).
 - Public operations, each one atomic transaction:
   - `propose(project, intent, watcher_id) -> Proposed | Duplicate(owner) | Rejected(reason)`;
   - `schedule(project, claim_id, countdown_seconds) -> Claim`;
@@ -110,9 +115,12 @@ by planning supervisor proposing the same patch 3 implementation (m21).
 - Extended with `WatcherHeartbeat { state, active_claim_id, active_turn_id,
   last_seen_at }` and `stop_reason` additions: `deduped`, `superseded`,
   `stale`, `claim_lost`, `expired`.
-- UI polls existing watcher list; adds `presence` and active claim summary.
-- On restart the board expires all non-terminal claims and records a
-  human-visible stop notice; no automatic prompt is replayed.
+- UI polls existing watcher list; watcher rows carry additive `claim` data and
+  stop notices for `deduped | stale | satisfied | claim_lost | superseded |
+  expired`, rendered with labels/tones in the existing supervisor sidebar,
+  sticker and session tab (no new dialog control).
+- On restart `AppState::new` expires all active claims and records a
+  human-visible `expired` stop notice; no automatic prompt is replayed.
 
 ## Data model (proposed schema bump)
 

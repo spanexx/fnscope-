@@ -31,12 +31,47 @@ pub struct CountdownView {
 #[serde(rename_all = "camelCase")]
 pub struct StopView {
     /// halt | activity | paused | cancelled | take_over | human | turn_limit |
-    /// dispatch_failed.
+    /// dispatch_failed | disabled | deduped | satisfied | stale | claim_lost |
+    /// expired | superseded.
     pub reason: String,
     /// One-line human-readable explanation.
     pub message: String,
     /// RFC 3339 instant the stop was recorded.
     pub at: String,
+}
+
+/// Claim metadata carried by one coordinated countdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountdownClaim {
+    /// Durable claim id in `watcher_claims`.
+    pub claim_id: String,
+    /// Fencing generation of the claim.
+    pub generation: i64,
+    /// Canonical intent key used for dedupe.
+    pub intent_key: String,
+    /// patch, goal-coverage, plan or freeform.
+    pub kind: String,
+    /// Target id (patch/area/plan or empty).
+    pub target_id: String,
+    /// Owning plan id.
+    pub plan_id: String,
+    /// Action hint.
+    pub action: String,
+    /// State fingerprint captured at proposal time.
+    pub observed: String,
+    /// Coalescing priority.
+    pub priority: i32,
+    /// Watcher that owns this claim.
+    pub source_watcher_id: String,
+}
+
+/// A claimed countdown ready for revalidation and dispatch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadyClaim {
+    /// Exact prompt scheduled by the owner.
+    pub prompt: String,
+    /// Durable claim metadata to fence and revalidate.
+    pub claim: CountdownClaim,
 }
 
 /// Result of one countdown presence tick.
@@ -50,6 +85,8 @@ pub enum CountdownPoll {
     Waiting(Duration),
     /// The countdown reached zero; the prompt is claimed exactly once.
     Ready(String),
+    /// A coordinated claim reached zero and must be revalidated before dispatch.
+    ReadyClaim(ReadyClaim),
 }
 
 struct PendingCountdown {
@@ -62,6 +99,7 @@ struct PendingCountdown {
     paused: bool,
     presence_aware: bool,
     activity_seq: u64,
+    claim: Option<CountdownClaim>,
 }
 
 impl PendingCountdown {
@@ -126,6 +164,18 @@ impl WatcherPresence {
         prompt: &str,
         seconds: i64,
     ) -> u64 {
+        self.schedule_claim(project, profile, prompt, seconds, None)
+    }
+
+    /// Schedules (or replaces) one watcher countdown, optionally tied to a durable claim.
+    pub fn schedule_claim(
+        &self,
+        project: &str,
+        profile: &WatcherProfile,
+        prompt: &str,
+        seconds: i64,
+        claim: Option<CountdownClaim>,
+    ) -> u64 {
         let mut guard = self.lock();
         let state = guard.entry(project.to_owned()).or_default();
         state.token_seq += 1;
@@ -145,6 +195,7 @@ impl WatcherPresence {
                 paused: false,
                 presence_aware: profile.presence_aware,
                 activity_seq,
+                claim,
             },
         );
         state.stops.remove(&profile.id);
@@ -324,7 +375,7 @@ impl WatcherPresence {
             return CountdownPoll::Gone;
         };
         let current_activity = state.activity_seq;
-        let (token_matches, paused, needs_pause, deadline, prompt, watcher) = {
+        let (token_matches, paused, needs_pause, deadline, prompt, watcher, claim) = {
             let Some(pending) = state.pending.get(watcher_id) else {
                 return CountdownPoll::Gone;
             };
@@ -335,6 +386,7 @@ impl WatcherPresence {
                 pending.deadline,
                 pending.prompt.clone(),
                 pending.watcher_id.clone(),
+                pending.claim.clone(),
             )
         };
         if !token_matches {
@@ -362,6 +414,9 @@ impl WatcherPresence {
             return CountdownPoll::Waiting(deadline - now);
         }
         state.pending.remove(watcher_id);
-        CountdownPoll::Ready(prompt)
+        match claim {
+            Some(claim) => CountdownPoll::ReadyClaim(ReadyClaim { prompt, claim }),
+            None => CountdownPoll::Ready(prompt),
+        }
     }
 }

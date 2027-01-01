@@ -4252,3 +4252,41 @@ Existing rows load with empty links/default strategy; `forget` behavior is uncha
   coverage percentages, stale goal-revision state and per-patch quoted `goalRefs`;
   `GoalDialog` delegates to `PlanTab`; watcher UI hides delete for builtin profiles and
   understands `builtin`.
+
+## 64. Watcher coordination and durable claims (2027-01-01, schema 38, additive)
+
+- Store schema 38 adds `watcher_claims` (`project_scope_id`, `claim_id`, `intent_key`,
+  `kind`, `target_id`, `plan_id`, `action`, `prompt`, `prompt_hash`, `source_watcher_id`,
+  `state_fingerprint`, `priority`, `status`, `generation`, countdown/schedule/deadline/
+  claim/heartbeat/expiry instants, `turn_id`, `outcome`, created/updated) with a unique
+  partial index on active `(project_scope_id, intent_key)` and project/status indexes.
+  Existing databases get the table via `schema.sql` `CREATE TABLE IF NOT EXISTS`.
+- `fnscope_model` adds `WatcherIntent { key, kind, targetId, planId, action, prompt,
+  observed, priority, sourceWatcherId }`, `WatcherFreshness { Fresh | Satisfied(String) |
+  Stale(String) }`, `WatcherStateView::{from_context, fingerprint, freshness}`, and
+  `watcher_intent(profile_id, finding_keys, next_prompt, context)`. Keys are
+  `patch:<plan_id>:<patch_id>`, `goal-coverage:<goal_revision>:<area_id>`,
+  `plan:<goal_revision>:<plan_id|finding_key>`, or `freeform:<fnv64(normalized prompt)>`.
+  Target inference prefers finding-key suffixes, then prompt patch ids/titles/`patch N`
+  ordinals; flow deterministic findings outrank planning suggestions.
+- `Store` public methods (additive): `propose_watcher_claim` → `WatcherClaimProposal::
+  Proposed | Duplicate`; `schedule_watcher_claim`; `claim_watcher_dispatch` (single
+  `dispatching|running` project lease + scheduled/generation checks);
+  `mark_watcher_claim_running`; `heartbeat_watcher_claim`; `complete_watcher_claim`
+  (done/failed/cancelled/superseded/expired with generation fence);
+  `finish_watcher_claim`; `finish_watcher_claims_for_source`;
+  `finish_active_watcher_claims`; `expire_all_active_watcher_claims` (startup);
+  `list_watcher_claims`; `active_watcher_claim_for_source`.
+- Server behavior: after clean final wakes, proposals are ordered by priority; shared
+  intents collapse to one claim/owner while sibling watcher receives visible stop
+  `deduped`; pre-schedule freshness marks already-done/covered work `satisfied` or changed
+  state `stale`; countdown dispatch revalidates freshness before and after the queued
+  turn lease, claims the project lease, heartbeats every 5 s, and completes fenced
+  outcomes. Halt, human turns/chat, countdown cancel/take-over, manual run, reset,
+  disable and restart terminalize active claims; restart records `expired` stops.
+  New stop reasons: `deduped`, `satisfied`, `stale`, `claim_lost`, `superseded`,
+  `expired` (additive alongside existing reasons).
+- `GET /api/scopes/{id}/watcher-board` returns `{ claims, activeCount }` with recent
+  claim rows (camelCase). `GET /api/scopes/{id}/watchers` rows gain optional `claim`
+  (active claim owned by that watcher). Existing `nextPrompt`, countdown controls,
+  manual check/chat, halt veto and turn caps are unchanged.

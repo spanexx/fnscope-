@@ -1,5 +1,9 @@
 # Watcher coordination and liveness
 
+Status: implemented 2027-01-01 (schema 38) in `WatcherIntent`/`WatcherStateView`,
+the store `watcher_claims` board, the server coordination adapter, and the
+watcher routes/UI stop labels.
+
 ## Why
 
 Watchers are independent read-only supervisors that inspect one project and may

@@ -1,19 +1,20 @@
 # IMPL — watcher coordination and liveness
 
-Status: Planned; no code is claimed complete by this document.
+Status: Implemented 2027-01-01 (schema 38); full integration gates/surfaces
+recorded by the orchestrator.
 
-## Work breakdown
+## Delivered modules
 
 | Step | Owner surface | Deliverable | Verification |
 | --- | --- | --- | --- |
-| W1 | `crates/fnscope-model` | Pure `WatcherIntent`/target extraction + fingerprint types; deterministic parsing of finding keys and optional verdict `target` JSON. | Unit tests: same patch from two prompts yields one key; done/covered => `Satisfied`; changed plan => `Stale`. |
-| W2 | `crates/fnscope-store` | Schema bump with `watcher_claims`; atomic propose/schedule/heartbeat/claim/complete/supersede/expire methods; fencing tests. | Store tests: concurrent proposal, TTL expiry, lost generation, restart sweep. |
-| W3 | `crates/fnscope-server/src/watchers/board.rs` | `WatcherBoard` facade + `WatcherStateView` adapter (goal/plan snapshot fingerprint). | Fault-injection tests with injected clock. |
-| W4 | `crates/fnscope-server/src/watchers/coordinator.rs` | Move auto-continue scheduling/dispatch out of `watcher_countdown_routes.rs` into coordinator; countdown ticks consult board; coalesce prompts; attach turn id. | Integration tests with fake watcher engine + fake dispatcher: dedupe, stale cancel, single running turn, halt veto, turn cap. |
-| W5 | `crates/fnscope-server/src/watchers/presence.rs` | Heartbeat map, new stop reasons, board snapshot projection. | Presence tests. |
-| W6 | `crates/fnscope-server/src/routes/` | `GET .../watcher-board`; additive fields on watcher views; dispatch route keeps working. | Route tests / contract update. |
-| W7 | `ui/src/watchers/` | Presence badge + claim owner/deduped/stale notices in supervisor strip and pending prompt card; tests for pure presentation helpers. | UI tests + browser check. |
-| W8 | docs | `docs/concepts/watcher-coordination.md`, contract update, drift entry, ledger. | `check-culture.sh`, `check-modularity.sh`. |
+| W1 | `crates/fnscope-model/src/{watcher_intents,watcher_intent_parse,watcher_intent_tests}.rs` | `WatcherIntent`, `WatcherStateView`, `WatcherFreshness`, FNV fingerprints; target inference from finding keys, patch ids/titles and `patch N` ordinals; freeform prompt hash fallback. | `watcher_intent_tests`: shared patch key, flow priority, done/covered `Satisfied`, changed-plan `Stale`, freeform dedupe. |
+| W2 | `crates/fnscope-store/src/store/{watcher_claim_types,watcher_claims}.rs`, `schema.sql` | Schema 38 `watcher_claims` table, active-intent unique index, atomic propose/schedule/dispatch-lease/heartbeat/complete/finish/expire/list methods with generation fencing. | Server `part29` board test (dedupe, one project lease, wrong-generation reject, restart expiry); store suite. |
+| W3 | `crates/fnscope-server/src/watchers/coordination.rs` | Freshness adapter + claim metadata/intent conversion + owner label + stop reasons. | Model freshness tests + server integration tests. |
+| W4 | `crates/fnscope-server/src/routes/{watcher_countdown_routes,watcher_dispatch_routes,watcher_dispatch_claims}.rs` | Final-seal scheduling sorts proposals by priority, dedupes intent owners, revalidates freshness before countdown, rechecks before/after queue wait, claims single project lease, heartbeats running turns, completes/fails fenced claims. | `part29`: flow+planning patch 3 dedupe, done-patch skip without model call; existing watcher suite (part12–18). |
+| W5 | `crates/fnscope-server/src/watchers/presence.rs` + routes/actions | `CountdownClaim`/`ReadyClaim` payload, new stop reasons, claim cleanup on cancel/take-over/disable/reset/halt/human preempt, restart expiry in `AppState::new`. | Presence/part14/part15/part16 tests + new dedupe/stale tests. |
+| W6 | `crates/fnscope-server/src/routes/watcher_board_routes.rs`, `app_state.rs`, `routing.rs` | `GET /api/scopes/{id}/watcher-board`; additive `claim` on watcher scope rows; startup expiry. | `part29` route assertion; contract §64. |
+| W7 | `ui/src/watchers/{presentation,types}.ts` | `WatcherClaim` type, stop labels/tones for deduped/satisfied/stale/superseded/claim_lost/expired in existing sidebar/sticker/session notices. | `npm --prefix ui test` assertions. |
+| W8 | docs | GRILL/PRD/IMPL/VERIFY pack, `docs/concepts/watcher-coordination.md`, contract §64, drift D-138 resolved. | `check-culture.sh`, `check-modularity.sh`. |
 
 ## Migration order
 
