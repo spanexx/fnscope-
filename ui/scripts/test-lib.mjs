@@ -53,6 +53,7 @@ const {
   ancestorFolderPaths,
   buildExplorerFileTree,
   collectTreeFolderPaths,
+  functionCountBadgeLabel,
   resolveInlineFolder,
   treeFunctionCount,
 } = await bundle('src/explorer/fileTree.ts', 'file-tree');
@@ -943,6 +944,22 @@ test('explorer file tree nests folders recursively and keeps expansion/scroll st
   const src = frontend.children.find((node) => node.name === 'src');
   assert.deepEqual(src.children.map((node) => node.name), ['assets', 'app.ts']);
   assert.equal(treeFunctionCount(frontend), 2);
+  assert.equal(functionCountBadgeLabel(0), null);
+  assert.equal(functionCountBadgeLabel(-3), null);
+  assert.equal(functionCountBadgeLabel(1), '1');
+  assert.equal(functionCountBadgeLabel(1068), '1,068');
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const treeSource = read('src/explorer/ModuleTree.tsx');
+  assert.match(treeSource, /const folderBadge = functionCountBadgeLabel\(folderCount\)/);
+  assert.match(treeSource, /const fileBadge = functionCountBadgeLabel\(fileCount\)/);
+  assert.match(treeSource, /\{folderBadge \? \(/);
+  assert.match(treeSource, /\{fileBadge \? \(/);
+  assert.match(treeSource, /title=\{`\$\{folderCount\} function\$\{folderCount === 1 \? '' : 's'\}`\}/);
+  assert.match(treeSource, /title=\{`\$\{fileCount\} function\$\{fileCount === 1 \? '' : 's'\}`\}/);
+  assert.match(treeSource, /data-folder-function-count=\{folderCount\}/);
+  assert.match(treeSource, /data-file-function-count=\{fileCount\}/);
+  assert.equal(treeSource.includes('formatCount(treeFunctionCount(node))'), false);
+  assert.equal(treeSource.includes('formatCount(node.functions.length)'), false);
   const folders = collectTreeFolderPaths(tree);
   assert.ok(folders.includes('frontend'));
   assert.ok(folders.includes('frontend/src/assets'));
@@ -1059,6 +1076,11 @@ test('filesystem-first explorer shows files and creation with zero functions in 
     status: 'ready',
   });
   assert.match(nested, /data-folder-row="\.agents"/);
+  assert.doesNotMatch(nested, /data-folder-function-count/);
+  assert.doesNotMatch(nested, /data-file-function-count/);
+  const agentsRow = nested.match(/<button[^>]*data-folder-row="\.agents"[\s\S]*?<\/button>/)?.[0] ?? '';
+  assert.ok(agentsRow.includes('data-folder-row=".agents"'));
+  assert.doesNotMatch(agentsRow, />0<\/span>/);
   const nestedTree = buildExplorerFileTree([], [
     readme,
     { path: '.agents/goals/GOAL.md', size: 20, mtimeMs: 2, language: 'Markdown' },
@@ -1066,6 +1088,21 @@ test('filesystem-first explorer shows files and creation with zero functions in 
   const agents = nestedTree.children.find((node) => node.name === '.agents');
   const goals = agents.children.find((node) => node.name === 'goals');
   assert.equal(goals.children[0].path, '.agents/goals/GOAL.md');
+
+  const counted = renderExplorer({
+    graph: graphOf([fnRecord({ id: 'app_fn', name: 'appFn', filePath: 'src/app.ts', line: 1 })]),
+    files: [
+      { path: 'src/app.ts', size: 10, mtimeMs: 1, language: 'TypeScript' },
+      { path: 'src/empty.ts', size: 2, mtimeMs: 1, language: 'TypeScript' },
+    ],
+    directories: ['src'],
+    status: 'ready',
+  });
+  assert.match(counted, /title="1 function"/);
+  assert.match(counted, /data-folder-function-count="1"/);
+  assert.equal(counted.includes('data-file-function-count="0"'), false);
+  assert.equal(counted.includes('data-folder-function-count="0"'), false);
+  assert.equal(counted.includes('data-file-function-count'), false);
 
   const canvas = renderCanvas({});
   assert.match(canvas, /This folder is ready/);

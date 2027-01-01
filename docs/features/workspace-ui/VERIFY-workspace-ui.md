@@ -255,3 +255,15 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   `npm --prefix ui test` → 269 pass, 0 fail; `UI_CHECK_OK (322 source files)`;
   `MODULARITY_OK`; `CULTURE_OK`. Tauri desktop package `0.30.3` installed and
   `check-surfaces.sh` → `SURFACES_OK`.
+
+## 2027-01-01 — explorer function-count badges (D-143)
+
+- `functionCountBadgeLabel` in `ui/src/explorer/fileTree.ts` returns `null` for `0` and negative
+  inputs and formatted positive counts (`1`, `1,068`); `treeFunctionCount` behavior is unchanged.
+- `ui/src/explorer/ModuleTree.tsx` renders folder descendant totals and per-file function counts
+  only when positive, with `1 function` / `N functions` titles and
+  `data-folder-function-count` / `data-file-function-count` attributes; zero-function folders
+  (`.agents`, `goals`, `skills`) and files show no `0` chip.
+- Focused UI tests added in `ui/scripts/test-lib.mjs` (helper values, rendered Explorer HTML and
+  ModuleTree source guards). Verification gates were not run in this delegated worktree; the
+  orchestrator runs them after integration.
