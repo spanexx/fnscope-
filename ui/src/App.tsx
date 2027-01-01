@@ -95,7 +95,7 @@ import {
   focusPanelWindow,
   isDesktopShell,
   listenPanelClosed,
-  listPanelWindows,
+  probePanelWindows,
 } from './platform/desktop';
 import { ApiWorkspaceWindow } from './apiworkbench/workspaceWindow';
 import {
@@ -335,7 +335,8 @@ function WorkspaceApp() {
   );
   const reconcileOrphanedPanels = useCallback(async () => {
     if (PANEL_WINDOW) return;
-    const openLabels = await listPanelWindows();
+    const openLabels = await probePanelWindows();
+    if (openLabels === null) return;
     const reconciled = reconcilePanelModes(getUiState().panels, openLabels);
     if (reconciled.changed) { setUiState({ panels: reconciled.panels }); reconciled.recoveredIds.forEach((id) => noteDetachedWindowClosed(panelWindowLabel(id))); }
   }, []);
@@ -343,11 +344,7 @@ function WorkspaceApp() {
   const ensurePanelReachable = useCallback(
     async (panelId: PanelId): Promise<'focused' | 'docked'> => {
       if (PANEL_WINDOW || getUiState().panels[panelId].mode !== 'window') return 'docked';
-      const label = panelWindowLabel(panelId);
-      const openLabels = await listPanelWindows();
-      if (openLabels.includes(label) && (await focusPanelWindow(label))) {
-        return 'focused';
-      }
+      if (await focusPanelWindow(panelWindowLabel(panelId))) return 'focused';
       updatePanel(panelId, { mode: 'docked' });
       return 'docked';
     },
@@ -358,11 +355,7 @@ function WorkspaceApp() {
     async (panelId: PanelId) => {
       if (!canPopOut) return;
       const label = panelWindowLabel(panelId);
-      const openLabels = await listPanelWindows();
-      if (openLabels.includes(label) && (await focusPanelWindow(label))) {
-        updatePanel(panelId, { mode: 'window' });
-        return;
-      }
+      if (await focusPanelWindow(label)) { updatePanel(panelId, { mode: 'window' }); return; }
       const url = new URL(`${window.location.origin}/`);
       url.searchParams.set('panel', panelId);
       if (scopeId) url.searchParams.set('scope', scopeId);

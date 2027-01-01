@@ -14576,6 +14576,9 @@ test('detached status bar renders other-window tabs with shortcut hints and focu
   assert.equal(workspaceSync.includes("type: 'panel-closed', panel: panelWindow"), false);
   assert.match(shortcutHost, /closest\?\.\('a\[href\]'\)/);
   assert.match(shortcutHost, /href\.startsWith\('#'\)/);
+  assert.match(shortcutHost, /addEventListener\('auxclick', blockLinkNavigation, true\)/);
+  assert.match(read('src/platform/desktop.ts'), /export async function probePanelWindows/);
+  assert.match(app, /probePanelWindows\(\)/);
   assert.match(bar, /data-detached-status-bar/);
   assert.match(bar, /data-detached-window=\{currentWindow \?\? 'overlay'\}/);
   assert.match(bar, /data-detached-window-switcher/);

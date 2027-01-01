@@ -140,7 +140,10 @@ fn focus_panel_window(app: AppHandle, label: String) -> bool {
     };
     let _ = window.unminimize();
     let _ = window.show();
-    window.set_focus().is_ok()
+    // Existing windows stay reachable even if the OS temporarily refuses
+    // foreground activation; callers must never dock a live panel for that.
+    let _ = window.set_focus();
+    true
 }
 
 /// Runs one terminal command off the UI thread.

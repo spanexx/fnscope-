@@ -10,7 +10,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import {
   isDesktopShell,
   listenPanelClosed,
-  listPanelWindows,
+  probePanelWindows,
 } from '../platform/desktop';
 import {
   windowRouteById,
@@ -79,8 +79,11 @@ export function applyDetachedWindowLabels(labels: readonly string[]): void {
 export function refreshDetachedWindows(): Promise<string[]> {
   if (!isDesktopShell()) return Promise.resolve(openLabels);
   if (refreshing) return refreshing;
-  refreshing = listPanelWindows()
-    .then((labels) => publish(normalizeDetachedWindowLabels(labels) ?? [], true))
+  refreshing = probePanelWindows()
+    .then((labels) => {
+      if (labels === null) return openLabels;
+      return publish(normalizeDetachedWindowLabels(labels) ?? [], true);
+    })
     .catch(() => openLabels)
     .finally(() => {
       refreshing = null;

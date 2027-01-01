@@ -60,20 +60,24 @@ export default function GlobalShortcutHost() {
 
   useEffect(() => {
     if (!PANEL_WINDOW && !API_WORKSPACE) return undefined;
-    const onClick = (event: MouseEvent) => {
+    const blockLinkNavigation = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
       const target = event.target as Element | null;
       const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
       if (!anchor) return;
       const href = anchor.getAttribute('href') ?? '';
-      if (!href || href.startsWith('#')) return;
-      // Route links inside detached documents must not navigate the webview
-      // away from its panel/API route or broadcast a false panel-closed signal.
+      if (href.startsWith('#')) return;
+      // Route links inside detached documents must not navigate or reload the
+      // webview away from its panel/API route, even when href is empty/relative.
       event.preventDefault();
       event.stopPropagation();
     };
-    window.addEventListener('click', onClick, true);
-    return () => window.removeEventListener('click', onClick, true);
+    window.addEventListener('click', blockLinkNavigation, true);
+    window.addEventListener('auxclick', blockLinkNavigation, true);
+    return () => {
+      window.removeEventListener('click', blockLinkNavigation, true);
+      window.removeEventListener('auxclick', blockLinkNavigation, true);
+    };
   }, []);
 
   return null;

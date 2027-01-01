@@ -4,7 +4,7 @@ import { Waypoints } from 'lucide-react';
 import { ThemeProvider } from '../components/ThemeProvider';
 import { ToastProvider } from '../components/Toast';
 import WebviewGuard from '../components/WebviewGuard';
-import { closePanelWindow, createPanelWindow, focusPanelWindow, isDesktopShell, listPanelWindows } from '../platform/desktop';
+import { closePanelWindow, createPanelWindow, focusPanelWindow, isDesktopShell } from '../platform/desktop';
 import { API_WORKSPACE_LABEL } from '../state/panelRecovery';
 import { API_WORKSPACE_TOGGLE_EVENT } from '../state/shortcutEvents';
 import { API_WORKSPACE_SHORTCUT, shortcutLabel, shortcutTitle } from '../state/shortcuts';
@@ -28,8 +28,7 @@ export async function openApiWorkspaceWindow(scope: {
   label: string;
 }): Promise<boolean> {
   if (!isDesktopShell()) return false;
-  const openLabels = await listPanelWindows();
-  if (openLabels.includes(API_WORKSPACE_LABEL) && (await focusPanelWindow(API_WORKSPACE_LABEL))) {
+  if (await focusPanelWindow(API_WORKSPACE_LABEL)) {
     noteDetachedWindowOpened(API_WORKSPACE_LABEL);
     return true;
   }

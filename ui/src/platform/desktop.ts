@@ -66,17 +66,24 @@ export async function desktopInvoke<T = unknown>(
 
 /**
  * Lists live native detachable panel window labels (`fnscope-panel-*`).
- * Returns an empty list in the browser lane or on older desktop binaries.
+ * Returns null when the shell cannot answer (browser lane, older binary, IPC
+ * failure) so callers never confuse an unknown list with "no windows open"
+ * and dock a panel whose native window is still alive.
  */
-export async function listPanelWindows(): Promise<string[]> {
-  if (!isDesktopShell()) return [];
+export async function probePanelWindows(): Promise<string[] | null> {
+  if (!isDesktopShell()) return null;
   try {
     const labels = await desktopInvoke<unknown>('list_panel_windows');
-    if (!Array.isArray(labels)) return [];
+    if (!Array.isArray(labels)) return null;
     return labels.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
   } catch {
-    return [];
+    return null;
   }
+}
+
+/** Convenience array view for callers that only add/refresh route hints. */
+export async function listPanelWindows(): Promise<string[]> {
+  return (await probePanelWindows()) ?? [];
 }
 
 /**
