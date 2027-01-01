@@ -715,63 +715,6 @@ export function testValueSegments(
   return out;
 }
 
-/** One header-summary part with an optional semantic tone. */
-export interface GroupSummaryPart {
-  text: string;
-  tone?: 'err';
-}
-
-/** Collapsible phase header copy plus total wall time of its rows. */
-export function summarizeGroup(steps: readonly ScopeEventStep[]): {
-  text: string;
-  parts: GroupSummaryPart[];
-  durationMs: number;
-} {
-  let commands = 0;
-  let searches = 0;
-  let failed = 0;
-  let reads = 0;
-  const edited = new Set<string>();
-  const wrote = new Set<string>();
-  let durationMs = 0;
-  for (const step of steps) {
-    if (typeof step.durationMs === 'number' && Number.isFinite(step.durationMs) && step.durationMs > 0) {
-      durationMs += step.durationMs;
-    }
-    const parts = normalizeToolVerb(step.label);
-    const files = step.files ?? (step.file ? [step.file] : []);
-    for (const file of files) {
-      if (isNewFileChange(file)) wrote.add(file.path);
-      else edited.add(file.path);
-    }
-    const search = parseSearchRun(step);
-    if (parts.verb === 'Shell') {
-      commands += 1;
-      const shell = parseShellRun(step);
-      if (shell?.failed) failed += 1;
-    } else if (search) {
-      searches += 1;
-    } else if (parts.verb === 'Read') {
-      reads += 1;
-    }
-  }
-  const group: GroupSummaryPart[] = [];
-  if (commands) group.push({ text: `Ran ${commands} command${commands === 1 ? '' : 's'}` });
-  if (searches) group.push({ text: `${searches} search${searches === 1 ? '' : 'es'}` });
-  if (failed) group.push({ text: `${failed} failed`, tone: 'err' });
-  if (reads) group.push({ text: `Read ${reads} file${reads === 1 ? '' : 's'}` });
-  if (edited.size) group.push({ text: `Edited ${edited.size} file${edited.size === 1 ? '' : 's'}` });
-  if (wrote.size) group.push({ text: `Wrote ${wrote.size} file${wrote.size === 1 ? '' : 's'}` });
-  if (!group.length && steps.length) {
-    group.push({ text: `${steps.length} step${steps.length === 1 ? '' : 's'}` });
-  }
-  return {
-    text: group.map((part) => part.text).join(' \u00b7 '),
-    parts: group,
-    durationMs,
-  };
-}
-
 /** Elapsed label for a live or frozen row; working thoughts keep a timer. */
 export function elapsedRowLabel(
   step: Pick<ScopeEventStep, 'durationMs' | 'startedAt' | 'state'>,

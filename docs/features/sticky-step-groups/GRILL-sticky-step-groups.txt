@@ -1,0 +1,37 @@
+Status: Locked
+Pack: sticky-step-groups
+Date: 2027-01-01
+
+# GRILL - sticky step groups with tool/action summaries
+
+Source: user screenshot showing group headers like "6 steps", "4 steps",
+"1 step": "the steps instead of 2 steps, 4 steps etc, how about you include some
+hings done in that step the tools used, and whats was done like open code
+[pasted-image-3.png], also lets make each step sticky to the top like opencode
+[pasted-image-2.png]".
+
+## Locked decisions
+
+[agent decision] Summarize each work group from the actual actions inside it
+(tool calls and file edits) instead of counting thoughts/rows as generic
+`N steps`: Edited/Wrote files, Ran N commands, Ran N code runs, searches,
+Read files, other tools and failed count come first; thought-only groups show
+`N thoughts` and unknown action rows show `N actions`.
+WHY: Code-run and thinking phases were falling through to `N steps`, hiding
+what tools ran. OpenCode's headers describe concrete work (`Edited 5 files ·
+Ran 9 commands`, `1 shell`) so users can scan progress without expanding.
+SOURCE: user screenshot and OpenCode screenshots; `summarizeGroup` in
+`streamFormat.ts`; `ui/src/assistant/groupSummary.ts` extraction.
+
+[agent decision] Make every group header sticky at the top of the assistant
+scroll area (`sticky top-0 z-10 bg-panel/95 backdrop-blur-sm`) while its rows
+scroll beneath, keeping the collapse/expand button and duration.
+WHY: OpenCode pins the current step header while scrolling long tool lists; it
+keeps context visible and matches the user's explicit sticky-header request.
+SOURCE: user screenshot 2; `AssistantStream.tsx` group header markup.
+
+[agent decision] Extract the pure summary into a black-box `groupSummary.ts`
+module (<=450 lines) to keep `streamFormat.ts` within its debt ceiling.
+WHY: `summarizeGroup` now handles more tool categories; a pure facade is
+testable and prevents the legacy formatter file from growing.
+SOURCE: `scripts/modularity-debt.txt`; `ui/src/assistant/groupSummary.ts`.

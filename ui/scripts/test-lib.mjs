@@ -11111,6 +11111,7 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
 // --- assistant UI upgrade: pure stream formatting, header, inspection, modal ---
 
 const streamFormat = await bundle('src/assistant/streamFormat.ts', 'stream-format');
+const groupSummary = await bundle('src/assistant/groupSummary.ts', 'group-summary');
 const assistantHeader = await bundle('src/assistant/header.ts', 'assistant-header');
 const blueprintInspect = await bundle('src/blueprints/blueprintInspect.ts', 'blueprint-inspect');
 
@@ -11282,13 +11283,27 @@ test('group summaries count commands, searches, failures and edited files', () =
     { id: 'e', kind: 'Observation', label: 'Edit  src/a.ts', state: 'done', durationMs: 200, file: { path: 'src/a.ts', added: 2, removed: 1, diff: '@@ -1 +1 @@\n-a\n+b' } },
     { id: 'f', kind: 'Observation', label: 'Write  src/new.ts', state: 'done', durationMs: 100, file: { path: 'src/new.ts', added: 3, removed: 0, diff: '+a', created: true } },
   ];
-  const summary = streamFormat.summarizeGroup(steps);
+  const summary = groupSummary.summarizeGroup(steps);
   assert.equal(
     summary.text,
-    'Ran 2 commands · 1 search · 1 failed · Read 1 file · Edited 1 file · Wrote 1 file'
+    'Edited 1 file · Wrote 1 file · Ran 2 commands · 1 search · Read 1 file · 1 failed'
   );
   assert.equal(summary.parts.find((part) => part.tone === 'err').text, '1 failed');
   assert.equal(summary.durationMs, 5300);
+
+  const codeSummary = groupSummary.summarizeGroup([
+    { id: 't', kind: 'ThoughtCompleted', label: 'Thought', state: 'done', durationMs: 50 },
+    { id: 'r1', kind: 'Observation', label: 'Code run', tool: 'code.run', state: 'done', durationMs: 93 },
+    { id: 'r2', kind: 'Observation', label: 'Code run', tool: 'code.run', state: 'done', durationMs: 66 },
+    { id: 'q', kind: 'Observation', label: 'Question asked', tool: 'question.ask', state: 'done', durationMs: 10 },
+  ]);
+  assert.equal(codeSummary.text, 'Ran 2 code runs · Used 1 tool');
+  const thoughtsOnly = groupSummary.summarizeGroup([
+    { id: 't', kind: 'ThoughtCompleted', label: 'Thought', state: 'done', durationMs: 50 },
+  ]);
+  assert.equal(thoughtsOnly.text, '1 thought');
+  const streamSource = readFileSync(join(root, 'src/assistant/AssistantStream.tsx'), 'utf8');
+  assert.match(streamSource, /data-scope-group=\{label\} className="sticky top-0 z-10/);
 });
 
 test('assistant header helpers build the pill, strip copy and relative times', () => {

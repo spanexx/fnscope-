@@ -16,9 +16,9 @@ import OperatorMark from '../components/OperatorMark';
 import CompactionDivider from './CompactionDivider';
 import FileEditCard from './StreamFileCards';
 import { ShellOutputBlock, ShellRunningPill } from './ShellLiveTail';
+import { summarizeGroup } from './groupSummary';
 import {
   normalizeToolVerb,
-  summarizeGroup,
   formatDuration,
   shouldShowThoughtDuration,
   elapsedRowLabel,
@@ -875,7 +875,7 @@ export default function AssistantScopeStream({
                 const label = summary.text || 'Execution';
                 const showDuration = summary.durationMs > 0;
                 return (
-                  <li key={unit.id} data-scope-group={label} className="min-w-0 pt-1">
+                  <li key={unit.id} data-scope-group={label} className="sticky top-0 z-10 min-w-0 bg-panel/95 pt-1 backdrop-blur-sm">
                     <button
                       type="button"
                       onClick={() => toggleGroup(unit.index)}
