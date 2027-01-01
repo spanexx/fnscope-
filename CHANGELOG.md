@@ -3,6 +3,43 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## v0.40.0 — native workspace, detached-window routing, and assistant reliability
+
+### Added
+
+- Native filesystem-first projects with folder-first creation, optional blueprint
+  metadata, disk-canonical goal/skill files, and real workspace files before a
+  blueprint exists. Native desktop menus, dialogs, OS open-path handling, saved
+  window state, and a merged title bar.
+- Assistant durable turn journal and restart recovery, layered prompts, persistent
+  waits and structured questions, session-scoped Code Mode REPL with durable
+  subagents, conversation compaction (`/compact`), composer draft persistence,
+  provider retry status/backoff, sticky step-group summaries, anchored answered
+  questions, OpenCode runtime model catalog, runtime switch sync, inline stop
+  reasons/provider failures, and approval/continuation cards.
+- Autonomous step-limit watcher continuing on request, coordinated watcher
+  auto-continue claims, detachable implementation strategy manifests with bundled
+  skills, Source Control drawer redesign with history and pending approvals, and
+  goal approval inspector.
+- Detached-window shared status bar with Main and other-window route tabs,
+  `Mod+Alt+0..4` focus shortcuts, main-status route tabs, Live Operator HUD in
+  Assistant/Terminal/Inspector/API workspace, and API workspace assistant parity.
+
+### Fixed
+
+- Detached Assistant no longer docks when clicking routes or links: empty/relative
+  and auxiliary link clicks are blocked from navigating the webview, live native
+  windows are never docked because focus or window-list lookup failed, and
+  pop-out/assistant routes treat existing native windows as reachable.
+- Lifecycle and reliability fixes for detached windows, panel recovery, resizable
+  inspector/assistant sidebars, detached file-editor SSE starvation, API workspace
+  operator/assistant exposure, project-isolated sessions, stale subagent parking,
+  idle OpenCode sidecar shutdown, optimistic turn ordering, deduplicated detached
+  prompt hydration, and misleading explorer folder counts.
+- Header/explorer polish: target-eye brand mark, restored desktop header menus,
+  status-bar workspace control, hidden zero folder counts, and empty-project file
+  and folder creation.
+
 ## v0.30.3 — fix blank detached panel windows
 
 ### Fixed
