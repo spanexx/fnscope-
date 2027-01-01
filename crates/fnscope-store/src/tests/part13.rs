@@ -84,14 +84,18 @@ fn agent_session_update_rejects_unknown_ids() {
 fn forget_removes_agent_sessions_for_the_project() {
     let (_dir, store, root) = project_with_store("agent-session-forget");
     let key = canonical_root(&root).expect("canonical root");
+    let scope_id = scope_id_for_root(&key);
     store
-        .register_agent_session(&sample_agent_session(&key, "fs_gone"))
+        .register_agent_session(&sample_agent_session(&scope_id, "fs_gone"))
         .expect("register project session");
     store
         .register_agent_session(&sample_agent_session("/projects/elsewhere", "fs_kept"))
         .expect("register other session");
     assert!(store.forget(&root).expect("forget"));
-    assert!(store.list_agent_sessions(&key).expect("list").is_empty());
+    assert!(store
+        .list_agent_sessions(&scope_id)
+        .expect("list")
+        .is_empty());
     assert_eq!(
         store
             .list_agent_sessions("/projects/elsewhere")

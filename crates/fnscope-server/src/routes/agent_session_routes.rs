@@ -221,14 +221,19 @@ pub(crate) async fn scoped_agent_session_events(
             let Some(target) = store.get_agent_session(&project_scope, &session_id)? else {
                 anyhow::bail!("unknown session: {session_id}");
             };
-            // Each owner has its own assistant conversation; main, watcher and subagent
-            // events must resolve against the owner session, not always the main one.
+            // Each owner has its own assistant conversation; watcher and builtin
+            // subagent rows resolve by owner. OpenCode child rows share the parent
+            // main assistant archive and carry only their child event scope, so
+            // fall back to the main session instead of returning 404.
             let owner = target.owner_key.as_deref().unwrap_or("main");
-            let session = if owner == "main" {
+            let mut session = if owner == "main" {
                 store.get_assistant_session(&key)?
             } else {
                 store.get_assistant_session_for_owner(&key, owner)?
             };
+            if session.is_none() && target.session_kind == "subagent" {
+                session = store.get_assistant_session(&key)?;
+            }
             let Some(session) = session else {
                 anyhow::bail!("no assistant session for owner: {owner}");
             };

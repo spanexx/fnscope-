@@ -28,6 +28,9 @@ impl Store {
     /// Removes one project and every child row, including tables without a foreign key.
     pub fn forget(&self, root: &Path) -> Result<bool> {
         let key = canonical_root(root)?;
+        // Project rows and assistant archives key by canonical root; session rows,
+        // watcher state and findings key by the derived project-<hash> scope id.
+        let scope_id = scope_id_for_root(&key);
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let project_id: Option<i64> = transaction
@@ -89,20 +92,11 @@ impl Store {
              WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
             [&key],
         )?;
-        transaction.execute(
-            "DELETE FROM agent_sessions WHERE project_scope_id = ?1",
-            [&key],
-        )?;
-        transaction.execute(
-            "DELETE FROM watcher_scope_state WHERE project_scope_id = ?1",
-            [&key],
-        )?;
-        transaction.execute(
-            "DELETE FROM open_findings WHERE project_scope_id = ?1",
-            [&key],
-        )?;
-        transaction.execute("DELETE FROM turns WHERE project_scope_id = ?1", [&key])?;
         for table in [
+            "agent_sessions",
+            "watcher_scope_state",
+            "open_findings",
+            "turns",
             "durability_journal",
             "session_waits",
             "ask_user_questions",
@@ -110,8 +104,10 @@ impl Store {
             "repl_snapshots",
         ] {
             transaction.execute(
-                &format!("DELETE FROM {table} WHERE project_scope_id = ?1"),
-                [&key],
+                &format!(
+                    "DELETE FROM {table} WHERE project_scope_id = ?1 OR project_scope_id = ?2"
+                ),
+                params![&key, &scope_id],
             )?;
         }
         transaction.execute(

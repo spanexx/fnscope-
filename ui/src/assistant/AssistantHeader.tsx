@@ -403,7 +403,7 @@ export default function AssistantHeader({
                           </span>
                           {active ? (
                             <span className="shrink-0 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[9.5px] font-medium text-accent">
-                              Active
+                              Viewing
                             </span>
                           ) : (
                             <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-faint">

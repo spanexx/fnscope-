@@ -2539,71 +2539,6 @@ impl TurnState {
         });
     }
 
-    /// Links one OpenCode child session to its own fnscope scope and tree row.
-    ///
-    /// The child keeps a separate emitter, so its thoughts and tools land in
-    /// `s<parent>.<k>` and never leak into the parent's final answer.
-    fn register_child(
-        &mut self,
-        child_id: &str,
-        call_id: &str,
-        input: &Value,
-        emitter: &mut Emitter,
-    ) {
-        if self.child_sessions.contains_key(child_id) {
-            return;
-        }
-        let Some(assistant_seq) = emitter
-            .scope_id
-            .strip_prefix('s')
-            .and_then(|rest| rest.split('.').next())
-            .and_then(|seq| seq.parse::<i64>().ok())
-        else {
-            return;
-        };
-        self.next_child += 1;
-        let child_scope = format!("{}.{}", emitter.scope_id, self.next_child);
-        let label = input
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .unwrap_or("Sub-agent")
-            .to_owned();
-        let _ = emitter.store.open_agent_scope(
-            &child_scope,
-            &emitter.session_id,
-            assistant_seq,
-            Some(&emitter.scope_id),
-            "build",
-            &label,
-        );
-        let now = chrono::Utc::now().to_rfc3339();
-        if let Ok(row) = emitter
-            .store
-            .register_agent_session(&fnscope_store::AgentSession {
-                id: String::new(),
-                project_scope_id: self.project_scope_id.clone(),
-                session_kind: "subagent".to_owned(),
-                parent_session_id: None,
-                parent_action_id: Some(call_id.to_owned()),
-                owner_key: Some(format!("subagent:{child_id}")),
-                engine_id: "opencode".to_owned(),
-                external_session_id: Some(child_id.to_owned()),
-                event_scope_id: child_scope.clone(),
-                label,
-                interaction_mode: "read_only".to_owned(),
-                model: None,
-                thinking: None,
-                status: "running".to_owned(),
-                created_at: now.clone(),
-                updated_at: now,
-            })
-        {
-            self.child_rows.insert(child_id.to_owned(), row.id);
-        }
-        self.child_sessions.insert(child_id.to_owned(), child_scope);
-    }
     fn observe_tool_part(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
         let tool = part
             .get("tool")
@@ -2650,14 +2585,17 @@ impl TurnState {
             (propose, start, completed, failed)
         };
         // A task tool names its child session; register it before parts stream in.
-        if tool == "task" {
-            if let Some(child_id) = state
+        let task_child_id = if tool == "task" {
+            state
                 .pointer("/metadata/sessionId")
                 .or_else(|| state.pointer("/metadata/session_id"))
                 .and_then(Value::as_str)
-            {
-                self.register_child(child_id, &call_id, &input, emitter);
-            }
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        if let Some(child_id) = task_child_id.as_deref() {
+            self.register_child(child_id, &call_id, &input, emitter);
         }
         if propose {
             self.flush_interim_text(message_id, emitter);
@@ -2677,6 +2615,9 @@ impl TurnState {
             });
         }
         if completed {
+            if let Some(child_id) = task_child_id.as_deref() {
+                self.set_child_status(emitter.store.as_ref(), child_id, "completed");
+            }
             let parsed = parsed_tool_output(&state);
             let duration = match (
                 state.pointer("/time/start").and_then(Value::as_u64),
@@ -2720,6 +2661,9 @@ impl TurnState {
             }
         }
         if failed {
+            if let Some(child_id) = task_child_id.as_deref() {
+                self.set_child_status(emitter.store.as_ref(), child_id, "failed");
+            }
             emitter.emit(AgentEvent::ActionFailed {
                 call_id: call_id.clone(),
                 error: tool_error_text(&tool, &state),
@@ -3957,6 +3901,7 @@ fn run_sidecar_turn(
                 ),
                 None,
             );
+            state.finish_child_rows(input.store.as_ref(), "failed");
             return Ok(("error", timeout_error(&tail), state.turn_usage()));
         }
 
@@ -4208,6 +4153,12 @@ fn run_sidecar_turn(
             Some(json!({ "reason": reason, "error": message })),
         );
     }
+    let child_status = match reason {
+        "cancelled" => "cancelled",
+        "error" => "failed",
+        _ => "completed",
+    };
+    state.finish_child_rows(input.store.as_ref(), child_status);
     let usage = state.turn_usage();
     Ok((reason, answer, usage))
 }
@@ -4310,9 +4261,16 @@ fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) ->
     prompt
 }
 
+#[path = "opencode_children.rs"]
+mod opencode_children;
+
 #[cfg(test)]
 #[path = "opencode_error_tests.rs"]
 mod error_tests;
+
+#[cfg(test)]
+#[path = "opencode_child_tests.rs"]
+mod child_tests;
 
 #[cfg(test)]
 mod tests {

@@ -287,6 +287,11 @@ impl WatcherPresence {
             .insert(watcher_id.to_owned(), stop_now(reason, message.to_owned()));
     }
 
+    /// Drops all in-memory countdowns and stops for a removed project.
+    pub fn forget_project(&self, project: &str) {
+        self.lock().remove(project);
+    }
+
     /// Drops a stale stop notice, e.g. after a fresh manual check.
     pub fn clear_stop(&self, project: &str, watcher_id: &str) {
         let mut guard = self.lock();

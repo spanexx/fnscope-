@@ -318,4 +318,21 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Parks every active sub-agent row left behind by a dead process.
+    ///
+    /// Sweeps the whole store rather than only scopes registered at startup, so
+    /// a project opened later cannot resurrect old running rows as live work.
+    pub fn suspend_dangling_subagent_sessions(&self) -> Result<usize> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        let changed = connection.execute(
+            "UPDATE agent_sessions
+             SET status = 'suspended', updated_at = ?1
+             WHERE session_kind = 'subagent'
+               AND status IN ('running', 'queued', 'working', 'active', 'pending')",
+            params![now],
+        )?;
+        Ok(changed)
+    }
 }

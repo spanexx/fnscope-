@@ -158,6 +158,29 @@ async fn deleting_a_project_cancels_its_live_turn_before_forgetting() {
     let (state, root, dir) = assistant_store_state(None);
     let id = state.registry.default_scope();
     let token = state.runs.begin(&root, "s1");
+    let store = state.registry.store().expect("store");
+    let scope_key = fnscope_store::canonical_root(std::path::Path::new(&root)).expect("root key");
+    let scope_id = fnscope_store::scope_id_for_root(&scope_key);
+    store
+        .register_agent_session(&fnscope_store::AgentSession {
+            id: "fs_stale".to_owned(),
+            project_scope_id: scope_id.clone(),
+            session_kind: "subagent".to_owned(),
+            parent_session_id: None,
+            parent_action_id: None,
+            owner_key: Some("subagent:ses_stale".to_owned()),
+            engine_id: "opencode".to_owned(),
+            external_session_id: Some("ses_stale".to_owned()),
+            event_scope_id: "s2.1".to_owned(),
+            label: "Run tsc and jest".to_owned(),
+            interaction_mode: "read_only".to_owned(),
+            model: None,
+            thinking: None,
+            status: "running".to_owned(),
+            created_at: "2026-12-31T23:00:00Z".to_owned(),
+            updated_at: "2026-12-31T23:00:00Z".to_owned(),
+        })
+        .expect("seed stale subagent");
 
     // Stand in for the loop observing the token and retiring its own entry,
     // so the delete does not sit out the full bounded wait.
@@ -180,6 +203,13 @@ async fn deleting_a_project_cancels_its_live_turn_before_forgetting() {
         .blueprint(std::path::Path::new(&root))
         .expect("blueprint")
         .is_none());
+    assert!(
+        store
+            .list_agent_sessions(&scope_id)
+            .expect("sessions after delete")
+            .is_empty(),
+        "removing a project must clear its scope-keyed sessions"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

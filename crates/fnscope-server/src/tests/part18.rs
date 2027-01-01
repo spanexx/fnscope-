@@ -381,3 +381,63 @@ async fn pending_inbox_can_be_cancelled_without_calling_the_model() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn opencode_subagent_events_fall_back_to_the_main_archive() {
+    let (state, _root, dir) = assistant_store_state(None);
+    let app = build_router(Arc::clone(&state));
+    let scope_id = state.registry.default_scope();
+    let scope = state.registry.scope(&scope_id).expect("scope").clone();
+    let session_key = session_scope_key(&scope);
+    let store = state.registry.store().expect("store");
+    let main_session = store
+        .get_or_create_assistant_session(&session_key)
+        .expect("main session");
+    store
+        .open_agent_scope("s2.1", &main_session.id, 2, Some("s2"), "build", "child")
+        .expect("child scope");
+    store
+        .append_agent_event(
+            &main_session.id,
+            "s2.1",
+            "Observation",
+            None,
+            r#"{"note":"child-event"}"#,
+        )
+        .expect("append child event");
+    store
+        .register_agent_session(&fnscope_store::AgentSession {
+            id: "fs_child".to_owned(),
+            project_scope_id: scope_id.clone(),
+            session_kind: "subagent".to_owned(),
+            parent_session_id: None,
+            parent_action_id: Some("call_1".to_owned()),
+            owner_key: Some("subagent:ses_child".to_owned()),
+            engine_id: "opencode".to_owned(),
+            external_session_id: Some("ses_child".to_owned()),
+            event_scope_id: "s2.1".to_owned(),
+            label: "Run tsc and jest".to_owned(),
+            interaction_mode: "read_only".to_owned(),
+            model: None,
+            thinking: None,
+            status: "completed".to_owned(),
+            created_at: "2027-01-01T01:17:58Z".to_owned(),
+            updated_at: "2027-01-01T01:18:00Z".to_owned(),
+        })
+        .expect("register child session");
+
+    let (status, payload) = get_json(
+        app.clone(),
+        &format!("/api/scopes/{scope_id}/sessions/fs_child/events"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(payload["scope"]["sessionId"], main_session.id);
+    assert_eq!(payload["scopeId"], "s2.1");
+    assert!(payload["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .any(|event| event["payload"]["note"] == "child-event"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

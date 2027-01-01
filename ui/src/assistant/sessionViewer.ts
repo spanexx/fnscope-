@@ -21,10 +21,13 @@ export function sessionStatusLabel(status: string): string {
   const key = status.trim().toLowerCase();
   if (!key) return 'Unknown';
   if (key === 'running') return 'Running';
+  if (key === 'queued') return 'Queued';
+  if (key === 'pending') return 'Pending';
   if (key === 'idle') return 'Idle';
   if (key === 'completed') return 'Completed';
   if (key === 'failed') return 'Failed';
   if (key === 'cancelled') return 'Cancelled';
+  if (key === 'suspended') return 'Suspended';
   return status;
 }
 

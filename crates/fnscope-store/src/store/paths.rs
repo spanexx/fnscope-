@@ -43,6 +43,19 @@ pub(crate) fn root_text(path: &Path) -> String {
     }
 }
 
+/// Stable registry id for a canonical project root (FNV-1a, 16 hex chars).
+///
+/// Store-owned rows keyed by scope id (sessions, watcher state, findings) must
+/// use the same id the server exposes for the project, including on forget.
+pub fn scope_id_for_root(root: &str) -> String {
+    let mut hash = 14_695_981_039_346_656_037_u64;
+    for byte in root.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    format!("project-{hash:016x}")
+}
+
 /// Per-user database path for the current platform.
 pub fn default_path() -> PathBuf {
     if let Some(path) = env::var_os("FNSCOPE_DB") {

@@ -20,15 +20,12 @@ fn next_scope_id(parent_seq: i64) -> String {
     format!("s{}.{}", parent_seq, millis * 1000 + counter)
 }
 
-/// Parks running sub-agent rows for every registered scope at server start.
+/// Parks active sub-agent rows across every stored project at server start.
 pub fn suspend_all(state: &crate::AppState) {
     let Some(store) = state.registry.store() else {
         return;
     };
-    for scope in state.registry.scopes() {
-        let key = crate::session::session_scope_key(&scope);
-        let _ = super::suspend_dangling_sessions(&store, &key);
-    }
+    let _ = store.suspend_dangling_subagent_sessions();
 }
 
 pub(super) fn is_active(session_id: &str) -> bool {

@@ -863,15 +863,7 @@ fn scopes_from_projects(
         .collect()
 }
 
-/// Stable registry id for a canonical project root (FNV-1a, 16 hex chars).
-pub fn scope_id_for_root(root: &str) -> String {
-    let mut hash = 14_695_981_039_346_656_037_u64;
-    for byte in root.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(1_099_511_628_211);
-    }
-    format!("project-{hash:016x}")
-}
+pub use fnscope_store::scope_id_for_root;
 
 /// Removes the spill folders of every execution scope archived for one project.
 ///

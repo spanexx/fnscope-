@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchScopeWatchers } from '../api';
+import { canPollInBackground, pollIntervalMs } from '../state/polling';
 import type { WatcherScopeView } from './types';
 import { useAssistant } from '../assistant/AssistantProvider';
 import WatcherSticker from './WatcherSticker';
@@ -31,41 +32,46 @@ export default function WatcherStickerDock({
   const scopeId = scope?.id ?? null;
   const compatibility = scope?.compatibility === true;
   const targetId = useMemo(() => watcherStickerTargetId(rows), [rows]);
+  const live = rows.some((row) => Boolean(row.countdown));
 
   // Watchers are project state: reload on scope switch and drop stale rows.
   useEffect(() => {
     setRows([]);
-    if (!scope || compatibility) return undefined;
-    const controller = new AbortController();
-    fetchScopeWatchers(scope, controller.signal)
-      .then((next) => {
-        if (!controller.signal.aborted) setRows(next);
-      })
-      .catch(() => {
-        // An older server has no watcher route; the sticker simply stays hidden.
-        if (!controller.signal.aborted) setRows([]);
-      });
-    return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeId, compatibility]);
 
-  // Countdowns and stop notices stay live while the assistant panel is closed.
+  // Countdowns stay fast; idle projects back off and hidden tabs skip fetches.
   useEffect(() => {
     if (!scope || compatibility) return undefined;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
+    const load = () => {
+      if (!canPollInBackground()) return;
       fetchScopeWatchers(scope, controller.signal)
         .then((next) => {
           if (!controller.signal.aborted) setRows(next);
         })
-        .catch(() => undefined);
-    }, 1000);
+        .catch(() => {
+          // An older server has no watcher route; the sticker simply stays hidden.
+          if (!controller.signal.aborted) setRows([]);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, pollIntervalMs(live));
+    const onVisibility = () => {
+      if (!document.hidden) load();
+    };
+    const onWatcherRun = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('fnscope:watcher-run', onWatcherRun);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('fnscope:watcher-run', onWatcherRun);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeId, compatibility]);
+  }, [scopeId, compatibility, live]);
 
   return (
     <WatcherSticker

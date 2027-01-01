@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+fn scope_id_for_root_is_stable_and_path_sensitive() {
+    let first = scope_id_for_root("/projects/one");
+    assert_eq!(first, scope_id_for_root("/projects/one"));
+    assert!(first.starts_with("project-"));
+    assert_ne!(first, scope_id_for_root("/projects/two"));
+}
+
+#[test]
+fn suspend_dangling_subagent_sessions_sweeps_every_project() {
+    let dir = TestDir::new("suspend-subagents-all");
+    let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+    for (scope, id) in [
+        ("project-aa4316ec85a1a5c7", "fs_stale_one"),
+        ("project-c9272d831019ef21", "fs_stale_two"),
+    ] {
+        let mut row = sample_agent_session(scope, id);
+        row.session_kind = "subagent".to_owned();
+        row.status = "running".to_owned();
+        store
+            .register_agent_session(&row)
+            .expect("register running");
+    }
+    let mut done = sample_agent_session("project-c9272d831019ef21", "fs_done");
+    done.session_kind = "subagent".to_owned();
+    done.status = "completed".to_owned();
+    store.register_agent_session(&done).expect("register done");
+    let mut main = sample_agent_session("project-c9272d831019ef21", "fs_main");
+    main.status = "running".to_owned();
+    store.register_agent_session(&main).expect("register main");
+
+    assert_eq!(
+        store.suspend_dangling_subagent_sessions().expect("sweep"),
+        2
+    );
+    assert_eq!(
+        store
+            .get_agent_session("project-aa4316ec85a1a5c7", "fs_stale_one")
+            .expect("get")
+            .expect("row")
+            .status,
+        "suspended"
+    );
+    assert_eq!(
+        store
+            .get_agent_session("project-c9272d831019ef21", "fs_stale_two")
+            .expect("get")
+            .expect("row")
+            .status,
+        "suspended"
+    );
+    assert_eq!(
+        store
+            .get_agent_session("project-c9272d831019ef21", "fs_done")
+            .expect("get")
+            .expect("row")
+            .status,
+        "completed",
+        "terminal rows stay untouched"
+    );
+    assert_eq!(
+        store
+            .get_agent_session("project-c9272d831019ef21", "fs_main")
+            .expect("get")
+            .expect("row")
+            .status,
+        "running",
+        "only sub-agent rows are parked"
+    );
+}
+
+#[test]
 fn suspend_dangling_turns_parks_with_checkpoint_and_discard_is_explicit() {
     let dir = TestDir::new("suspend-turns");
     let store = Store::open(dir.path().join("fnscope.db")).expect("open store");

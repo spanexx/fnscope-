@@ -12,6 +12,11 @@ import {
   Users,
 } from 'lucide-react';
 import { fetchAgentSessions, fetchScopeWatchers } from '../api';
+import {
+  canPollInBackground,
+  isActiveSessionStatus,
+  pollIntervalMs,
+} from '../state/polling';
 import type { AgentSessionView, DraftFnRecord, WatcherScopeView } from '../types/index';
 import ActiveSubagents from './ActiveSubagents';
 import { useAssistant } from './AssistantProvider';
@@ -134,7 +139,7 @@ export default function AssistantSideRail({
   onInspect,
   onOpenWatchers,
 }: AssistantSideRailProps) {
-  const { scope, turns, inspection } = useAssistant();
+  const { scope, turns, inspection, busy } = useAssistant();
   const tasks = useMemo(() => latestTasks(turns), [turns]);
   const [watchers, setWatchers] = useState<WatcherScopeView[]>([]);
   const watcherSummary = useMemo(() => watcherRailSummary(watchers), [watchers]);
@@ -145,12 +150,20 @@ export default function AssistantSideRail({
   );
   const scopeId = scope?.id ?? null;
   const compatibility = scope?.compatibility === true;
+  const sessionsLive =
+    busy || sessions.some((row) => isActiveSessionStatus(row.status));
+  const watchersLive = busy || watchers.some((row) => Boolean(row.countdown));
 
   useEffect(() => {
     setSessions([]);
+    setWatchers([]);
+  }, [scopeId, compatibility]);
+
+  useEffect(() => {
     if (!scope || compatibility) return undefined;
     const controller = new AbortController();
     const load = () => {
+      if (!canPollInBackground()) return;
       fetchAgentSessions(scope, controller.signal)
         .then((rows) => {
           if (!controller.signal.aborted) setSessions(rows);
@@ -160,21 +173,26 @@ export default function AssistantSideRail({
         });
     };
     load();
-    const timer = window.setInterval(load, 2000);
+    const timer = window.setInterval(load, pollIntervalMs(sessionsLive));
+    const onVisibility = () => {
+      if (!document.hidden) load();
+    };
     window.addEventListener('fnscope:watcher-run', load);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       controller.abort();
       window.clearInterval(timer);
       window.removeEventListener('fnscope:watcher-run', load);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeId, compatibility]);
+  }, [scopeId, compatibility, sessionsLive]);
 
   useEffect(() => {
-    setWatchers([]);
     if (!scope || compatibility) return undefined;
     const controller = new AbortController();
     const load = () => {
+      if (!canPollInBackground()) return;
       fetchScopeWatchers(scope, controller.signal)
         .then((rows) => {
           if (!controller.signal.aborted) setWatchers(rows);
@@ -184,15 +202,20 @@ export default function AssistantSideRail({
         });
     };
     load();
-    const timer = window.setInterval(load, 1500);
+    const timer = window.setInterval(load, pollIntervalMs(watchersLive));
+    const onVisibility = () => {
+      if (!document.hidden) load();
+    };
     window.addEventListener('fnscope:watcher-run', load);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       controller.abort();
       window.clearInterval(timer);
       window.removeEventListener('fnscope:watcher-run', load);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeId, compatibility]);
+  }, [scopeId, compatibility, watchersLive]);
 
   const issueCount = inspection?.issues.length ?? null;
 

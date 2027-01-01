@@ -89,6 +89,7 @@ import {
 } from './exportSession';
 import { scrollElementIntoViewInList, scrollLockState } from './scroll';
 import { PendingQuestionsPanel, SuspendedTurnsCard, WaitStrip } from './OrchestratorCards';
+import { usePanelClock } from './usePanelClock';
 import { useAssistantClickAway } from './useAssistantClickAway';
 export interface AssistantPanelProps {
   /** Whether the persistent right dock is visible. */
@@ -288,10 +289,7 @@ export default function AssistantPanel({
     return () => observer.disconnect();
   }, [open, scope?.id]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  usePanelClock(open, busy, setNowMs);
 
   // Ctrl+B moves an in-flight turn to the background without stopping it.
   useEffect(() => {

@@ -414,7 +414,10 @@ fn session_view(session: &AgentSession) -> Value {
     })
 }
 
-/// Parks sub-agent rows left running by a dead process; called at startup.
+/// Parks running sub-agent rows in one project scope.
+///
+/// Startup uses the store-wide sweep; this scoped helper stays for targeted
+/// recovery tests and callers that already know the scope.
 pub fn suspend_dangling_sessions(store: &Store, project_scope_id: &str) -> usize {
     let Ok(rows) = store.list_agent_sessions(project_scope_id) else {
         return 0;

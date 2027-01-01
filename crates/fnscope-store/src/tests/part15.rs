@@ -96,18 +96,19 @@ fn open_findings_list_is_open_only_and_newest_first() {
 fn forget_removes_watcher_scope_state_and_findings_but_keeps_profiles() {
     let (_dir, store, root) = project_with_store("watcher-forget");
     let key = canonical_root(&root).expect("canonical root");
+    let scope_id = scope_id_for_root(&key);
     let profile = store
         .create_watcher_profile(&sample_watcher_profile("Keep me"))
         .expect("create profile");
     store
-        .set_watcher_scope_enabled(&key, &profile.id, true)
+        .set_watcher_scope_enabled(&scope_id, &profile.id, true)
         .expect("enable project");
     store
         .set_watcher_scope_enabled("/projects/elsewhere", &profile.id, true)
         .expect("enable elsewhere");
-    let finding = sample_open_finding(&key, &profile.id, "cycle");
+    let finding = sample_open_finding(&scope_id, &profile.id, "cycle");
     store
-        .upsert_open_findings(&key, &profile.id, &[finding.clone()])
+        .upsert_open_findings(&scope_id, &profile.id, &[finding.clone()])
         .expect("upsert project");
     store
         .upsert_open_findings("/projects/elsewhere", &profile.id, &[finding])
@@ -115,11 +116,11 @@ fn forget_removes_watcher_scope_state_and_findings_but_keeps_profiles() {
 
     assert!(store.forget(&root).expect("forget"));
     assert!(store
-        .list_watcher_scope_states(&key)
+        .list_watcher_scope_states(&scope_id)
         .expect("project states")
         .is_empty());
     assert!(store
-        .list_open_findings(&key, None)
+        .list_open_findings(&scope_id, None)
         .expect("project findings")
         .is_empty());
     assert_eq!(

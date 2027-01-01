@@ -464,6 +464,12 @@ const {
   sessionWatcherId,
 } = await bundle('src/assistant/sessionViewer.ts', 'assistant-session-viewer');
 const {
+  IDLE_POLL_MS,
+  LIVE_POLL_MS,
+  isActiveSessionStatus,
+  pollIntervalMs,
+} = await bundle('src/state/polling.ts', 'state-polling');
+const {
   MUTATING_WATCHER_TOOLS,
   READ_ONLY_WATCHER_TOOLS,
   WATCHER_MODES,
@@ -8908,7 +8914,16 @@ test('the session viewer derives breadcrumbs, siblings, read-only and labels', (
   assert.equal(sessionStatusLabel('completed'), 'Completed');
   assert.equal(sessionStatusLabel('failed'), 'Failed');
   assert.equal(sessionStatusLabel('cancelled'), 'Cancelled');
+  assert.equal(sessionStatusLabel('suspended'), 'Suspended');
   assert.equal(sessionStatusLabel('paused'), 'paused');
+  assert.ok(IDLE_POLL_MS >= 10000, 'idle surfaces back off instead of polling every second');
+  assert.ok(LIVE_POLL_MS <= 2000, 'live countdowns and turns stay responsive');
+  assert.equal(pollIntervalMs(false), IDLE_POLL_MS);
+  assert.equal(pollIntervalMs(true), LIVE_POLL_MS);
+  assert.equal(isActiveSessionStatus('running'), true);
+  assert.equal(isActiveSessionStatus('queued'), true);
+  assert.equal(isActiveSessionStatus('suspended'), false);
+  assert.equal(isActiveSessionStatus('completed'), false);
 });
 
 test('watcher helpers label verdicts, summarize findings and stage prompts', () => {
@@ -11551,6 +11566,7 @@ test('assistant UI upgrade source keeps the header popover, modal guards and res
   assert.match(header, /data-blueprint-inspect/);
   assert.match(header, /data-blueprint-strip/);
   assert.match(header, /Open trace &amp; logs/);
+  assert.match(header, /Viewing/, 'selected session reads as viewing, not running');
   assert.match(header, /data-session-export-menu/);
   assert.match(header, /Clear/);
   assert.match(header, /Dock/);
@@ -13501,6 +13517,13 @@ test('subagent rail projection keeps only active rows, sorts and bounds them', a
   const rail = read('src/assistant/AssistantSideRail.tsx');
   const helper = read('src/assistant/subagentRail.ts');
   assert.match(rail, /fetchAgentSessions\(scope, controller\.signal\)/);
+  assert.match(rail, /pollIntervalMs\(sessionsLive\)/);
+  assert.match(rail, /pollIntervalMs\(watchersLive\)/);
+  const watcherDockSource = read('src/watchers/WatcherStickerDock.tsx');
+  assert.match(watcherDockSource, /pollIntervalMs\(live\)/);
+  const pollingHelper = read('src/state/polling.ts');
+  assert.match(pollingHelper, /export const IDLE_POLL_MS = 15000/);
+  assert.match(pollingHelper, /export function isActiveSessionStatus/);
   assert.match(rail, /subagentRailSummary\(sessions, turns\)/);
   assert.match(rail, /subagentSummary\.hasSubagents \?/);
   assert.match(rail, /data-rail-subagents/);

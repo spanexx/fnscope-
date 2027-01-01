@@ -120,6 +120,7 @@ pub(crate) async fn remove_scope(
     // the loop observes the token before the rows disappear.
     let root_key = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
     state.turns.cancel_project(&session_scope_key(&scope));
+    state.watcher_presence.forget_project(&scope.id);
     if !root_key.is_empty() {
         state.runs.cancel_root(&root_key);
         wait_for_idle(&state.runs, &root_key, DELETE_CANCEL_WAIT).await;
