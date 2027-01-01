@@ -741,13 +741,17 @@ preserves it.
 
 Routes (additive):
 
-- `POST /api/workspace/create` â€” body
-  `{"path","name","language","framework"?,"database"?,"notes"?}`. The path may be an
-  existing directory or a missing leaf inside an existing parent. `name` must be a single
-  normal component (no separators, `.` or `..`). Success `200 {"ok":true,"scopeId",
-  "project":<ProjectBlueprint>}` after the registry refresh. `400` for blank
-  name/language, unsafe name, a non-directory path or a path that escapes its parent;
-  `503` when the store is unavailable. It never scans and never scaffolds source.
+- `POST /api/workspace/create` — body
+  `{"path","name"?,"language"?,"framework"?,"database"?,"notes"?}`. The path may be an
+  existing directory or a missing leaf inside an existing parent; missing folders are created
+  and empty projects start without hidden `.agents` scaffolding. `name` defaults to the folder
+  name when blank and must be a single normal component (no separators, `.` or `..`);
+  `language` is optional blueprint metadata (empty string when omitted). Success
+  `200 {"ok":true,"scopeId","project":<ProjectBlueprint>,"folder":{"name","rootDir"}}` after
+  the registry refresh. `400` for blank/unsafe name, a non-directory path or a path that
+  escapes its parent; `503` when the store is unavailable. It never scans and never scaffolds
+  source. `POST /api/workspace/open` accepts a file path too and returns the additive
+  `"file"` relative path inside the scanned parent folder plus `"folderPath"` for the shell.
 - `GET /api/env/probe` â€” `200 {"ok":true,"runtimes":[
   {"id","label","command","ready","version"}]}` for `node`, `python`, `go`, `cargo`,
   `docker`. `ready` is a `PATH`/override lookup (`FNSCOPE_NODE`, `FNSCOPE_PYTHON`,
@@ -2644,28 +2648,30 @@ Existing v18 databases migrate by creating the missing tables; v19 databases als
 old `concepts` rows into `skills` and rename `plans.concept_id` / `project_goal_state.active_concept_id`
 to `skill_id` / `active_skill_id`; both stamp `schema_version = 20`.
 
-Every project skill is materialized as `.agents/skills/<slug>/SKILL.md` (YAML frontmatter `name`
-+ `description`, then a heading and the skill instructions) so OpenCode and other coding agents
-discover project skills automatically. The builtin skill is written on project creation and
-repaired on skill listing; custom skills are written on create/update and their managed folder is
-removed on delete. `<slug>` is `builtin-default` for the builtin skill and the lowercased
-user-visible name for custom skills (`teach` -> `teach`, `Domain first` -> `domain-first`);
-custom names are unique case-insensitively per project and folder slugs are unique, renaming a
-skill moves its folder and removes the old one, and legacy id-named folders are cleaned up when
-a skill file is written.
+Every custom project skill is canonical at `.agents/skills/<slug>/SKILL.md` (YAML frontmatter
+`name` + `description`, then a heading and the skill instructions) so OpenCode and other coding
+agents discover project skills automatically; SQLite stores a derived cache/index. `<slug>` is
+the lowercased user-visible name for custom skills (`teach` -> `teach`, `Domain first` ->
+`domain-first`); custom names are unique case-insensitively per project and folder slugs are
+unique. Reads (`list_skills`, `get_skill`) reconcile disk first: edits on disk update the cache
+fields without rewriting the file, new folders are adopted, and folders deleted on disk are
+pruned from SQLite (resetting the active skill pointer to `builtin-default`, never recreating
+the folder). UI/assistant `create_skill`, `update_skill` and `delete_skill` write/remove the
+canonical file/folder before updating the SQLite cache; renaming a skill moves its folder and
+removes the old one. Code-owned builtin skills (`builtin-default`, `fnscope-cli`, `fnscope-mcp`,
+`fnscope-code`) remain read-only and are materialized to disk on skill listing instead of on
+project creation.
 
-The active approved goal is materialized at `.agents/goals/GOAL.md` (heading title, Markdown
-intent with a duplicate leading title heading stripped, then `## Constraints` bullets when
-present). Creation, update, approval, deletion, active-goal changes and goal listing sync the
-file; having no active goal removes a stale file only when fnscope owns it. Existing hand-authored
-`.agents/goals/GOAL.md` and `.agents/skills/<slug>/SKILL.md` files are adopted into the store on
-`create_project`, goal/skill listing and explicit creation, without rewriting the user's bytes.
-fnscope-written files carry a hidden `.fnscope-owner` content digest beside them; sync/delete
-only rewrites or removes a file whose digest still matches, while explicit mutations may take
-over an adopted file. Explicitly deleting an adopted goal or skill writes a hidden
-`.fnscope-ignored` content digest beside the preserved user file so listing does not re-adopt it;
-editing the file changes the digest and allows adoption again, and writing/taking over clears the
-marker. Goal proposals and rejections never change the file. Agents read the file when needed
+The active approved goal is canonical at `.agents/goals/GOAL.md` (heading title, Markdown intent
+with a duplicate leading title heading stripped, then `## Constraints` bullets when present).
+Reads (`list_goals`, `get_goal`, `goal_state`, `goal_context`) reconcile disk first: disk edits
+to the active goal update its cache row and append an approved user revision, a missing file
+removes the active goal cache and clears `active_goal_id` without recreating the file, and a
+present goal file is adopted as the active goal. UI/assistant `create_goal`, `update_goal`,
+`approve_goal_edit`, `delete_goal` and `set_goal_state` write or remove `GOAL.md` before
+updating SQLite; `delete_goal` promotes/writes the latest remaining goal file or removes the
+file when none remains. Goal proposals and rejections never change the file. Active goal id,
+revisions and active skill id remain explicit SQLite metadata. Agents read the file when needed
 and never edit it directly.
 
 Model types (`fnscope-model`) and constants:
@@ -2702,16 +2708,18 @@ Model types (`fnscope-model`) and constants:
 Store API (`fnscope_store::Store`): `list_goals`, `get_goal`, `create_goal`, `update_goal`,
 `propose_goal_edit`, `approve_goal_edit`, `reject_goal_edit`, `goal_revisions`, `delete_goal`,
 `list_skills`, `get_skill`, `create_skill`, `update_skill`, `delete_skill`,
-`goal_state`, `set_goal_state`, `sync_goal_file`, `adopt_goal_file`, `adopt_skill_files`,
+`goal_state`, `set_goal_state`, `sync_goal_file`, `adopt_goal_file`, `reconcile_goal_file`,
+`adopt_skill_files`, `reconcile_skill_files`,
 `goal_context`, `list_plans`, `plans_for_goal`, `get_plan`, `save_plan`, `delete_plan`.
-`adopt_goal_file` imports an existing `.agents/goals/GOAL.md` when the project has no goals;
-`adopt_skill_files` imports hand-authored `.agents/skills/<slug>/SKILL.md` folders while
-skipping builtin/reserved slugs and existing names. `update_goal` appends an `approved`
-revision authored by the caller; `propose_goal_edit` appends a `proposed` revision authored by
-`agent` and never changes the live goal; approval copies that revision onto the goal, rejection
-leaves the goal unchanged. The builtin skill cannot be updated or deleted; deleting the active
-custom skill resets the active skill to builtin. `sync_goal_file` writes or removes
-`.agents/goals/GOAL.md` from the active goal, and is called by goal mutations and `list_goals`.
+`adopt_goal_file`/`reconcile_goal_file` align disk with the active goal cache; `adopt_skill_files`/
+`reconcile_skill_files` import hand-authored `.agents/skills/<slug>/SKILL.md` folders while
+skipping builtin/reserved slugs and conflicting names, update disk edits and prune deleted
+folders. `update_goal` appends an `approved` revision authored by the caller; `propose_goal_edit`
+appends a `proposed` revision authored by `agent` and never changes the live goal; approval
+copies that revision onto the goal, rejection leaves the goal unchanged. The builtin skill
+cannot be updated or deleted; deleting the active custom skill resets the active skill to
+builtin. `sync_goal_file` explicitly writes or removes `.agents/goals/GOAL.md` from the active
+goal for compatibility; read paths reconcile instead of overwriting disk.
 `save_plan` fills omitted `goal_id`/`skill_id` from active state, validates schema/draft
 references against stored blueprint records and `depends_on` against patch ids.
 
