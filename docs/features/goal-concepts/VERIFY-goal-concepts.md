@@ -85,7 +85,15 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    clicking a schema link opened the Room inspector; in Draft Story `Room` input and
    `Reservation` return labels were buttons and clicking `Room` opened the Room schema
    inspector.
-11. **Surface delivery.** Workflow run `50332750421` succeeded; artifacts installed to WSL CLI
+11. **GOAL.md inspector approvals and Source Control (2027-01-01).** `store::tests::part09::
+    goal_proposals_and_approvals_show_in_source_control` proves pending proposals are listed as
+    `goalproposal:` Source Control artifacts with diffs, approval records a modified goal
+    artifact and rejection clears the pending row; server test
+    `source_control_lists_pending_goal_proposal_until_approved` proves the HTTP
+    `pendingApproval` flow; filesystem runtime test `write_and_patch_refuse_the_approval_owned_goal_file`
+    proves assistant tools cannot write the goal file directly. UI tests cover `goalReview`
+    helpers and `GoalInspector` source wiring (Approve/Reject, dirty guard, GOAL.md detection).
+12. **Surface delivery.** Workflow run `50332750421` succeeded; artifacts installed to WSL CLI
     (`~/.local/bin/fnscope`), Windows CLI (`%USERPROFILE%\.local\bin\fnscope.exe`) and Tauri
     desktop NSIS (`%LOCALAPPDATA%\fnscope\fnscope-desktop.exe`). Desktop health endpoint reports
     `version: 0.19.0`, `ui_hash: d750d2996255e650`, `configured: true`,

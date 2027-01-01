@@ -226,3 +226,78 @@ async fn file_routes_reject_nul_content_trailing_slashes_binary_extensions_and_e
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn source_control_lists_pending_goal_proposal_until_approved() {
+    let dir = temp_project("source-control-goal-proposal");
+    let project = dir.join("project");
+    std::fs::create_dir_all(project.join("src")).expect("project src");
+    let (state, app, scope_id) = file_project_app(&project, &dir.join("fnscope.db"));
+    state
+        .rescan
+        .rescan(&scope_id, "manual")
+        .expect("register project");
+    let store = state.registry.store().expect("store");
+    let goal = store
+        .create_goal(&project, "Ship orders", "Let customers order", Vec::new(), "")
+        .expect("create goal");
+    let proposal = store
+        .propose_goal_edit(
+            &project,
+            &goal.id,
+            None,
+            Some("Let customers order and pay"),
+            None,
+            "reformat",
+        )
+        .expect("propose")
+        .expect("revision");
+
+    let (status, body) = get_json(
+        app.clone(),
+        &format!("/api/scopes/{scope_id}/source-control?limit=50"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pending = body["artifacts"]
+        .as_array()
+        .expect("artifacts")
+        .iter()
+        .find(|row| row["kind"] == "goal" && row["pendingApproval"] == true)
+        .expect("pending goal proposal artifact");
+    assert_eq!(pending["changeKind"], "modified");
+    assert!(pending["title"].as_str().unwrap_or("").starts_with("Goal"));
+    assert!(pending["diffText"]
+        .as_str()
+        .unwrap_or("")
+        .contains("order and pay"));
+    assert!(pending["reviewedAt"].is_null());
+    assert!(body["counts"]["pending"].as_u64().unwrap_or(0) >= 1);
+
+    let approve = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/scopes/{scope_id}/goals/{}/revisions/{}/approve",
+            goal.id, proposal.revision
+        ))
+        .body(Body::empty())
+        .expect("approve request");
+    assert_eq!(call(app.clone(), approve).await.status(), StatusCode::OK);
+    let (status, after) = get_json(
+        app.clone(),
+        &format!("/api/scopes/{scope_id}/source-control?limit=50"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let artifacts = after["artifacts"].as_array().expect("artifacts after");
+    assert!(!artifacts
+        .iter()
+        .any(|row| row["pendingApproval"] == true));
+    assert!(artifacts.iter().any(|row| {
+        row["kind"] == "goal"
+            && row["changeKind"] == "modified"
+            && row["pendingApproval"] == false
+            && row["source"] == "agent"
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+}

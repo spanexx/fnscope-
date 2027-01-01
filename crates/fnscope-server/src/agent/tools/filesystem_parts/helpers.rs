@@ -1,4 +1,5 @@
 use fnscope_agent::{spill, Tool, ToolCall, ToolResult, ToolSpec};
+use fnscope_model::GOAL_FILE_PATH;
 use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::fs::File;
@@ -98,6 +99,11 @@ impl Tool for WriteFileTool {
         if path.is_empty() {
             return ToolResult::failed("path is required");
         }
+        if is_goal_file_path(path) {
+            return ToolResult::failed(
+                "GOAL.md is approval-only; call goal.proposeEdit and approve it in the GOAL.md inspector",
+            );
+        }
         let Some(target) = contained(&self.root, path) else {
             return ToolResult::failed(format!("path is outside the project: {path}"));
         };
@@ -180,6 +186,11 @@ impl Tool for PatchFileTool {
             .unwrap_or("");
         if path.is_empty() || find.is_empty() {
             return ToolResult::failed("path and find are required");
+        }
+        if is_goal_file_path(path) {
+            return ToolResult::failed(
+                "GOAL.md is approval-only; call goal.proposeEdit and approve it in the GOAL.md inspector",
+            );
         }
         let Some(target) = contained(&self.root, path) else {
             return ToolResult::failed(format!("path is outside the project: {path}"));
@@ -289,6 +300,22 @@ pub fn rescan(root: &Path, store: &Store) -> Result<usize, String> {
         .upsert_scanned_schemas(root, &report.schemas, &report.schema_links)
         .map_err(|error| error.to_string())?;
     Ok(graph.functions.len())
+}
+
+/// True when a workspace-relative path resolves to the approval-only goal file.
+pub(super) fn is_goal_file_path(path: &str) -> bool {
+    let normalized = path.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in normalized.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/").eq_ignore_ascii_case(GOAL_FILE_PATH)
 }
 
 /// Resolves `relative` under `root`, rejecting `..`, absolute escapes and symlink escapes.

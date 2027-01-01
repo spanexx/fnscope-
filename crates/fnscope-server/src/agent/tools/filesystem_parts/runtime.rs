@@ -353,4 +353,41 @@ mod tests {
         let _ = spill::remove_scope_dir(&scope);
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn write_and_patch_refuse_the_approval_owned_goal_file() {
+        let root = temp_root();
+        let store = std::sync::Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let writer = WriteFileTool::new(root.clone(), std::sync::Arc::clone(&store));
+        let blocked = writer.execute(&ToolCall {
+            id: "call-goal-write".to_owned(),
+            name: "workspace.write_file".to_owned(),
+            args: json!({
+                "path": ".agents/goals/GOAL.md",
+                "content": "# Goal\n\nchanged directly\n"
+            }),
+        });
+        assert!(!blocked.ok);
+        assert!(blocked.summary.contains("approval-only"), "{}", blocked.summary);
+        let goal_path = root.join(".agents/goals/GOAL.md");
+        assert!(!goal_path.exists(), "blocked write must not create GOAL.md");
+        fs::create_dir_all(goal_path.parent().expect("goal parent")).expect("goal dir");
+        fs::write(&goal_path, "# Goal\n\nlive text\n").expect("seed goal");
+        let patcher = PatchFileTool::new(root.clone(), store);
+        let blocked = patcher.execute(&ToolCall {
+            id: "call-goal-patch".to_owned(),
+            name: "workspace.patch_file".to_owned(),
+            args: json!({
+                "path": ".agents\\goals\\..\\goals\\GOAL.md",
+                "find": "live",
+                "replace": "changed"
+            }),
+        });
+        assert!(!blocked.ok);
+        assert_eq!(
+            fs::read_to_string(&goal_path).expect("goal file"),
+            "# Goal\n\nlive text\n"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 }

@@ -499,7 +499,7 @@ impl Tool for GoalTool {
                 ) {
                     Ok(Some(revision)) => ToolResult::done(
                         format!(
-                            "proposed goal revision {} for user approval",
+                            "proposed goal revision {} for approval in the GOAL.md inspector",
                             revision.revision
                         ),
                         json!({ "revision": revision }),

@@ -332,3 +332,85 @@ fn skills_include_builtin_and_support_custom_swap_and_delete() {
         .create_skill(&root, "fnscope-evil", "", "instructions")
         .is_err());
 }
+
+#[test]
+fn goal_proposals_and_approvals_show_in_source_control() {
+    let (_dir, store, root) = project_with_store("goal-source-control");
+    let goal = store
+        .create_goal(&root, "Ship orders", "Let customers order", Vec::new(), "")
+        .expect("create goal");
+    let proposal = store
+        .propose_goal_edit(
+            &root,
+            &goal.id,
+            None,
+            Some("Let customers order and pay"),
+            None,
+            "reformat goal",
+        )
+        .expect("propose")
+        .expect("revision");
+    let pending = store
+        .pending_goal_proposal_changes(&root, 50)
+        .expect("pending proposals");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, "goal");
+    assert!(pending[0].id.starts_with("goalproposal:"));
+    assert!(pending[0].reviewed_at.is_none());
+    assert!(pending[0]
+        .diff_text
+        .as_deref()
+        .unwrap_or("")
+        .contains("order and pay"));
+    let before = store
+        .list_source_control_artifacts(&root, 50)
+        .expect("artifacts before");
+    store
+        .approve_goal_edit(&root, &goal.id, proposal.revision)
+        .expect("approve")
+        .expect("approved goal");
+    assert!(store
+        .pending_goal_proposal_changes(&root, 50)
+        .expect("pending after approve")
+        .is_empty());
+    let after = store
+        .list_source_control_artifacts(&root, 50)
+        .expect("artifacts after");
+    assert_eq!(after.len(), before.len() + 1);
+    let approved_row = after
+        .iter()
+        .find(|row| row.kind == "goal" && row.change_kind == "modified" && row.source == "agent")
+        .expect("approved goal change recorded");
+    assert!(approved_row
+        .diff_text
+        .as_deref()
+        .unwrap_or("")
+        .contains("order and pay"));
+
+    let rejected = store
+        .propose_goal_edit(&root, &goal.id, None, Some("Never mind"), None, "reject me")
+        .expect("propose rejected")
+        .expect("revision");
+    assert_eq!(
+        store
+            .pending_goal_proposal_changes(&root, 50)
+            .expect("pending rejected")
+            .len(),
+        1
+    );
+    store
+        .reject_goal_edit(&root, &goal.id, rejected.revision)
+        .expect("reject")
+        .expect("rejected row");
+    assert!(store
+        .pending_goal_proposal_changes(&root, 50)
+        .expect("pending after reject")
+        .is_empty());
+    assert_eq!(
+        store
+            .list_source_control_artifacts(&root, 50)
+            .expect("artifacts after reject")
+            .len(),
+        after.len()
+    );
+}

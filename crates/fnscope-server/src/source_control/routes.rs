@@ -35,6 +35,7 @@ pub(crate) struct SourceControlArtifactView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) diff_text: Option<String>,
     pub(crate) source: String,
+    pub(crate) pending_approval: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reviewed_at: Option<String>,
     pub(crate) created_at: String,
@@ -71,7 +72,15 @@ pub(crate) async fn scoped_source_control(
         let root_path = Path::new(&root);
         let (events, mut changes) = store.list_project_changes(root_path, false, limit)?;
         changes.truncate(limit);
-        let artifacts = store.list_source_control_artifacts(root_path, limit)?;
+        let mut artifacts = store.list_source_control_artifacts(root_path, limit)?;
+        artifacts.extend(store.pending_goal_proposal_changes(root_path, limit)?);
+        artifacts.sort_by(|left, right| {
+            right
+                .created_at
+                .cmp(&left.created_at)
+                .then_with(|| right.id.cmp(&left.id))
+        });
+        artifacts.truncate(limit);
         Ok::<_, anyhow::Error>((events, changes, artifacts))
     })
     .await;
@@ -138,6 +147,7 @@ pub(crate) async fn scoped_source_control(
                     subtitle: artifact.subtitle,
                     diff_text: artifact.diff_text,
                     source: artifact.source,
+                    pending_approval: artifact.id.starts_with("goalproposal:"),
                     reviewed_at: artifact.reviewed_at,
                     created_at: artifact.created_at,
                 })
