@@ -372,7 +372,7 @@ export default function AssistantHeader({
                 Sessions ({orderedSessions.length})
               </div>
               {orderedSessions.length ? (
-                <ul className="mt-1 max-h-[196px] overflow-y-auto overscroll-contain" aria-label="Sessions">
+                <ul className="mt-1 max-h-[196px] overflow-y-auto" aria-label="Sessions">
                   {orderedSessions.map((row) => {
                     const active = viewingSessionId
                       ? row.id === viewingSessionId

@@ -331,7 +331,7 @@ export default function LiveOperatorHud({
           {hasUpperContent ? (
             <div
               data-live-operator-content
-              className="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain"
+              className="flex min-h-0 flex-col gap-2 overflow-y-auto"
             >
               {hasFloat ? (
                 <HudReplySurface

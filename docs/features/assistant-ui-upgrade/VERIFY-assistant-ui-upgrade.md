@@ -136,3 +136,16 @@ deleted peer draft (real dangling draft edge).
   persistence.
 - Not yet run in this worktree: UI tests, `ui/build.sh`, `check-modularity.sh`,
   `check-culture.sh` and browser/desktop surface checks; orchestrator verifies them.
+
+## 2027-01-01 — assistant nested scroll chaining
+
+- Removed `overscroll-contain` from all Assistant thread/panel nested scrollers (`code.run`
+  input/result/logs/raw JSON, thought detail, permission preview, terminal digest/tail, shell
+  output/live tail, file diffs, orchestrator tool output, Live Operator parts/reply/HUD, Tasks
+  sticker, session list and side rail) so wheel/trackpad scrolling chains to the parent thread
+  by default; `BlueprintIssuesModal` body keeps containment as the documented modal-overlay
+  exception.
+- Focused source/render assertions added in `ui/scripts/test-lib.mjs`; audit found no wheel
+  listeners, no scroll-handler `preventDefault`/`stopPropagation`, no thread/step focus trap
+  (only the Blueprint Issues modal uses `useFocusTrap`) and no global overscroll rule in
+  `ui/src/input.css` or shared viewers. Full gates/surface rebuild pending orchestrator.

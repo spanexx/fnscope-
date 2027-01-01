@@ -139,6 +139,19 @@ Add the server-owned Blueprint inspection model, the centered Blueprint Issues m
    hidden scrollbar on very short viewports. Narrow: sticker bar at the top of the panel (no
    overlap with transcript); docked edge stickers stay on the divider beside the panel.
 
+### 6. Scroll chaining
+
+Nested scrollable blocks inside the Assistant thread/panel (thought detail, `code.run`
+input/result/logs/raw JSON, tool observations, shell output/live tail, file diffs, orchestrator
+cards, Live Operator thread/tasks/HUD, Tasks sticker, session list and side rail) never trap
+wheel/trackpad input at their top/bottom boundary: scrolling immediately continues on the
+parent Assistant thread without moving the pointer or losing focus, including while a block is
+hovered or focused and when a block is too short to overflow. These scrollers use
+`overflow-auto`/`overflow-y-auto` with the default `overscroll-behavior: auto` (no
+`overscroll-contain`) and no wheel handlers that call `preventDefault`/`stopPropagation`.
+The Blueprint Issues modal body is the single intentional exception: as a modal overlay it
+keeps `overscroll-contain` so scrolling its issue list never moves the panel behind the dialog.
+
 ## Interfaces (UI)
 
 ```ts
@@ -191,8 +204,9 @@ export function issueTargetLabel(issue: BlueprintIssue): string;
 - UI (`ui/scripts/test-lib.mjs`): pure helpers above (durations, verb normalization, diff/token
   LCS, test/shell/search parsers, file badges/new-file detection, headers, inspection
   normalizer/filters/counts), source invariants (header popover, modal a11y/busy close guard,
-  no green routine check, sticker rail classes, reduced motion, composer max-width CSS),
-  API route + normalizer tests.
+  no green routine check, sticker rail classes, reduced motion, composer max-width CSS,
+  nested assistant scroll blocks chain wheel/trackpad input with no wheel listeners and only
+  the Blueprint Issues modal retaining `overscroll-contain`), API route + normalizer tests.
 - Rust: `fnscope-core` inspect builder (five checks, patches, determinism, counts);
   `fnscope-store` schema 30 migration + anchor/author_kind round trip + annotation note
   creation; `fnscope-server` opencode native observation enrichment/labels, inspect/fix/

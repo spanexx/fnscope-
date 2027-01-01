@@ -135,3 +135,25 @@ branch `feature/assistant-ui-upgrade`, base `main` `566f4b7`.
   `AssistantPanel.tsx`.
 - Source/unit assertions added in `ui/scripts/test-lib.mjs`; orchestrator verifies UI tests,
   build, modularity/culture and surface gates.
+
+## 2027-01-01 — assistant nested scroll chaining
+
+- Removed `overscroll-contain` from every nested scroller in the Assistant thread/panel:
+  `CodeRunCard.tsx` (input/result/logs/raw JSON), `AssistantStream.tsx` (thought detail,
+  permission preview, terminal digest/tail), `ShellLiveTail.tsx` (final + live tails),
+  `StreamFileCards.tsx` (unified diff), `OrchestratorCards.tsx` (tool observation output),
+  `LiveOperatorParts.tsx` (HUD live tasks), `LiveOperatorReply.tsx` (thread + tasks dropdown),
+  `LiveOperatorHud.tsx` (expanded content), `TasksSticker.tsx` (task list),
+  `AssistantHeader.tsx` (sessions list) and `AssistantSideRail.tsx` (rail + `RailScroll`).
+  Browser-default `overscroll-behavior: auto` now chains wheel/trackpad scrolling to the parent
+  thread at each block's edge, while short/non-overflowing blocks keep plain `overflow-auto`.
+- Audited `ui/src/input.css` and shared viewers (`CodeBlock.tsx`, `FileMarkdownPreview.tsx`,
+  `JsonExplorer.tsx`): none sets a global overscroll barrier; no `onWheel`/`wheel` listeners or
+  scroll-handler `preventDefault`/`stopPropagation` were found in `ui/src/assistant/**`, and the
+  thread/step blocks add no focus trap (only the existing Blueprint Issues modal uses
+  `useFocusTrap`).
+- Intentionally retained: `BlueprintIssuesModal.tsx` body keeps `overscroll-contain` as the
+  modal overlay exception so scrolling its issue list never moves the panel behind the dialog.
+- Added focused source/render assertions in `ui/scripts/test-lib.mjs`
+  (`assistant nested scroll blocks chain wheel scrolling to the thread` plus a `CodeRunCard`
+  render class check). Full gates and surface verification are pending the orchestrator.

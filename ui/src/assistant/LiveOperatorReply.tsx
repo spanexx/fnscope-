@@ -68,7 +68,7 @@ export function HudReplySurface({
         <ol
           data-live-thread
           aria-label="Recent conversation"
-          className="flex max-h-[240px] flex-col gap-2 overflow-y-auto overscroll-contain pr-1"
+          className="flex max-h-[240px] flex-col gap-2 overflow-y-auto pr-1"
         >
           {thread.map((turn) => (
             <li
@@ -156,7 +156,7 @@ export function HudReplySurface({
         <div
           id="live-operator-tasks"
           data-live-tasks-dropdown
-          className="mt-2 max-h-[200px] overflow-y-auto overscroll-contain rounded-lg border border-line/70 bg-bg/55 p-2"
+          className="mt-2 max-h-[200px] overflow-y-auto rounded-lg border border-line/70 bg-bg/55 p-2"
         >
           <ul aria-label="Live tasks" className="space-y-0.5">
             {tasks.map((task) => (

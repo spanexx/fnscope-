@@ -286,7 +286,7 @@ export function OrchestratorToolCard({ step }: { step: ScopeEventStep }) {
             ) : null}
           </span>
         </summary>
-        <pre className="mt-1.5 max-h-44 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/70 pl-2 font-mono text-[10.5px] leading-4 text-muted">
+        <pre className="mt-1.5 max-h-44 overflow-auto whitespace-pre-wrap break-words border-l border-line/70 pl-2 font-mono text-[10.5px] leading-4 text-muted">
           {step.output || step.detail || 'No output yet.'}
         </pre>
       </details>

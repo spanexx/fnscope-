@@ -68,7 +68,7 @@ export function HudPeekCard({ ticker }: { ticker: LiveStatus }) {
         </span>
       </div>
       {ticker.tasks.length ? (
-        <ul aria-label="Live tasks" className="mb-1.5 max-h-40 space-y-0.5 overflow-y-auto overscroll-contain">
+        <ul aria-label="Live tasks" className="mb-1.5 max-h-40 space-y-0.5 overflow-y-auto">
           {ticker.tasks.map((task) => (
             <PeekTask key={task.id} task={task} />
           ))}

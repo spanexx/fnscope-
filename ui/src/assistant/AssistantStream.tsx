@@ -148,7 +148,7 @@ function ThoughtRow({ step, nowMs }: { step: ScopeEventStep; nowMs: number }) {
           </summary>
           <div
             data-thought-scroll={working ? 'working' : undefined}
-            className="mt-0.5 max-h-80 overflow-y-auto overscroll-contain pb-1"
+            className="mt-0.5 max-h-80 overflow-y-auto pb-1"
           >
             <p
               data-thought-text={working ? 'streaming' : 'frozen'}
@@ -644,7 +644,7 @@ function PermissionCard({
       {step.detail ? (
         <pre
           data-permission-preview
-          className="mt-1 max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded bg-bg/70 px-1.5 py-1 font-mono text-[11px] leading-4 text-ink"
+          className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-bg/70 px-1.5 py-1 font-mono text-[11px] leading-4 text-ink"
         >
           {step.detail}
         </pre>
@@ -1009,7 +1009,7 @@ export default function AssistantScopeStream({
                           {terminalResult.digest ? (
                             <pre
                               data-terminal-part="digest"
-                              className="max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[11.5px] leading-4 text-muted"
+                              className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-4 text-muted"
                             >
                               {terminalResult.digest}
                             </pre>
@@ -1017,7 +1017,7 @@ export default function AssistantScopeStream({
                           {terminalResult.tail ? (
                             <pre
                               data-terminal-part="tail"
-                              className={`max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[11.5px] leading-4 text-muted ${
+                              className={`max-h-32 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-4 text-muted ${
                                 terminalResult.digest ? 'mt-1 border-t border-line/60 pt-1' : ''
                               }`}
                             >

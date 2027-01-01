@@ -71,7 +71,7 @@ export default function CodeRunCard({
             </div>
             <pre
               data-code-run-input
-              className="max-h-44 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/70 pl-2 font-mono text-[10.5px] leading-4 text-muted"
+              className="max-h-44 overflow-auto whitespace-pre-wrap break-words border-l border-line/70 pl-2 font-mono text-[10.5px] leading-4 text-muted"
             >
               {step.input || '(script not captured)'}
             </pre>
@@ -104,7 +104,7 @@ export default function CodeRunCard({
             </div>
             <pre
               data-code-run-result
-              className={`max-h-44 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l pl-2 font-mono text-[10.5px] leading-4 ${
+              className={`max-h-44 overflow-auto whitespace-pre-wrap break-words border-l pl-2 font-mono text-[10.5px] leading-4 ${
                 failed ? 'border-err/70 text-err' : 'border-line/70 text-muted'
               }`}
             >
@@ -116,7 +116,7 @@ export default function CodeRunCard({
               <div className="mb-0.5 font-mono text-[9.5px] uppercase tracking-[0.08em] text-faint">
                 Logs
               </div>
-              <pre className="max-h-32 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/70 pl-2 font-mono text-[10.5px] leading-4 text-muted">
+              <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words border-l border-line/70 pl-2 font-mono text-[10.5px] leading-4 text-muted">
                 {stdout}
               </pre>
             </section>
@@ -124,7 +124,7 @@ export default function CodeRunCard({
           {step.output ? (
             <details className="text-[10px] text-faint">
               <summary className="cursor-pointer select-none">Raw JSON</summary>
-              <pre className="mt-1 max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10px] leading-4">
+              <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-4">
                 {step.output}
               </pre>
             </details>
