@@ -12,6 +12,7 @@ pub struct SessionWaitRecord {
     pub id: String,
     pub project_scope_id: String,
     pub assistant_session_id: String,
+    pub owner_key: String,
     pub turn_id: String,
     pub wait_kind: String,
     pub predicate_json: String,
@@ -28,6 +29,7 @@ pub struct AskUserQuestionRecord {
     pub id: String,
     pub project_scope_id: String,
     pub assistant_session_id: String,
+    pub owner_key: String,
     pub turn_id: String,
     pub question_json: String,
     pub status: String,
@@ -69,14 +71,15 @@ fn map_wait(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionWaitRecord> {
         id: row.get(0)?,
         project_scope_id: row.get(1)?,
         assistant_session_id: row.get(2)?,
-        turn_id: row.get(3)?,
-        wait_kind: row.get(4)?,
-        predicate_json: row.get(5)?,
-        status: row.get(6)?,
-        wake_payload_json: row.get(7)?,
-        due_at: row.get(8)?,
-        created_at: row.get(9)?,
-        updated_at: row.get(10)?,
+        owner_key: row.get(3)?,
+        turn_id: row.get(4)?,
+        wait_kind: row.get(5)?,
+        predicate_json: row.get(6)?,
+        status: row.get(7)?,
+        wake_payload_json: row.get(8)?,
+        due_at: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
     })
 }
 
@@ -110,15 +113,17 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         let predicate_json = predicate.to_string();
         let connection = self.lock();
+        let owner_key = session_owner_key_in(&connection, assistant_session_id)?;
         connection.execute(
             "INSERT INTO session_waits
-                 (id, project_scope_id, assistant_session_id, turn_id, wait_kind,
+                 (id, project_scope_id, assistant_session_id, owner_key, turn_id, wait_kind,
                   predicate_json, status, due_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7, ?8, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'waiting', ?8, ?9, ?9)",
             params![
                 &id,
                 project_scope_id,
                 assistant_session_id,
+                &owner_key,
                 turn_id,
                 wait_kind,
                 &predicate_json,
@@ -130,6 +135,7 @@ impl Store {
             id,
             project_scope_id: project_scope_id.to_owned(),
             assistant_session_id: assistant_session_id.to_owned(),
+            owner_key,
             turn_id: turn_id.to_owned(),
             wait_kind: wait_kind.to_owned(),
             predicate_json,
@@ -145,7 +151,7 @@ impl Store {
     pub fn list_session_waits(&self, status: &str) -> Result<Vec<SessionWaitRecord>> {
         let connection = self.lock();
         let mut statement = connection.prepare(
-            "SELECT id, project_scope_id, assistant_session_id, turn_id, wait_kind,
+            "SELECT id, project_scope_id, assistant_session_id, owner_key, turn_id, wait_kind,
                     predicate_json, status, wake_payload_json, due_at, created_at, updated_at
              FROM session_waits WHERE status = ?1 ORDER BY created_at ASC, id ASC",
         )?;
@@ -162,7 +168,7 @@ impl Store {
         let connection = self.lock();
         Ok(connection
             .query_row(
-                "SELECT id, project_scope_id, assistant_session_id, turn_id, wait_kind,
+                "SELECT id, project_scope_id, assistant_session_id, owner_key, turn_id, wait_kind,
                         predicate_json, status, wake_payload_json, due_at, created_at, updated_at
                  FROM session_waits WHERE id = ?1",
                 [id],
@@ -331,3 +337,7 @@ impl Store {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "target_session_tests.rs"]
+mod target_session_tests;

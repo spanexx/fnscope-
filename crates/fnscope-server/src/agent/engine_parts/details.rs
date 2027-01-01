@@ -96,6 +96,11 @@ pub(super) fn drive_external_adapter(
         }
         tail.join("\n")
     });
+    let subagent_mode = if engine.manifest.capabilities.subagents {
+        crate::agent::guidance::SubagentMode::Native
+    } else {
+        crate::agent::guidance::SubagentMode::None
+    };
     let request = json!({
         "type": "turn",
         "protocol": EXTERNAL_PROTOCOL,
@@ -106,7 +111,12 @@ pub(super) fn drive_external_adapter(
         "projectScopeId": input.project_scope_id,
         "question": input.question,
         "context": input.context,
-        "system": crate::agent::guidance::native_guidance(&input.mode),
+        "image": input.image,
+        "system": crate::agent::guidance::native_guidance_for_engine(
+            &input.mode,
+            subagent_mode,
+            crate::agent::guidance::ToolMode::from_setting(tool_transport),
+        ),
         "mode": input.mode,
         "access": input.access,
         "root": input.root.to_string_lossy(),
@@ -371,7 +381,7 @@ impl EngineDriver for BuiltinDriver {
                 ui_tools: true,
                 images: true,
                 resume: true,
-                subagents: false,
+                subagents: true,
                 read_only: true,
             },
         }

@@ -1,0 +1,82 @@
+Status: Locked
+Date: 2027-01-02
+Decisions by: agent (delegated by user, 2027-01-02)
+Pack: orchestrator-wave1
+Scope: Wave 1 foundation — naming/mode alignment, no automatic startup resume, schema 39 clock/receipts ledger, engine capability/image/guidance parity, wait/question target-session metadata
+
+SOURCE
+User prompt: grounded Wave 1 brief after the orchestrator-master-spec grounding pass.
+Hard user decision: "go with no automatic resume for any suspended turn on startup - only surface
+a checkpointed suspended state with explicit Resume / Discard actions."
+Housekeeping locks: Global Orchestrator is the system-wide coordinator; the per-project main
+assistant is Project Conductor; Era B accessibility uses per-app allow/deny lists; ui/src/vision/
+capture.ts is DOM/UI-only capture, not OS screen capture.
+Scope: stop silent auto-resume; add append-only work receipts and scope/global cadence counters;
+expose a read-only clock/delta helper for prompts and tools; align capabilities.subagents,
+guidance, images and external fnscope-agent-v1 sub-agent parity; add target-session metadata
+(session_id/owner_key) to wait and question records without breaking main compatibility.
+Out of scope: daemon/service installers and auth transport, global skill promotion UI, worker
+registry/leases, OS screen capture or mouse/keyboard injection.
+
+DECISIONS
+
+D1. Startup never auto-resumes suspended turns.
+A: [agent decision] remove spawn_auto_resume/plan_resumes from router startup; keep durable
+request checkpoints and explicit GET .../turns/suspended, POST .../turns/{id}/resume and
+POST .../turns/{id}/discard routes; keep bounded in-process OpenCode sidecar retry only while
+the same process is alive.
+WHY: after a crash, mutating vs read-only intent is unprovable; automatic replay can execute
+stale side effects or burn tokens; explicit Resume/Discard preserves human takeover.
+SOURCE: user decision; agent/recovery.rs; tests/part26.rs; assistant-orchestrator-kernel D2.
+
+D2. Canonical naming is Global Orchestrator vs Project Conductor; modes are plan|build.
+A: [agent decision] record the vocabulary lock in docs/orchestrator-master-spec.md and contract
+section 68; rename prompts/comments/main session label to Project Conductor; reject legacy
+orchestrator mode in new compaction scope scaffolding (reads as build).
+WHY: removes ambiguity between the future system-wide service and the existing per-project main
+session; prevents a third mode value drifting from the locked plan|build HTTP surface.
+SOURCE: user housekeeping lock; guidance.rs; assistant_helpers.rs; agent/mode.rs.
+
+D3. Schema 39 adds work_receipts and cadence_counters plus wait/question owner_key metadata.
+A: [agent decision] append-only work_receipts for last_edit/last_test_pass/last_watcher_nudge/
+last_user_input/last_worker_run with scope key (empty = global); cadence_counters keyed by
+(scope_key, counter_key); Store append/list/clock snapshot APIs; session_waits.owner_key and
+ask_user_questions.owner_key backfilled from assistant_sessions (default main).
+WHY: gives Wave 2+ prompts/tools a durable read-only temporal view and budget ledger without a
+daemon; explicit target-session metadata prepares Wave 4 routing without breaking existing
+assistant_session_id callers.
+SOURCE: user Wave 1 brief; schema.sql schema 38; store durability/orchestrator_threads modules.
+
+D4. Clock ledger hooks are best-effort and read-only query is side-effect free.
+A: [agent decision] record receipts from human input, workspace write/patch, watcher nudge or
+continue verdict, durable worker turn completion, and passing test-like terminal commands;
+expose a low-priority clock prompt section plus clock.get tool; snapshot reads only and never
+writes counters.
+WHY: real producers make the ledger useful immediately; best-effort writes avoid failing a
+turn/edit on ledger errors; read-only snapshot keeps prompt/tool queries safe.
+SOURCE: user Wave 1 brief; prompt assembler and assistant_context seam.
+
+D5. Engine capabilities match actual exposed tools; guidance is mode/capability-specific.
+A: [agent decision] built-in capabilities.subagents=true; add guidance SubagentMode
+(None/FnscopeTools/Native), conductor_rules and shared_rules; prompt_assembler emits shared
+rules and conductor rules for built-in; OpenCode uses Native; external adapters use Native only
+when manifest declares subagents; external durable agent.spawn parity is deferred and documented
+as guidance/capability-only in Wave 1.
+WHY: descriptors and prompts must not advertise capabilities the engine cannot call; OpenCode
+and external engines have native delegation rather than fnscope durable tools.
+SOURCE: user Wave 1 brief; engine_parts helpers/details; guidance.rs; opencode.rs.
+
+D6. Image support is capability-enforced before archiving.
+A: [agent decision] reject an image request (HTTP 400) before archiving when the active engine
+descriptor has capabilities.images=false; external fnscope-agent-v1 turn requests gain an image
+field (data URL or null) for adapters declaring images=true; built-in keeps vision-model check.
+WHY: prevents engine-boundary failures after turns are archived; documents the real transport
+for external adapters; OpenCode remains explicit images=false.
+SOURCE: user Wave 1 brief; assistant_entry.rs; engine_parts details.rs; lib.rs.
+
+NON-GOALS (Wave 1)
+- No daemon/service installer or authentication token transport (Wave 2).
+- No global skill store, promotion UI or worker registry/leases (Waves 3-4).
+- No OS screen capture, input injection or accessibility automation (Wave 6).
+- No durable external adapter child-session rows in this wave; only the guidance/capability
+  parity contract and request fields are added.

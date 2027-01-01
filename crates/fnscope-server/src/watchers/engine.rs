@@ -112,6 +112,7 @@ pub(super) fn run_watcher_engine(
                 access: "limited".to_owned(),
                 question: input.question,
                 context: format!("{}\n\n{}", input.context, input.standing),
+                image: None,
                 cancel: cancel.clone(),
                 tool_transport: None,
                 engine: &engine,

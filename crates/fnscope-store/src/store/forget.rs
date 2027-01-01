@@ -102,6 +102,7 @@ impl Store {
             "ask_user_questions",
             "subagent_messages",
             "repl_snapshots",
+            "work_receipts",
         ] {
             transaction.execute(
                 &format!(
@@ -110,6 +111,10 @@ impl Store {
                 params![&key, &scope_id],
             )?;
         }
+        transaction.execute(
+            "DELETE FROM cadence_counters WHERE scope_key = ?1 OR scope_key = ?2",
+            params![&key, &scope_id],
+        )?;
         transaction.execute(
             "DELETE FROM assistant_compactions
              WHERE assistant_session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",

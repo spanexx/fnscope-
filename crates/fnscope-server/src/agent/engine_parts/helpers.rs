@@ -196,7 +196,7 @@ impl EngineRegistry {
                     ui_tools: true,
                     images: true,
                     resume: true,
-                    subagents: false,
+                    subagents: true,
                     read_only: true,
                 },
             },
@@ -364,6 +364,8 @@ pub struct ExternalTurnInput<'a> {
     pub question: String,
     /// Rendered project context.
     pub context: String,
+    /// Optional viewport image data URL when the declared engine supports images.
+    pub image: Option<String>,
     /// Cooperative cancel flag.
     pub cancel: fnscope_agent::CancelToken,
     /// Transport used for the comparison arm (`mcp` or `cli`); defaults to `mcp`.

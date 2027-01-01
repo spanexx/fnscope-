@@ -7,6 +7,7 @@
 use crate::terminal::session::{CreateRequest, Session, SessionStatus};
 use crate::terminal::SessionRegistry;
 use fnscope_agent::{spill, Tool, ToolCall, ToolResult, ToolSpec};
+use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +34,7 @@ pub struct TerminalRunTool {
     root: PathBuf,
     terminal: Arc<SessionRegistry>,
     scope_id: Option<String>,
+    store: Option<Arc<Store>>,
 }
 
 impl TerminalRunTool {
@@ -42,6 +44,7 @@ impl TerminalRunTool {
             root: root.into(),
             terminal,
             scope_id: None,
+            store: None,
         }
     }
 
@@ -49,6 +52,22 @@ impl TerminalRunTool {
     pub fn with_scope(mut self, scope_id: impl Into<String>) -> Self {
         self.scope_id = Some(scope_id.into());
         self
+    }
+
+    /// Enables the best-effort `last_test_pass` work receipt.
+    pub fn with_store(mut self, store: Arc<Store>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Records a passing test-like command for the clock ledger.
+    fn record_pass(&self, command: &str, shell_id: &str, exit_code: Option<i32>) {
+        if exit_code != Some(0) {
+            return;
+        }
+        if let Some(store) = self.store.as_ref() {
+            crate::agent::clock_hooks::record_test_pass(store, &self.root, command, shell_id);
+        }
     }
 
     /// Builds the output fields, spilling the complete cleaned output when oversized.
@@ -179,6 +198,7 @@ impl TerminalRunTool {
             Some(code) => format!("shell {target} finished `{command_text}` with exit {code}"),
             None => format!("wrote `{command_text}` to shell {target}"),
         };
+        self.record_pass(command_text, target, exit_code);
         if exit_code.is_some_and(|code| code != 0) {
             ToolResult::failed_with(summary, data)
         } else {
@@ -217,6 +237,7 @@ impl TerminalRunTool {
                 );
             }
         }
+        self.record_pass(command_text, session_id, exit_code);
         match exit_code {
             Some(code) if code != 0 => ToolResult::failed_with(
                 format!("shell {session_id} exited {code} for `{command_text}` in {duration_ms}ms"),
@@ -382,6 +403,7 @@ impl Tool for TerminalRunTool {
                 json!(session.digest(command_text, exit_code, duration_ms)),
             );
         }
+        self.record_pass(command_text, &view.id, Some(exit_code));
         if exit_code == 0 {
             ToolResult::done(summary, data)
         } else {

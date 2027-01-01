@@ -106,9 +106,9 @@ pub struct WatcherRun {
 pub enum WatcherTrigger {
     /// The human pressed Run check.
     Manual,
-    /// The orchestrator turn sealed clean with this final reply.
+    /// The Project Conductor turn sealed clean with this final reply.
     FinalSeal {
-        /// Final orchestrator answer, passed as bounded untrusted context.
+        /// Final Project Conductor answer, passed as bounded untrusted context.
         answer: String,
     },
     /// A direct human message in the watcher's own read-only session.

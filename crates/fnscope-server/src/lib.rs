@@ -141,7 +141,7 @@ async fn answer_in_scope_with_turn(
     let Some(scope) = state.registry.scope(scope_id) else {
         return unknown_scope(scope_id);
     };
-    // A sub-agent (or watcher) session is read-only: only the orchestrator may steer it.
+    // A sub-agent (or watcher) session is read-only: only the Project Conductor may steer it.
     if let Some(target) = request
         .target_session_id
         .as_deref()
@@ -156,7 +156,7 @@ async fn answer_in_scope_with_turn(
                 return assistant_error(
                     StatusCode::FORBIDDEN,
                     format!(
-                        "session {target} is read-only ({}); message the orchestrator to steer it",
+                        "session {target} is read-only ({}); message the Project Conductor to steer it",
                         session.interaction_mode
                     ),
                 )
@@ -292,7 +292,7 @@ async fn answer_in_scope_with_turn(
     }
     let image = match request.image.as_deref() {
         Some(raw) => {
-            if !vision {
+            if !vision && active_engine == "builtin" {
                 return assistant_error(
                     StatusCode::BAD_REQUEST,
                     format!("the configured model '{model}' does not accept images"),
@@ -553,16 +553,6 @@ async fn answer_in_scope_with_turn(
                 state.runs.register(&run_root, &run_scope, cancel.clone());
             }
             if active_engine == "opencode" {
-                if image.is_some() {
-                    if !run_root.is_empty() {
-                        state.runs.end(&run_root, &run_scope, &cancel);
-                    }
-                    return assistant_error(
-                        StatusCode::BAD_REQUEST,
-                        "image attachments are not supported by the OpenCode sidecar runtime yet"
-                            .to_owned(),
-                    );
-                }
                 let sidecar_context = agent_context.clone();
                 let root = if run_root.is_empty() {
                     scope.scan_root.clone()
@@ -654,17 +644,6 @@ async fn answer_in_scope_with_turn(
                         format!("agent engine `{active_engine}` is not registered"),
                     );
                 };
-                if image.is_some() {
-                    if !run_root.is_empty() {
-                        state.runs.end(&run_root, &run_scope, &cancel);
-                    }
-                    return assistant_error(
-                        StatusCode::BAD_REQUEST,
-                        format!(
-                            "image attachments are not supported by agent engine `{active_engine}` yet"
-                        ),
-                    );
-                }
                 let engine_context = agent_context.clone();
                 let root = if run_root.is_empty() {
                     scope.scan_root.clone()
@@ -695,6 +674,7 @@ async fn answer_in_scope_with_turn(
                         access: access_for_engine,
                         question: question_for_engine,
                         context: engine_context,
+                        image: image.clone(),
                         cancel: cancel_for_engine,
                         tool_transport: None,
                         engine: &engine,

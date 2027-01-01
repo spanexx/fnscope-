@@ -100,6 +100,20 @@ mod tests {
             .map(|engine| engine.id.as_str())
             .collect();
         assert_eq!(ids, vec!["builtin", "opencode", "codex"]);
+        let builtin = list
+            .engines
+            .iter()
+            .find(|engine| engine.id == "builtin")
+            .expect("builtin descriptor");
+        assert!(builtin.capabilities.subagents);
+        assert!(builtin.capabilities.images);
+        let opencode = list
+            .engines
+            .iter()
+            .find(|engine| engine.id == "opencode")
+            .expect("opencode descriptor");
+        assert!(opencode.capabilities.subagents);
+        assert!(!opencode.capabilities.images);
         let codex = list
             .engines
             .iter()
@@ -164,6 +178,10 @@ case "$line" in
   *) printf '%s\n' '{"type":"error","message":"missing allowedTools"}'; exit 0;;
 esac
 case "$line" in
+  *'"image":null'*) ;;
+  *) printf '%s\n' '{"type":"error","message":"missing image field"}'; exit 0;;
+esac
+case "$line" in
   *'"parentActionId":null'*'"parentSessionId":null'*'"readOnly":false'*) ;;
   *) printf '%s\n' '{"type":"error","message":"missing watcher policy fields"}'; exit 0;;
 esac
@@ -218,6 +236,7 @@ printf '%s\n' '{"type":"final","content":"external done"}'
                 access: "full".to_owned(),
                 question: "do it".to_owned(),
                 context: String::new(),
+                image: None,
                 cancel: fnscope_agent::CancelToken::new(),
                 tool_transport: None,
                 engine: &engine,

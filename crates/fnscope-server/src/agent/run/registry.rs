@@ -122,7 +122,9 @@ pub(crate) fn build_registry_with_code(
         )));
         registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
         registry.register(Box::new(
-            TerminalRunTool::new(root.to_path_buf(), Arc::clone(terminal)).with_scope(scope_id),
+            TerminalRunTool::new(root.to_path_buf(), Arc::clone(terminal))
+                .with_scope(scope_id)
+                .with_store(Arc::clone(store)),
         ));
         registry.register(Box::new(UpsertSchemaTool::new(
             root.to_path_buf(),

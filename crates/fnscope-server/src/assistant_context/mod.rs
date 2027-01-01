@@ -11,6 +11,7 @@ mod assemble;
 mod assemble_tests;
 mod breadcrumbs;
 mod budget;
+mod clock;
 #[cfg(test)]
 mod fixtures;
 mod function;

@@ -201,38 +201,84 @@ pub fn runtime_rules(tool_mode: ToolMode) -> String {
     out
 }
 
-/// Orchestrator guidance: delegate only when the engine can spawn sub-agents.
-fn orchestrator_rules(subagents: bool) -> &'static str {
-    if subagents {
-        "\n\nOrchestrator rules:\n\
+/// Shared fnscope runtime rules for prompts that do not use the MCP/CLI interface block.
+pub fn shared_rules() -> &'static str {
+    SHARED_RULES
+}
+
+/// How a turn's engine exposes delegation for the Project Conductor (main session).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubagentMode {
+    /// The engine exposes no sub-agent spawning; work sequentially.
+    None,
+    /// fnscope's durable `agent.spawn/send/inspect/compact/close` tools are registered.
+    FnscopeTools,
+    /// The engine owns native delegation (OpenCode or an external adapter that declared it).
+    Native,
+}
+
+/// Project Conductor guidance: delegate only through the engine's actual sub-agent surface.
+pub fn conductor_rules(mode: SubagentMode) -> &'static str {
+    match mode {
+        SubagentMode::FnscopeTools => {
+            "\n\nProject Conductor rules:\n\
 - Direct path: tiny jobs stay yours; do not spawn a sub-agent for them.\n\
-- Orchestrator path: split multi-part work into bounded slices, delegate independent slices to \
+- Delegation path: split multi-part work into bounded slices, delegate independent slices to \
 sub-agents, and verify each result against Goal/Plan.\n\
 - Sub-agents: `agent.spawn/send/inspect/compact/close`; waits: `wait.for`; questions: \
 `question.ask`."
-    } else {
-        "\n\nOrchestrator rules:\n\
+        }
+        SubagentMode::Native => {
+            "\n\nProject Conductor rules:\n\
+- Direct path: tiny jobs stay yours; do not spawn a sub-agent for them.\n\
+- Delegation path: split multi-part work into bounded slices and use this engine's native \
+sub-agent tools; fnscope's durable `agent.spawn` tools are not exposed to this engine.\n\
+- Waits: `wait.for`; questions: `question.ask`."
+        }
+        SubagentMode::None => {
+            "\n\nProject Conductor rules:\n\
 - This engine has no sub-agent spawning. Work sequentially, one slice at a time; never \
-mention or call a spawn tool."
+mention or call a spawn tool.\n\
+- Waits: `wait.for`; questions: `question.ask`."
+        }
     }
 }
 
 /// Builds the complete system guidance for one turn mode (`plan` or `build`).
 pub fn native_guidance(mode: &str) -> String {
-    native_guidance_with(mode, false)
+    native_guidance_for_engine(mode, SubagentMode::None, ToolMode::Mcp)
 }
 
-/// Builds guidance for one mode with the engine's sub-agent capability (MCP transport).
+/// Builds guidance for one mode with the legacy boolean sub-agent capability (MCP transport).
 pub fn native_guidance_with(mode: &str, subagents: bool) -> String {
-    native_guidance_for(mode, subagents, ToolMode::Mcp)
+    let subagent_mode = if subagents {
+        SubagentMode::FnscopeTools
+    } else {
+        SubagentMode::None
+    };
+    native_guidance_for_engine(mode, subagent_mode, ToolMode::Mcp)
 }
 
 /// Builds the complete system guidance for one turn mode and tool interface.
 pub fn native_guidance_for(mode: &str, subagents: bool, tool_mode: ToolMode) -> String {
+    let subagent_mode = if subagents {
+        SubagentMode::FnscopeTools
+    } else {
+        SubagentMode::None
+    };
+    native_guidance_for_engine(mode, subagent_mode, tool_mode)
+}
+
+/// Builds guidance for one mode with an explicit engine sub-agent surface.
+pub fn native_guidance_for_engine(
+    mode: &str,
+    subagent_mode: SubagentMode,
+    tool_mode: ToolMode,
+) -> String {
     let mut out = String::from(crate::assistant::system_prompt());
     out.push_str("\n\n");
     out.push_str(&runtime_rules(tool_mode));
-    out.push_str(orchestrator_rules(subagents));
+    out.push_str(conductor_rules(subagent_mode));
     if crate::agent::mode::is_plan_mode(mode) {
         out.push_str(
             "\n\nMode: plan. Inspect, explain and plan only. Do not edit files, mutate \
@@ -250,187 +296,5 @@ informed with grouped progress updates.",
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_guidance_includes_shared_rules_and_mode() {
-        let build = native_guidance("build");
-        assert!(build.starts_with(crate::assistant::system_prompt()));
-        assert!(build.contains("blueprint.upsertDraft"));
-        assert!(build.contains("`kind`"));
-        assert!(build.contains("workspace.invokeFn"));
-        assert!(build.contains("Python"));
-        assert!(build.contains("Do not emit a separate status line for every tool call"));
-        assert!(build.contains(".agents/goals/GOAL.md"));
-        assert!(build.contains("Mode: build"));
-        let plan = native_guidance("plan");
-        assert!(plan.contains("Mode: plan"));
-        assert!(plan.contains("Do not edit files"));
-        assert!(!plan.contains("Mode: build"));
-        // Sub-agent capabilities decide the orchestrator paragraph.
-        assert!(build.contains("no sub-agent spawning"));
-        assert!(native_guidance_with("build", true).contains("Orchestrator path"));
-        assert!(!native_guidance_with("build", true).contains("no sub-agent spawning"));
-    }
-
-    #[test]
-    fn mcp_guidance_keeps_the_core_tool_lines() {
-        let build = native_guidance_for("build", false, ToolMode::Mcp);
-        assert!(build.contains("tools.discover"));
-        assert!(build.contains("blueprint.upsertDraft"));
-        assert!(build.contains(".agents/goals/GOAL.md"));
-        assert!(build.contains("Mode: build"));
-    }
-
-    #[test]
-    fn cli_guidance_teaches_the_cli_and_names_no_mcp_tools() {
-        let cli = native_guidance_for("build", false, ToolMode::Cli);
-        assert!(cli.contains("CLI mode is active"));
-        assert!(cli.contains("`fnscope tool list`"));
-        assert!(cli.contains("`fnscope snapshot`"));
-        assert!(cli.contains("`fnscope tool batch --json -`"));
-        assert!(cli.contains("`fnscope tool describe <name...>`"));
-        assert!(cli.contains("`fnscope tool call <name> --json '<json>'`"));
-        assert!(cli.contains("Chain independent reads"));
-        assert!(cli.contains("do not call get* to re-verify"));
-        assert!(cli.contains("standard blueprint work does not need it"));
-        assert!(cli.contains("`FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`"));
-        assert!(cli.contains("`fnscope goal show --offset <n> --limit <n>`"));
-        assert!(cli.contains("`fnscope skill get <slug>`"));
-        assert!(cli.contains("fnscope skill get fnscope-cli"));
-        assert!(cli.contains("Do not probe `--help`"));
-        assert!(cli.contains("empty `{}` payloads"));
-        assert!(cli.contains("plan mode 403"));
-        assert!(cli.contains("INCOMPLETE"));
-
-        // Hard rule on the whole prompt string: no MCP tool names, no MCP server.
-        assert!(!cli.contains("tools.discover"));
-        assert!(!cli.contains("fnscope_"));
-        assert!(!cli.contains("fnscope MCP server"));
-
-        // The CLI transport section itself leaks no MCP tool names; ui.*/app.*
-        // appear only as the explicit "unavailable" note the contract requires.
-        let section = runtime_rules(ToolMode::Cli);
-        for forbidden in [
-            "tools.discover",
-            "blueprint.upsertDraft",
-            "workspace.invokeFn",
-            "goal.get",
-            "skill.get",
-            "plan.upsert",
-        ] {
-            assert!(
-                !section.contains(forbidden),
-                "CLI section leaked {forbidden}"
-            );
-        }
-        assert!(section.contains("`ui.*`, `app.*`) are unavailable"));
-    }
-
-    #[test]
-    fn cli_guidance_fits_the_two_tier_budget_without_copying_the_cookbook() {
-        // The sidecar renders guidance with sub-agent support enabled.
-        let cli = native_guidance_for("build", true, ToolMode::Cli);
-        assert!(
-            cli.chars().count() <= 6_800,
-            "CLI guidance is {} chars",
-            cli.chars().count()
-        );
-        // The cookbook lives in the built-in skill, not inline in the prompt.
-        let cli_skill =
-            fnscope_model::builtin_skill(fnscope_model::CLI_SKILL_ID).expect("cli skill");
-        let mcp_skill =
-            fnscope_model::builtin_skill(fnscope_model::MCP_SKILL_ID).expect("mcp skill");
-        for line in ["## Safe JSON input", "## Core payloads"] {
-            assert!(cli_skill.instructions.contains(line), "{line}");
-            assert!(!cli.contains(line), "guidance duplicated {line}");
-        }
-        for line in ["## Multi-step sequencing", "## UI etiquette"] {
-            assert!(mcp_skill.instructions.contains(line), "{line}");
-            assert!(!cli.contains(line), "guidance duplicated {line}");
-        }
-    }
-
-    #[test]
-    fn mcp_guidance_points_at_the_mcp_cookbook_selectively() {
-        let mcp = native_guidance_for("build", false, ToolMode::Mcp);
-        assert!(mcp.contains("`skill.get` with slug `fnscope-mcp`"));
-        assert!(mcp.contains("Skip it for simple single-call lookups or Q&A"));
-        assert!(!mcp.contains("fnscope-skill-marker"));
-        let both = native_guidance_for("build", false, ToolMode::Both);
-        assert!(both.contains("skill.get fnscope-mcp"));
-        assert!(both.contains("fnscope skill get fnscope-cli"));
-    }
-
-    #[test]
-    fn both_guidance_keeps_mcp_names_and_cli_safety() {
-        let both = native_guidance_for("build", false, ToolMode::Both);
-        assert!(both.contains("fnscope_"));
-        assert!(both.contains("fnscope --help"));
-        assert!(both.contains("stdin"));
-        assert!(both.contains("never duplicate"));
-    }
-
-    #[test]
-    fn tool_mode_parsing_defaults_and_round_trips() {
-        assert_eq!(ToolMode::from_setting("mcp"), ToolMode::Mcp);
-        assert_eq!(ToolMode::from_setting("cli"), ToolMode::Cli);
-        assert_eq!(ToolMode::from_setting("both"), ToolMode::Both);
-        assert_eq!(ToolMode::from_setting("code"), ToolMode::Code);
-        assert_eq!(ToolMode::from_setting("  CLI "), ToolMode::Cli);
-        assert_eq!(ToolMode::from_setting(""), ToolMode::Mcp);
-        assert_eq!(ToolMode::from_setting("shell"), ToolMode::Mcp);
-        for mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both, ToolMode::Code] {
-            assert_eq!(ToolMode::from_setting(mode.as_str()), mode);
-        }
-    }
-
-    #[test]
-    fn code_guidance_teaches_the_single_script_tool() {
-        let code = native_guidance_for("build", false, ToolMode::Code);
-        assert!(code.contains("code.run"));
-        assert!(code.contains("fnscope"));
-        assert!(code.contains("fnscope.describe"));
-        assert!(code.contains("fnscope.list"));
-        assert!(code.contains("No filesystem or network imports"));
-        assert!(code.contains("Mode: build"));
-        assert!(!code.contains("tools.discover"));
-        assert!(!code.contains("fnscope_"));
-        assert!(!code.contains("fnscope tool call"));
-        assert!(!code.contains("fnscope skill get"));
-        assert!(!code.contains("MCP"));
-        assert!(!code.contains("CLI"));
-        assert!(code.contains("signature index"));
-        assert!(code.contains("QuickJS"));
-        assert!(code.contains("{name, mutating, summary}"));
-        assert!(code.contains("catch (err)"));
-        assert!(code.contains("ONE comprehensive script"));
-        assert!(!code.contains("fnscope.blueprint.upsertSchema"));
-        // The QuickJS cookbook lives in the built-in skill, not inline in the prompt.
-        assert!(code.contains("`fnscope.skill.get({ skillId: 'fnscope-code' })` once first"));
-        assert!(code.contains("Skip it for simple single-call reads or Q&A"));
-        let code_skill =
-            fnscope_model::builtin_skill(fnscope_model::CODE_SKILL_ID).expect("code skill");
-        for line in [
-            "## Runtime and hard limits",
-            "## Exact return shapes and gotchas",
-        ] {
-            assert!(code_skill.instructions.contains(line), "{line}");
-            assert!(!code.contains(line), "guidance duplicated {line}");
-        }
-        assert!(!code.contains("one canonical recipe"));
-    }
-
-    #[test]
-    fn plan_mode_appends_the_plan_paragraph_in_every_tool_mode() {
-        for tool_mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both, ToolMode::Code] {
-            let plan = native_guidance_for("plan", false, tool_mode);
-            assert!(plan.contains("Mode: plan"), "{tool_mode:?}");
-            assert!(!plan.contains("Mode: build"), "{tool_mode:?}");
-            let spelled = native_guidance_for(" PLAN ", false, tool_mode);
-            assert!(spelled.contains("Mode: plan"), "{tool_mode:?}");
-            assert!(!spelled.contains("Mode: build"), "{tool_mode:?}");
-        }
-    }
-}
+#[path = "guidance_tests.rs"]
+mod tests;

@@ -7,7 +7,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 
 const QUESTION_COLUMNS: &str =
-    "id, project_scope_id, assistant_session_id, turn_id, question_json, \
+    "id, project_scope_id, assistant_session_id, owner_key, turn_id, question_json, \
      status, answer_text, answer_choice, answers_json, created_at, answered_at";
 
 fn map_question(row: &rusqlite::Row<'_>) -> rusqlite::Result<AskUserQuestionRecord> {
@@ -15,14 +15,15 @@ fn map_question(row: &rusqlite::Row<'_>) -> rusqlite::Result<AskUserQuestionReco
         id: row.get(0)?,
         project_scope_id: row.get(1)?,
         assistant_session_id: row.get(2)?,
-        turn_id: row.get(3)?,
-        question_json: row.get(4)?,
-        status: row.get(5)?,
-        answer_text: row.get(6)?,
-        answer_choice: row.get(7)?,
-        answers_json: row.get(8)?,
-        created_at: row.get(9)?,
-        answered_at: row.get(10)?,
+        owner_key: row.get(3)?,
+        turn_id: row.get(4)?,
+        question_json: row.get(5)?,
+        status: row.get(6)?,
+        answer_text: row.get(7)?,
+        answer_choice: row.get(8)?,
+        answers_json: row.get(9)?,
+        created_at: row.get(10)?,
+        answered_at: row.get(11)?,
     })
 }
 
@@ -40,6 +41,7 @@ impl Store {
         let question_json = question.to_string();
         let mut connection = self.lock();
         let tx = connection.transaction()?;
+        let owner_key = session_owner_key_in(&tx, assistant_session_id)?;
         tx.execute(
             "UPDATE ask_user_questions SET status = 'superseded', answered_at = ?2
              WHERE assistant_session_id = ?1 AND status = 'pending'",
@@ -47,13 +49,14 @@ impl Store {
         )?;
         tx.execute(
             "INSERT INTO ask_user_questions
-                 (id, project_scope_id, assistant_session_id, turn_id, question_json,
+                 (id, project_scope_id, assistant_session_id, owner_key, turn_id, question_json,
                   status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
             params![
                 &id,
                 project_scope_id,
                 assistant_session_id,
+                &owner_key,
                 turn_id,
                 &question_json,
                 &now
@@ -64,6 +67,7 @@ impl Store {
             id,
             project_scope_id: project_scope_id.to_owned(),
             assistant_session_id: assistant_session_id.to_owned(),
+            owner_key,
             turn_id: turn_id.to_owned(),
             question_json,
             status: "pending".to_owned(),

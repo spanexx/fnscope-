@@ -131,6 +131,8 @@ pub(super) fn execute(ctx: &OrchestratorTools, call: &ToolCall) -> ToolResult {
         summary,
         json!({
             "questionId": record.id,
+            "sessionId": record.assistant_session_id,
+            "ownerKey": record.owner_key,
             "status": "pending",
             "questions": questions,
             "question": legacy_view,

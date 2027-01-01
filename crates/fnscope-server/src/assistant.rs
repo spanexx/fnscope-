@@ -1709,7 +1709,7 @@ fn usage_from_body(value: &serde_json::Value) -> Option<BackendUsage> {
         .map(openai_usage)
         .unwrap_or_default();
     let finish_reason = finish_reason_of(value).map(str::to_owned);
-    // A frame carrying only the finish reason still tells the orchestrator why
+    // A frame carrying only the finish reason still tells the Project Conductor why
     // the step ended, so it is worth merging even without token counts.
     if model.is_none() && usage.is_empty() && finish_reason.is_none() {
         return None;
