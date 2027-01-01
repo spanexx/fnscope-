@@ -142,6 +142,7 @@ pub(crate) async fn list_questions(
                     json!({
                         "id": row.id,
                         "sessionId": row.assistant_session_id,
+                        "ownerKey": row.owner_key,
                         "turnId": row.turn_id,
                         "question": view,
                         "questions": prompts,

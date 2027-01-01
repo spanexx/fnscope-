@@ -252,9 +252,35 @@ impl Store {
         let Some(value) = self.latest_turn_checkpoint(turn_id)? else {
             return Ok(None);
         };
-        Ok(value
-            .get("summary")
+        if let Some(summary) = value.get("summary").and_then(Value::as_str) {
+            return Ok(Some(summary.to_owned()));
+        }
+        let request = value.get("request");
+        let question = request
+            .and_then(|request| request.get("question"))
             .and_then(Value::as_str)
-            .map(str::to_owned))
+            .map(str::trim)
+            .filter(|question| !question.is_empty());
+        let origin = value
+            .get("origin")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                request
+                    .and_then(|request| request.get("origin"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty());
+        let mut summary = match question {
+            Some(question) => format!(
+                "Parked turn checkpoint: {}",
+                question.chars().take(240).collect::<String>()
+            ),
+            None => "Parked turn checkpoint is available for explicit review.".to_owned(),
+        };
+        if let Some(origin) = origin {
+            summary.push_str(&format!(" (origin: {origin})"));
+        }
+        Ok(Some(summary))
     }
 }

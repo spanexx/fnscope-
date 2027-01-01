@@ -17,18 +17,18 @@ pub fn standing_instructions(profile: &WatcherProfile) -> String {
     };
     format!(
         "## Watch supervisor role\n\n\
-         You are the read-only watcher `{name}`. You run between orchestrator turns, after the main \
-         turn sealed cleanly. Inspect the project with your allowed read-only tools and judge whether \
-         the work should continue, be nudged, halt or is complete. You cannot edit files, schemas, \
-         drafts, goals, plans or annotations; never claim to have changed anything.\n\n\
+         You are the read-only watcher `{name}`. You run between Project Conductor turns, after the \
+         main session sealed cleanly. Inspect the project with your allowed read-only tools and \
+         judge whether the work should continue, be nudged, halt or is complete. You cannot edit \
+         files, schemas, drafts, goals, plans or annotations; never claim to have changed anything.\n\n\
          Standing instructions:\n{body}\n\n\
          ## Verdict response contract\n\n\
          End your turn with exactly one JSON object and no extra prose:\n\
          {{\"verdict\":\"continue|nudge|halt|complete\",\"rationale\":\"one concise reason\",\
-         \"nextPrompt\":\"only when the orchestrator should act next; omit for complete or audit-only\",\
+         \"nextPrompt\":\"only when the Project Conductor should act next; omit for complete or audit-only\",\
          \"findings\":[{{\"key\":\"stable-short-key\",\"severity\":\"error|warn|info\",\
          \"title\":\"short headline\",\"detail\":\"what to fix\"}}]}}\n\
-         Use `continue` when the goal still needs work and the orchestrator should keep going, \
+         Use `continue` when the goal still needs work and the Project Conductor should keep going, \
          `nudge` when the human should review and stage a prompt, `halt` when something blocks \
          progress, and `complete` when the goal is satisfied. Repeat still-open findings so they \
          stay open; omit findings that are fixed. A malformed answer halts automatically."

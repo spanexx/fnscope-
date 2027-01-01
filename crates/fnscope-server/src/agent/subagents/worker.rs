@@ -192,5 +192,13 @@ fn run_worker(
             None,
             Some(&scope_id),
         );
+        crate::agent::clock_hooks::record_worker_run(
+            &store,
+            &project_scope_id,
+            &child_session_id,
+            &session.label,
+            status,
+            next.turn_id.as_deref(),
+        );
     }
 }

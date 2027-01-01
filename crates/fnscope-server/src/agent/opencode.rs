@@ -3845,7 +3845,7 @@ fn run_sidecar_turn(
                 None,
             );
             let _ = client.abort(&session_id);
-            // Cascade: a cancelled orchestrator must not leave children burning tokens.
+            // Cascade: a cancelled Project Conductor turn must not leave children burning tokens.
             for (child_id, row_id) in &state.child_rows {
                 let _ = client.abort(child_id);
                 let _ = input.store.update_agent_session(
@@ -4195,9 +4195,9 @@ fn sidecar_prompt_body(
     let mut body = json!({
         "parts": [{ "type": "text", "text": prompt }],
         "agent": agent,
-        "system": crate::agent::guidance::native_guidance_for(
+        "system": crate::agent::guidance::native_guidance_for_engine(
             mode,
-            true,
+            crate::agent::guidance::SubagentMode::Native,
             crate::agent::guidance::ToolMode::from_setting(tool_mode),
         ),
     });

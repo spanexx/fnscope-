@@ -23,7 +23,13 @@ pub fn static_header(base: &str, mode: &str, code_mode: bool) -> String {
          Destructive terminal commands and blueprint deletes require approval."
     };
     let mut out = String::from(base.trim());
-    out.push_str("\n\n");
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    if !code_mode {
+        out.push_str(crate::agent::guidance::shared_rules());
+        out.push_str("\n\n");
+    }
     out.push_str(rules);
     if code_mode {
         out.push_str(
@@ -82,6 +88,14 @@ pub fn dynamic_footer(
     if !instructions.is_empty() {
         out.push_str("\n\nProject instruction files:\n");
         out.push_str(&instructions);
+    }
+    if !code_mode {
+        let subagent_mode = if advertised.iter().any(|tool| tool.name == "agent.spawn") {
+            crate::agent::guidance::SubagentMode::FnscopeTools
+        } else {
+            crate::agent::guidance::SubagentMode::None
+        };
+        out.push_str(crate::agent::guidance::conductor_rules(subagent_mode));
     }
     if !code_mode {
         out.push_str(
@@ -180,6 +194,7 @@ mod tests {
         let plan = static_header("BASE", "plan", false);
         assert!(build.starts_with("BASE"));
         assert!(build.contains("Mode: build"));
+        assert!(build.contains("fnscope runtime rules"));
         assert!(plan.contains("Mode: plan"));
         assert_ne!(build, plan);
     }
@@ -204,8 +219,17 @@ mod tests {
         assert!(footer.contains("AGENT RULE"));
         assert!(footer.contains("GOAL RULE"));
         assert!(footer.contains("workspace.read_file"));
+        assert!(footer.contains("Project Conductor rules"));
+        assert!(footer.contains("no sub-agent spawning"));
         assert!(footer.find("Environment state").unwrap() > footer.find("CONTEXT").unwrap());
         assert!(footer.contains("Callable now:"));
+        let spawn = vec![
+            ToolSpec::object("workspace.read_file", "Read a file", &[]),
+            ToolSpec::object("agent.spawn", "Spawn a sub-agent", &[]),
+        ];
+        let with_subagents = dynamic_footer("CONTEXT", Some(&root), &caps, &spawn, false);
+        assert!(with_subagents.contains("Delegation path"));
+        assert!(with_subagents.contains("agent.spawn/send/inspect/compact/close"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

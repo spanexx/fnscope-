@@ -24,6 +24,8 @@ pub(crate) const RANK_TERMINAL: u16 = 45;
 pub(crate) const RANK_WORKBENCH: u16 = 48;
 /// Goal workspace pointer.
 pub(crate) const RANK_GOAL_POINTER: u16 = 50;
+/// Read-only clock and work receipt deltas.
+pub(crate) const RANK_CLOCK: u16 = 52;
 
 /// Provenance target of one section.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +48,7 @@ pub(crate) enum Target {
     },
     Screen,
     GoalPointer,
+    Clock,
     Focus,
     Reply,
     Terminal,

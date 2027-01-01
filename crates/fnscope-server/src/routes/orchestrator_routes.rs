@@ -87,6 +87,8 @@ pub(crate) async fn list_waits(
                 .map(|row| {
                     json!({
                         "waitId": row.id,
+                        "sessionId": row.assistant_session_id,
+                        "ownerKey": row.owner_key,
                         "turnId": row.turn_id,
                         "kind": row.wait_kind,
                         "predicate": serde_json::from_str::<serde_json::Value>(&row.predicate_json).unwrap_or(serde_json::Value::Null),

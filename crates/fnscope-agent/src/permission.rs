@@ -88,6 +88,7 @@ impl Policy {
             Rule::new("plan.list", "*", Effect::Allow),
             Rule::new("plan.get", "*", Effect::Allow),
             Rule::new("tools.discover", "*", Effect::Allow),
+            Rule::new("clock.get", "*", Effect::Allow),
             Rule::new("api.listWorkbench", "*", Effect::Allow),
             Rule::new("todo_write", "*", Effect::Allow),
             Rule::new("task", "*", Effect::Allow),

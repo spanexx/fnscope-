@@ -27,9 +27,9 @@ pub(super) fn build_watcher_context(
             context.push_str("Trigger: manual watcher check.\n");
         }
         WatcherTrigger::FinalSeal { answer } => {
-            context.push_str("Trigger: the latest orchestrator turn sealed clean (final).\n");
+            context.push_str("Trigger: the latest Project Conductor turn sealed clean (final).\n");
             if !answer.trim().is_empty() {
-                context.push_str("Latest orchestrator final reply (excerpt):\n");
+                context.push_str("Latest Project Conductor final reply (excerpt):\n");
                 context.push_str(&clip_excerpt(answer.trim(), 4_000));
                 context.push('\n');
             }
@@ -91,7 +91,7 @@ pub(super) fn watcher_question(trigger: &WatcherTrigger) -> String {
                 .to_owned()
         }
         WatcherTrigger::FinalSeal { .. } => {
-            "The orchestrator turn just sealed clean; review the project state and return the \
+            "The Project Conductor turn just sealed clean; review the project state and return the \
              JSON verdict."
                 .to_owned()
         }

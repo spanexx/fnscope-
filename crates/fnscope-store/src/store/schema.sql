@@ -671,6 +671,7 @@ CREATE TABLE IF NOT EXISTS session_waits (
     id TEXT PRIMARY KEY,
     project_scope_id TEXT NOT NULL,
     assistant_session_id TEXT NOT NULL,
+    owner_key TEXT NOT NULL DEFAULT 'main',
     turn_id TEXT NOT NULL,
     wait_kind TEXT NOT NULL,
     predicate_json TEXT NOT NULL,
@@ -686,6 +687,7 @@ CREATE TABLE IF NOT EXISTS ask_user_questions (
     id TEXT PRIMARY KEY,
     project_scope_id TEXT NOT NULL,
     assistant_session_id TEXT NOT NULL,
+    owner_key TEXT NOT NULL DEFAULT 'main',
     turn_id TEXT NOT NULL,
     question_json TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
@@ -771,3 +773,23 @@ CREATE TABLE IF NOT EXISTS api_auth_profiles (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS api_auth_profiles_root ON api_auth_profiles(project_root);
+CREATE TABLE IF NOT EXISTS work_receipts (
+    id TEXT PRIMARY KEY,
+    project_scope_id TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    actor TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_receipts_scope_kind_created
+    ON work_receipts(project_scope_id, kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS work_receipts_created
+    ON work_receipts(created_at DESC);
+CREATE TABLE IF NOT EXISTS cadence_counters (
+    scope_key TEXT NOT NULL,
+    counter_key TEXT NOT NULL,
+    value INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope_key, counter_key)
+);

@@ -381,6 +381,34 @@ impl Store {
                 "ALTER TABLE project_goal_state ADD COLUMN active_strategy_explicit INTEGER NOT NULL DEFAULT 0",
             )?;
         }
+        // Schema 39: explicit target-session owner metadata on waits/questions and
+        // the append-only work receipt/cadence ledger tables. Existing rows inherit
+        // the owning assistant session's owner key (main for legacy rows).
+        for (table, column, ddl) in [
+            (
+                "session_waits",
+                "owner_key",
+                "ALTER TABLE session_waits ADD COLUMN owner_key TEXT NOT NULL DEFAULT 'main'",
+            ),
+            (
+                "ask_user_questions",
+                "owner_key",
+                "ALTER TABLE ask_user_questions ADD COLUMN owner_key TEXT NOT NULL DEFAULT 'main'",
+            ),
+        ] {
+            if !columns_for(table)?.iter().any(|name| name == column) {
+                connection.execute_batch(ddl)?;
+            }
+        }
+        for table in ["session_waits", "ask_user_questions"] {
+            connection.execute_batch(&format!(
+                "UPDATE {table}
+                 SET owner_key = COALESCE(
+                     (SELECT owner_key FROM assistant_sessions
+                      WHERE id = {table}.assistant_session_id),
+                     'main')"
+            ))?;
+        }
         // Created after the v17 -> v18 rebuild because legacy event/trace tables lack session_id.
         connection.execute_batch(
             r#"

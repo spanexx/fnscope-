@@ -63,7 +63,7 @@ pub fn run_checks(
 /// Turns findings into a verdict; audit-only watchers never stage a prompt.
 ///
 /// Info-only notes are informational and never escalate into a prompt: the
-/// orchestrator cannot act on items such as unreviewed ledger rows or active
+/// Project Conductor cannot act on items such as unreviewed ledger rows or active
 /// user annotations, so a nudge for them would loop forever.
 pub fn verdict_for(profile: &WatcherProfile, findings: &[WatcherFinding]) -> WatcherVerdict {
     let errors = findings

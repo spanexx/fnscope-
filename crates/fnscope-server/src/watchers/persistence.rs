@@ -136,6 +136,15 @@ pub(super) fn persist_verdict(
             Some(&last_finding),
         )?;
     }
+    crate::agent::clock_hooks::record_watcher_nudge(
+        store,
+        scope.project_root.as_deref(),
+        &scope.id,
+        &profile.id,
+        &combined.verdict,
+        &combined.rationale,
+        combined.next_prompt.is_some(),
+    );
     Ok(WatcherRun {
         ok: true,
         verdict: combined.verdict,

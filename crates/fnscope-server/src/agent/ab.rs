@@ -199,6 +199,7 @@ fn run_arm(
         access: request.access.clone(),
         question: request.question.clone(),
         context: request.context.clone(),
+        image: None,
         cancel: fnscope_agent::CancelToken::new(),
         tool_transport: Some(transport.to_owned()),
         engine,

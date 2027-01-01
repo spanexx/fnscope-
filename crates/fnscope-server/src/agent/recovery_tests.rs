@@ -1,4 +1,4 @@
-//! Tests for restart continuation and bounded sidecar retry.
+//! Tests for request checkpoints and bounded in-process sidecar retry.
 
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -55,101 +55,10 @@ async fn checkpoint_request_uses_the_real_journal_shape() {
 }
 
 #[test]
-fn plan_resumes_skips_interrupted_and_dedupes_conversations() {
+fn suspended_turns_are_not_planned_for_automatic_resume() {
     let (root, store) = temp_store("plans");
     let request = AssistantRequest {
         question: "keep working".to_owned(),
-        agent_loop: true,
-        ..AssistantRequest::default()
-    };
-    let payload = serde_json::json!({
-        "request": serde_json::to_value(&request).expect("value")
-    });
-    let seed = |status: &str, origin: Option<&str>, resume_entries: usize| {
-        let session = store
-            .get_or_create_assistant_session("/project")
-            .expect("session");
-        let user = store
-            .append_assistant_message(
-                &session.id,
-                "user",
-                &request.question,
-                "complete",
-                None,
-                None,
-            )
-            .expect("user");
-        let assistant = store
-            .append_assistant_message(
-                &session.id,
-                "assistant",
-                "",
-                "interrupted",
-                None,
-                Some(&user.id),
-            )
-            .expect("assistant");
-        let turn = store
-            .create_turn("/project", "main", origin, "human", status)
-            .expect("turn");
-        store
-            .bind_turn(
-                &turn.id,
-                &session.id,
-                user.seq,
-                assistant.seq,
-                &format!("s{}", assistant.seq),
-            )
-            .expect("bind");
-        store
-            .append_durability_journal(
-                "/project",
-                Some(&session.id),
-                &turn.id,
-                REQUEST_CHECKPOINT_KIND,
-                "running",
-                &payload,
-            )
-            .expect("checkpoint");
-        for attempt in 0..resume_entries {
-            store
-                .append_durability_journal(
-                    "/project",
-                    Some(&session.id),
-                    &turn.id,
-                    RESUME_JOURNAL_KIND,
-                    "running",
-                    &serde_json::json!({ "attempt": attempt + 1 }),
-                )
-                .expect("resume");
-        }
-        (session, user, assistant, turn)
-    };
-    let (_, _, _, older) = seed("suspended", None, 0);
-    std::thread::sleep(std::time::Duration::from_millis(2));
-    let (_, _, _, newest) = seed("suspended", Some("watcher:w1"), 1);
-    std::thread::sleep(std::time::Duration::from_millis(2));
-    let (_, _, _, stopped) = seed("interrupted", None, 0);
-    let scopes = vec![("project-scope".to_owned(), "/project".to_owned())];
-    let plans = plan_resumes(&store, &scopes);
-    assert_eq!(plans.len(), 1, "one resume per conversation, newest first");
-    let plan = &plans[0];
-    assert_eq!(plan.turn.id, newest.id);
-    assert_ne!(plan.turn.id, stopped.id);
-    assert_ne!(plan.turn.id, older.id);
-    assert_eq!(plan.request.origin.as_deref(), Some("watcher:w1"));
-    assert_eq!(plan.target.origin.as_deref(), Some("watcher:w1"));
-    assert!(plan.target.user_seq > 0);
-    assert!(plan.target.assistant_seq > plan.target.user_seq);
-    assert_eq!(plan.attempts_used, 1);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn exhausted_turns_terminalize_without_another_resume() {
-    let (root, store) = temp_store("exhausted");
-    let request = AssistantRequest {
-        question: "try again".to_owned(),
         agent_loop: true,
         ..AssistantRequest::default()
     };
@@ -176,16 +85,6 @@ fn exhausted_turns_terminalize_without_another_resume() {
             Some(&user.id),
         )
         .expect("assistant");
-    store
-        .open_agent_scope(
-            &format!("s{}", assistant.seq),
-            &session.id,
-            assistant.seq,
-            None,
-            "build",
-            "Execution Scope",
-        )
-        .expect("scope");
     let turn = store
         .create_turn("/project", "main", None, "human", "suspended")
         .expect("turn");
@@ -208,33 +107,9 @@ fn exhausted_turns_terminalize_without_another_resume() {
             &serde_json::json!({ "request": serde_json::to_value(&request).expect("value") }),
         )
         .expect("checkpoint");
-    for _ in 0..MAX_AUTO_RESUME_ATTEMPTS {
-        store
-            .append_durability_journal(
-                "/project",
-                Some(&session.id),
-                &turn.id,
-                RESUME_JOURNAL_KIND,
-                "running",
-                &serde_json::json!({ "attempt": 1 }),
-            )
-            .expect("resume");
-    }
-    let scopes = vec![("project-scope".to_owned(), "/project".to_owned())];
-    let plans = plan_resumes(&store, &scopes);
-    assert!(plans.is_empty());
     let row = store.get_turn(&turn.id).expect("turn").expect("row");
-    assert_eq!(row.status, "failed");
-    let message = store
-        .get_assistant_message(&session.id, assistant.seq)
-        .expect("message")
-        .expect("row");
-    assert_eq!(message.status, "interrupted");
-    assert!(message.content.contains("will not be resumed"));
-    let scope = store
-        .get_agent_scope(&session.id, &format!("s{}", assistant.seq))
-        .expect("scope")
-        .expect("row");
-    assert_eq!(scope.status, "sealed");
+    assert_eq!(row.status, "suspended");
+    let restored = saved_request(&store, &turn.id).expect("checkpoint restores request");
+    assert_eq!(restored.question, request.question);
     let _ = std::fs::remove_dir_all(root);
 }

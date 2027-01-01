@@ -49,6 +49,24 @@ pub(crate) fn normalize_session_owner(owner_key: &str) -> Result<String> {
     Ok(owner.to_owned())
 }
 
+/// Resolves the owner key of an assistant session, defaulting to `main` for fixtures.
+pub(crate) fn session_owner_key_in(
+    connection: &Connection,
+    assistant_session_id: &str,
+) -> Result<String> {
+    let owner: Option<String> = connection
+        .query_row(
+            "SELECT owner_key FROM assistant_sessions WHERE id = ?1",
+            [assistant_session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(owner
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "main".to_owned()))
+}
+
 /// Reads one session by scope and owner, or `None` when it has never been created.
 pub(crate) fn read_assistant_session(
     connection: &Connection,

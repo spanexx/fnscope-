@@ -340,8 +340,17 @@ pub(crate) fn persist_ask_start(
         store.set_assistant_origin(&session.id, user.seq, Some(origin))?;
         store.set_assistant_origin(&session.id, assistant.seq, Some(origin))?;
     }
-    // One navigable tree row per project: the orchestrator row follows the newest
-    // turn's scope, so the drawer can always open the live session.
+    if !origin.is_some_and(|value| value.starts_with("watcher:") || value.starts_with("wait:")) {
+        crate::agent::clock_hooks::record_user_input(
+            store,
+            &session.scope_id,
+            question,
+            &session.id,
+            user.seq,
+        );
+    }
+    // One navigable tree row per project: the Project Conductor row follows the
+    // newest turn's scope, so the drawer can always open the live session.
     let now = chrono::Utc::now().to_rfc3339();
     store.register_agent_session(&fnscope_store::AgentSession {
         id: String::new(),
@@ -353,7 +362,7 @@ pub(crate) fn persist_ask_start(
         engine_id: String::new(),
         external_session_id: None,
         event_scope_id: format!("s{}", assistant.seq),
-        label: "Orchestrator".to_owned(),
+        label: "Project Conductor".to_owned(),
         interaction_mode: "interactive".to_owned(),
         model: None,
         thinking: None,

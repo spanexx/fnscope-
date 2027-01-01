@@ -32,6 +32,11 @@ pub fn register(registry: &mut fnscope_agent::ToolRegistry, ctx: OrchestratorToo
             ctx: ctx.clone(),
         }));
     }
+    super::clock_tool::register(
+        registry,
+        Arc::clone(&ctx.store),
+        ctx.project_scope_id.clone(),
+    );
 }
 
 struct OrchestratorTool {
@@ -155,6 +160,8 @@ impl OrchestratorTool {
                     format!("Waiting ({kind}): {}", wait.id),
                     json!({
                         "waitId": wait.id,
+                        "sessionId": wait.assistant_session_id,
+                        "ownerKey": wait.owner_key,
                         "kind": wait.wait_kind,
                         "status": "waiting",
                         "dueAt": wait.due_at,
@@ -178,6 +185,8 @@ impl OrchestratorTool {
             .map(|row| {
                 json!({
                     "waitId": row.id,
+                    "sessionId": row.assistant_session_id,
+                    "ownerKey": row.owner_key,
                     "kind": row.wait_kind,
                     "predicate": serde_json::from_str::<Value>(&row.predicate_json).unwrap_or(Value::Null),
                     "dueAt": row.due_at,

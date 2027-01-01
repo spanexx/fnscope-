@@ -1757,7 +1757,7 @@ agent_scopes(
   session_id TEXT NOT NULL,         -- assistant_sessions.id, cascade
   assistant_seq INTEGER NOT NULL,   -- the #mN reply that owns the scope
   parent_scope_id TEXT,             -- null for a primary turn
-  mode TEXT NOT NULL,               -- plan | build | orchestrator
+  mode TEXT NOT NULL,               -- plan | build (legacy orchestrator reads as build)
   status TEXT NOT NULL,             -- open | awaiting_approval | sealed
   title TEXT NOT NULL,
   opened_at TEXT NOT NULL,
@@ -4602,3 +4602,93 @@ build/tests, modularity, culture, three-surface check) run after implementation;
   `focus_panel_window`, and suppresses typing targets and `role="dialog" aria-modal="true"`
   modals. Focus shortcuts are no-ops when the target is closed or current; they never create
   windows. Hints use `shortcutTitle`/`shortcutLabel` (Cmd/Option/Shift on macOS).
+
+## 68. Wave 1 orchestrator contracts: Project Conductor naming, recovery, clock ledger and engine parity (2027-01-02, schema 39, additive)
+
+### Naming and mode lock
+
+- **Global Orchestrator** is reserved for the system-wide coordinator (not implemented yet).
+  The per-project main assistant conversation is **Project Conductor** (also "Main Assistant");
+  legacy internal identifiers (`orchestrator_tools`, `OrchestratorCards`, etc.) remain code names
+  only. Main `agent_sessions` rows use label `Project Conductor`.
+- Turn modes are `plan | build` only. `agent/mode.rs` normalizes anything else to `build`;
+  legacy archived `agent_scopes.mode = "orchestrator"` is read as `build` by the compaction event
+  scaffold. Shared guidance names the per-project conductor rules as
+  `Project Conductor rules`.
+
+### Recovery: no automatic resume on startup (schema 39 unchanged for turns)
+
+- Startup never auto-resumes suspended turns. `TurnController::new` still parks dangling
+  queued/running turns as `suspended` with a `durability_journal` checkpoint, and
+  `GET /api/scopes/{id}/turns/suspended` lists them with `checkpointSummary` and `resumeMode`.
+  Resume and Discard remain explicit (`POST .../turns/{turn_id}/resume`,
+  `POST .../turns/{turn_id}/discard` + UI recovery cards).
+- Bounded in-process OpenCode sidecar retry remains for a live turn only
+  (`MAX_SIDECAR_RETRY_ATTEMPTS = 3`, `RESUME_JOURNAL_KIND`); if the process exits before the
+  retry finishes, the next startup leaves the turn `suspended` for explicit user action.
+
+### Clock and work-receipt ledger (schema 39)
+
+- `session_waits` and `ask_user_questions` gain `owner_key TEXT NOT NULL DEFAULT 'main'`
+  (backfilled from the owning `assistant_sessions.owner_key`; unknown fixtures default `main`).
+  Existing `assistant_session_id` remains the target session id. Wait/question tool payloads and
+  list routes are additive with `sessionId` and `ownerKey`.
+- New append-only `work_receipts` table:
+  `id TEXT PRIMARY KEY, project_scope_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
+  actor TEXT, summary TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL`, indexed by `(project_scope_id, kind, created_at DESC)`.
+  Accepted kinds: `last_edit`, `last_test_pass`, `last_watcher_nudge`, `last_user_input`,
+  `last_worker_run`; empty `project_scope_id` (`GLOBAL_SCOPE_KEY`) means global.
+- New `cadence_counters(scope_key TEXT NOT NULL, counter_key TEXT NOT NULL, value INTEGER NOT
+  NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(scope_key, counter_key))`.
+  `append_work_receipt` increments `receipts.total` and `receipts.<kind>` for the scope and
+  globally; `increment_cadence_counter`/`get_cadence_counter`/`list_cadence_counters` expose
+  general budget counters.
+- Store API (additive):
+  - constants `GLOBAL_SCOPE_KEY`, `RECEIPT_LAST_EDIT`, `RECEIPT_LAST_TEST_PASS`,
+    `RECEIPT_LAST_WATCHER_NUDGE`, `RECEIPT_LAST_USER_INPUT`, `RECEIPT_LAST_WORKER_RUN`,
+    `WORK_RECEIPT_KINDS`;
+  - structs `WorkReceipt`, `CadenceCounter`, `ReceiptDelta`, `ClockSnapshot` (camelCase JSON);
+  - `append_work_receipt(project_scope_id, kind, actor, summary, payload)`;
+  - `list_work_receipts(project_scope_id: Option<&str>, kind: Option<&str>, limit)` (newest
+    first, limit clamped 1..=500);
+  - `clock_snapshot_at(project_scope_id, now)` / `clock_snapshot(project_scope_id)` (read-only):
+    `now`, `localTime`, `timezoneOffset`, `scopeKey`, latest receipt per kind with
+    `ageSeconds`, scope `counters` and global `globalCounters`.
+- `Store::forget` deletes project `work_receipts` and `cadence_counters` for both canonical and
+  derived scope keys; global rows remain.
+- Hooks: human Project Conductor input writes `last_user_input`; `workspace.write_file` and
+  `workspace.patch_file` write `last_edit`; watcher nudge/continue verdicts write
+  `last_watcher_nudge`; durable worker runs write `last_worker_run`; passing test-like terminal
+  commands (`cargo test`, `npm test`, `pytest`, etc.) write `last_test_pass`.
+- Read-only prompt section: `assistant_context` adds a low-priority `clock` section with the
+  local/UTC time, latest receipt ages/summaries and counters (no receipt payloads).
+- Model tool `clock.get` (read-only; added to core discovery and plan-mode allowlist) returns the
+  same snapshot for the active project; prompt assembly footer uses `Project Conductor rules`
+  derived from the advertised tools, and static prompts include the shared runtime rules.
+
+### Engine capability and image parity
+
+- `EngineCapabilities.subagents` matches exposed tools: built-in and OpenCode are `true`;
+  external adapters keep their manifest declaration. Built-in Project Conductor turns advertise
+  `agent.spawn/send/inspect/compact/close`; OpenCode uses native `task`; external adapters that
+  declare `subagents: true` use their own native delegation. fnscope does not expose durable
+  `agent.spawn` through the MCP bridge to external engines; the parity contract is guidance and
+  capability reporting only in Wave 1 (durable external child rows remain future work).
+- `agent/guidance.rs` adds `SubagentMode::{None, FnscopeTools, Native}`,
+  `conductor_rules(SubagentMode)`, `shared_rules()` and
+  `native_guidance_for_engine(mode, subagent_mode, tool_mode)`. Built-in prompt assembly emits
+  shared + conductor rules from the actual advertised tool set; OpenCode passes `Native`;
+  external adapters pass `Native` only when the manifest declares `subagents`.
+- Images are enforced against engine capability before archiving:
+  `assistant_entry::image_engine_error` rejects an image with HTTP 400 when the active engine
+  descriptor has `capabilities.images = false` (OpenCode rejects; external adapters must opt in
+  through the manifest; built-in keeps its configured vision-model check). External NDJSON
+  `fnscope-agent-v1` turn requests gain an `"image"` field (data URL or null) for adapters that
+  declare `images: true`. Built-in remains the only engine with default vision support.
+
+### Tests and verification
+
+Feature pack: `docs/features/orchestrator-wave1/` (GRILL, PRD-TRD, IMPL). Drift entries D-150
+through D-152 record the resolved conflicts; verification commands and outputs are recorded in
+`docs/features/orchestrator-wave1/VERIFY-orchestrator-wave1.md` after the local gates run.

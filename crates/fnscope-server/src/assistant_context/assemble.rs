@@ -19,8 +19,9 @@ use super::render::{render_prompt, PromptHead};
 use super::scope::build_scope_context;
 use super::screen::build_snapshot_section;
 use super::sections::{
-    char_offset, Coverage, Section, Target, RANK_BREADCRUMBS, RANK_FOCUS, RANK_GOAL_POINTER,
-    RANK_QUOTES, RANK_REPLY, RANK_SELECTED, RANK_SNAPSHOT, RANK_TERMINAL, RANK_WORKBENCH,
+    char_offset, Coverage, Section, Target, RANK_BREADCRUMBS, RANK_CLOCK, RANK_FOCUS,
+    RANK_GOAL_POINTER, RANK_QUOTES, RANK_REPLY, RANK_SELECTED, RANK_SNAPSHOT, RANK_TERMINAL,
+    RANK_WORKBENCH,
 };
 use super::AssistantContextSummary;
 
@@ -306,6 +307,18 @@ pub fn prepare(input: PrepareInput<'_>) -> Result<Prepared, String> {
                     Vec::new(),
                 ));
             }
+        }
+        let body = super::clock::clock_section(store, Path::new(root));
+        if !body.trim().is_empty() {
+            sections.push(Section::new(
+                "clock",
+                Target::Clock,
+                "clock and work receipts",
+                RANK_CLOCK,
+                0,
+                body,
+                Vec::new(),
+            ));
         }
     }
 

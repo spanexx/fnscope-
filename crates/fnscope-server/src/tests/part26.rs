@@ -130,9 +130,11 @@ async fn wait_until<F: Fn() -> bool>(condition: F, label: &str) {
 }
 
 #[tokio::test]
-async fn suspended_turn_resumes_in_place_after_router_start() {
+async fn suspended_turn_stays_parked_after_router_start() {
     let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (state, root, dir) = assistant_store_state(Some(Arc::new(MockAssistant { prompts })));
+    let (state, root, dir) = assistant_store_state(Some(Arc::new(MockAssistant {
+        prompts: prompts.clone(),
+    })));
     let store = state.registry.store().expect("store");
     let seeded = seed_turn(
         &store,
@@ -143,58 +145,78 @@ async fn suspended_turn_resumes_in_place_after_router_start() {
         0,
     );
     let _app = build_router(Arc::clone(&state));
-    let turn_id = seeded.turn.id.clone();
-    wait_until(
-        || {
-            store
-                .get_turn(&turn_id)
-                .ok()
-                .flatten()
-                .is_some_and(|turn| turn.status == "completed")
-        },
-        "resumed turn completion",
-    )
-    .await;
-    let turns = store.list_turns(&root).expect("turns");
-    assert_eq!(
-        turns.len(),
-        1,
-        "auto-resume must reuse the suspended turn row"
-    );
-    assert_eq!(turns[0].id, turn_id);
-    assert_eq!(turns[0].origin.as_deref(), Some("watcher:restart"));
-    assert_eq!(turns[0].user_seq, Some(seeded.user_seq));
-    assert_eq!(turns[0].assistant_seq, Some(seeded.assistant_seq));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let row = store.get_turn(&seeded.turn.id).expect("turn").expect("row");
+    assert_eq!(row.status, "suspended");
+    assert_eq!(row.origin.as_deref(), Some("watcher:restart"));
+    assert!(prompts.lock().expect("prompts").is_empty());
     let messages = store
         .list_assistant_messages(&seeded.session_id, 100)
         .expect("messages");
+    assert_eq!(messages.len(), seeded.messages_before);
     assert_eq!(
-        messages.len(),
-        seeded.messages_before,
-        "resume must not append duplicate archive rows"
-    );
-    let user = messages
-        .iter()
-        .find(|message| message.seq == seeded.user_seq)
-        .expect("user row");
-    assert_eq!(user.role, "user");
-    assert_eq!(user.origin.as_deref(), Some("watcher:restart"));
-    let assistant = messages
-        .iter()
-        .find(|message| message.seq == seeded.assistant_seq)
-        .expect("assistant row");
-    assert_eq!(assistant.role, "assistant");
-    assert_eq!(assistant.status, "complete");
-    assert!(assistant.content.contains("selected function"));
-    assert_eq!(assistant.origin.as_deref(), Some("watcher:restart"));
-    let journal = store.list_durability_journal(&turn_id).expect("journal");
-    assert_eq!(
-        journal
+        messages
             .iter()
-            .filter(|entry| entry.kind == crate::agent::recovery::RESUME_JOURNAL_KIND)
-            .count(),
-        1
+            .find(|message| message.seq == seeded.assistant_seq)
+            .expect("assistant")
+            .status,
+        "interrupted"
     );
+    let journal = store
+        .list_durability_journal(&seeded.turn.id)
+        .expect("journal");
+    assert!(journal
+        .iter()
+        .any(|entry| entry.kind == crate::agent::recovery::REQUEST_CHECKPOINT_KIND));
+    assert!(!journal
+        .iter()
+        .any(|entry| entry.kind == crate::agent::recovery::RESUME_JOURNAL_KIND));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn suspended_routes_surface_checkpoint_and_discard_explicitly() {
+    let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (state, root, dir) = assistant_store_state(Some(Arc::new(MockAssistant {
+        prompts: prompts.clone(),
+    })));
+    let store = state.registry.store().expect("store");
+    let seeded = seed_turn(&store, &root, "suspended", "human", None, 0);
+    let app = build_router(Arc::clone(&state));
+    let scope_id = state.registry.default_scope();
+    let list = call(
+        app.clone(),
+        Request::builder()
+            .uri(format!("/api/scopes/{scope_id}/turns/suspended"))
+            .body(Body::empty())
+            .expect("list request"),
+    )
+    .await;
+    assert!(list.status().is_success());
+    let payload = body_json(list).await;
+    let turns = payload["turns"].as_array().expect("turns array");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["id"], seeded.turn.id);
+    assert_eq!(turns[0]["status"], "suspended");
+    assert!(turns[0]["checkpointSummary"]
+        .as_str()
+        .is_some_and(|summary| summary.contains("continue the interrupted work")));
+    let discard = call(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/api/scopes/{scope_id}/turns/{}/discard",
+                seeded.turn.id
+            ))
+            .body(Body::empty())
+            .expect("discard request"),
+    )
+    .await;
+    assert!(discard.status().is_success());
+    let row = store.get_turn(&seeded.turn.id).expect("turn").expect("row");
+    assert_eq!(row.status, "cancelled");
+    assert!(prompts.lock().expect("prompts").is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -309,7 +331,7 @@ async fn resumed_turn_sidecar_failure_is_terminal_after_attempt_limit() {
     })));
     let store = state.registry.store().expect("store");
     let scope_id = state.registry.default_scope();
-    let limit = crate::agent::recovery::MAX_AUTO_RESUME_ATTEMPTS;
+    let limit = crate::agent::recovery::MAX_SIDECAR_RETRY_ATTEMPTS;
     let seeded = seed_turn(&store, &root, "suspended", "human", None, limit);
     let session = store
         .get_assistant_session(&root)
@@ -346,7 +368,7 @@ async fn resumed_turn_sidecar_failure_is_terminal_after_attempt_limit() {
     assert!(row
         .error
         .as_deref()
-        .is_some_and(|error| error.contains("will not be resumed automatically")));
+        .is_some_and(|error| error.contains("will not be retried against the sidecar")));
     let assistant = store
         .get_assistant_message(&seeded.session_id, seeded.assistant_seq)
         .expect("message")
@@ -354,7 +376,7 @@ async fn resumed_turn_sidecar_failure_is_terminal_after_attempt_limit() {
     assert_eq!(assistant.status, "interrupted");
     assert!(assistant
         .content
-        .contains("will not be resumed automatically"));
+        .contains("will not be retried against the sidecar"));
     let scope = store
         .get_agent_scope(&seeded.session_id, &format!("s{}", seeded.assistant_seq))
         .expect("scope")

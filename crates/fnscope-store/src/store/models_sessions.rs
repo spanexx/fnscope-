@@ -190,7 +190,7 @@ pub struct AgentScope {
     pub assistant_seq: i64,
     /// Parent scope for a delegated child; null for a primary turn.
     pub parent_scope_id: Option<String>,
-    /// `plan`, `build` or `orchestrator`.
+    /// `plan` or `build` (legacy `orchestrator` rows read as `build`).
     pub mode: String,
     /// `open`, `awaiting_approval` or `sealed`.
     pub status: String,

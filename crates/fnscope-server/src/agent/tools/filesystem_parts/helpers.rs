@@ -123,6 +123,7 @@ impl Tool for WriteFileTool {
                 return ToolResult::failed(format!("wrote {path}, but rescan failed: {error}"))
             }
         };
+        crate::agent::clock_hooks::record_edit(&self.store, &self.root, path, functions, "wrote");
         ToolResult::done(
             format!("wrote {path} and rescanned ({functions} functions)"),
             json!({
@@ -213,6 +214,7 @@ impl Tool for PatchFileTool {
                 return ToolResult::failed(format!("patched {path}, but rescan failed: {error}"))
             }
         };
+        crate::agent::clock_hooks::record_edit(&self.store, &self.root, path, functions, "patched");
         ToolResult::done(
             format!("patched {path} and rescanned ({functions} functions)"),
             json!({

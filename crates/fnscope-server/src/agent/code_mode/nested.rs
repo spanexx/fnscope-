@@ -1,4 +1,4 @@
-//! Builds the nested Code Mode registry with orchestrator tools included.
+//! Builds the nested Code Mode registry with the durable session tools included.
 
 use super::*;
 use crate::agent::orchestrator_tools::OrchestratorTools;

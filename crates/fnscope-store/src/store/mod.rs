@@ -15,6 +15,7 @@ mod assistant_session_meta;
 mod assistant_sessions;
 mod breadcrumb_helpers;
 mod breadcrumbs;
+pub(crate) mod clock;
 mod draft_helpers;
 mod draft_write;
 pub(crate) mod durability;

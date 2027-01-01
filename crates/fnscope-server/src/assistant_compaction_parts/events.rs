@@ -18,7 +18,7 @@ pub fn ensure_scope(
         Ok(None) => {}
         Err(_) => return false,
     }
-    let mode = if matches!(mode.trim(), "plan" | "build" | "orchestrator") {
+    let mode = if matches!(mode.trim(), "plan" | "build") {
         mode.trim()
     } else {
         "build"

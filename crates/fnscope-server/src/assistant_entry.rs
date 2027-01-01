@@ -50,6 +50,25 @@ pub(crate) async fn scoped_assistant(
     answer_via_task(&state, &id, request).await
 }
 
+/// Rejects an image attachment before archiving when the active engine cannot accept it.
+fn image_engine_error(state: &AppState, image: Option<&str>) -> Option<Response> {
+    image?;
+    let active = state.engines.active_id();
+    let list = state.engines.list();
+    let supported = list
+        .engines
+        .iter()
+        .find(|engine| engine.id == active)
+        .is_some_and(|engine| engine.capabilities.images);
+    if supported {
+        return None;
+    }
+    Some(assistant_error(
+        StatusCode::BAD_REQUEST,
+        format!("agent engine `{active}` does not support image attachments"),
+    ))
+}
+
 /// Runs one assistant turn on its own task so client aborts cannot drop the
 /// turn lease while blocking archive/model work is still running.
 pub(crate) async fn answer_via_task(
@@ -57,6 +76,9 @@ pub(crate) async fn answer_via_task(
     scope_id: &str,
     request: assistant::AssistantRequest,
 ) -> Response {
+    if let Some(response) = image_engine_error(state, request.image.as_deref()) {
+        return response;
+    }
     let state = Arc::clone(state);
     let scope_id = scope_id.to_owned();
     match tokio::spawn(async move { answer_in_scope(&state, &scope_id, request).await }).await {
@@ -76,6 +98,13 @@ pub(crate) async fn answer_resume_via_task(
     target: ResumeTarget,
     lease: agent::turns::TurnLease,
 ) -> Response {
+    if let Some(response) = image_engine_error(state, request.image.as_deref()) {
+        lease.finish(
+            "cancelled",
+            Some("image attachments are not supported by this engine"),
+        );
+        return response;
+    }
     let state = Arc::clone(state);
     let scope_id = scope_id.to_owned();
     match tokio::spawn(async move {

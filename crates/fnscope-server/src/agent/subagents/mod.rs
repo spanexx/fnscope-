@@ -59,7 +59,7 @@ fn text_arg(call: &ToolCall, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Registers the durable sub-agent control tools for one orchestrator turn.
+/// Registers the durable sub-agent control tools for one Project Conductor turn.
 pub fn register(
     registry: &mut ToolRegistry,
     ctx: crate::agent::orchestrator_tools::OrchestratorTools,
