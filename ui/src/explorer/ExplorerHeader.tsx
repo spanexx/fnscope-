@@ -1,5 +1,5 @@
 import React from 'react';
-import { FilePlus, FolderPlus, FolderTree, LogIn, Plus } from 'lucide-react';
+import { FolderTree, LogIn, Plus } from 'lucide-react';
 import Button from '../components/Button';
 import { workspaceLabel, workspacePathHint } from '../scope/workspaceIdentity';
 import type { ScopeDescriptor } from '../types/index';
@@ -13,29 +13,23 @@ interface ExplorerHeaderProps {
   onSearchChange: (value: string) => void;
   searchRef: React.RefObject<HTMLInputElement>;
   searchDisabled: boolean;
-  canManageFiles: boolean;
   ready: boolean;
   mode: ExplorerMode;
   onSwitchMode: (mode: ExplorerMode) => void;
-  onNewFile: () => void;
-  onNewFolder: () => void;
   onAddSchema?: () => void;
   showModeSwitch: boolean;
 }
 
-/** Explorer header: folder identity, search, file controls and mode switch. */
+/** Explorer header: folder identity, search, optional schema action and mode switch. */
 export default function ExplorerHeader({
   scope,
   search,
   onSearchChange,
   searchRef,
   searchDisabled,
-  canManageFiles,
   ready,
   mode,
   onSwitchMode,
-  onNewFile,
-  onNewFolder,
   onAddSchema,
   showModeSwitch,
 }: ExplorerHeaderProps) {
@@ -61,33 +55,6 @@ export default function ExplorerHeader({
         inputRef={searchRef}
         disabled={searchDisabled}
       />
-
-      {canManageFiles ? (
-        <div className="mt-2 flex items-center gap-1" role="group" aria-label="File actions">
-          <button
-            type="button"
-            data-explorer-toolbar-new-file
-            aria-label="New file"
-            title="New file (Ctrl+N)"
-            onClick={onNewFile}
-            className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-line bg-panel text-[12px] text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <FilePlus className="h-3 w-3" aria-hidden="true" />
-            New file
-          </button>
-          <button
-            type="button"
-            data-explorer-toolbar-new-folder
-            aria-label="New folder"
-            title="New folder (Alt+N)"
-            onClick={onNewFolder}
-            className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-line bg-panel text-[12px] text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <FolderPlus className="h-3 w-3" aria-hidden="true" />
-            New folder
-          </button>
-        </div>
-      ) : null}
 
       {onAddSchema ? (
         <Button size="sm" variant="ghost" block className="mt-1.5" onClick={onAddSchema}>

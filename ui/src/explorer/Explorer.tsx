@@ -267,12 +267,9 @@ export default function Explorer({
         onSearchChange={onSearchChange}
         searchRef={searchRef}
         searchDisabled={!ready}
-        canManageFiles={canManageFiles}
         ready={ready}
         mode={mode}
         onSwitchMode={switchMode}
-        onNewFile={() => openCreate('file')}
-        onNewFolder={() => openCreate('folder')}
         onAddSchema={onAddSchema}
         showModeSwitch={showModeSwitch}
       />

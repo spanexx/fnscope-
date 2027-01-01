@@ -1029,11 +1029,14 @@ test('filesystem-first explorer shows files and creation with zero functions in 
   const empty = renderExplorer({ graph: null, files: [], directories: [] });
   assert.match(empty, /data-explorer-workspace-label[^>]*title="work\/demo"[^>]*>demo</);
   assert.match(empty, /This folder is empty/);
-  assert.match(empty, /data-explorer-toolbar-new-file/);
-  assert.match(empty, /data-explorer-toolbar-new-folder/);
+  assert.equal(empty.includes('data-explorer-toolbar-new-file'), false);
+  assert.equal(empty.includes('data-explorer-toolbar-new-folder'), false);
   assert.match(empty, /New file/);
   assert.match(empty, /New folder/);
   assert.doesNotMatch(empty, /No files yet|Waiting for the manifest|project-abcdef0123456789/);
+  const headerSource = readFileSync(join(root, 'src/explorer/ExplorerHeader.tsx'), 'utf8');
+  assert.equal(headerSource.includes('data-explorer-toolbar-new-file'), false);
+  assert.equal(headerSource.includes('data-explorer-toolbar-new-folder'), false);
 
   const readme = { path: 'README.md', size: 12, mtimeMs: 1, language: 'Markdown' };
   for (const status of ['ready', 'empty']) {
@@ -1648,7 +1651,8 @@ test('native shell menu commands map to real app actions and match Rust ids', ()
   assert.match(hook, /runNativeMenuCommand/);
   assert.match(desktop, /fnscope-menu-command/);
   assert.match(desktop, /fnscope-open-path/);
-  assert.match(menu, /if \(isDesktopShell\(\)\) return null/);
+  assert.match(menu, /if \(isMacDesktop\(\)\) return null/);
+  assert.equal(menu.includes('if (isDesktopShell()) return null'), false);
   assert.match(topbar, /fnscope:open-shortcuts/);
   assert.match(saveAs, /save_file_as/);
 });

@@ -70,8 +70,9 @@ DiskFirstGoalSkills (store adapter)
   New file/New folder/Open folder first and schema/draft actions second;
   `ui/src/scope/workspaceIdentity.ts` derives the human folder label, path
   tooltip and `<project> — fnscope` title, never leading with `project-...`.
-  Create/rename/delete are reachable from empty state, the tree toolbar, row
-  controls, context menu, File menu and shortcuts (Ctrl+N, Alt+N, F2, Delete).
+  Create/rename/delete are reachable from empty state, row controls, context
+  menu, File menu and shortcuts (Ctrl+N, Alt+N, F2, Delete); the explorer header
+  carries no permanent create buttons.
 - **Folder-first New Project (W2):** `NewProjectDialog.tsx` +
   `BlueprintDetails.tsx` submit folder path only; `blueprint.ts` derives the
   name from the folder and treats language/framework/database/notes as optional

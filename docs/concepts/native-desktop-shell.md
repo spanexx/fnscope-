@@ -21,8 +21,10 @@ behavior:
   commands through the Tauri event bridge;
 - registers single-instance/activate, argv, drag-drop and dialog hooks;
 - updates window title when the active project changes;
-- hides the HTML menu bar only in desktop when native menu is active; browser
-  keeps the HTML compact menu as fallback.
+- hides the HTML menu bar only on macOS desktop where the OS global app menu is
+  always visible; Windows/Linux desktop and browser keep the HTML compact menu
+  row as the visible fallback (Tauri native menu bars are not visible on the
+  frameless window).
 
 JS/UI only listens for explicit command events and never calls OS APIs directly
 for menu/dialog state. Every menu item maps to an existing real command; no
@@ -46,8 +48,9 @@ delivery, but the shell adapter contract stays.
 - `ui/src/platform/useNativeShell.ts` subscribes to menu commands, OS-opened
   paths and `take_pending_open_path`, maps commands through pure
   `nativeCommands.ts` to existing App actions/events, and calls
-  `set_main_window_title`. `AppMenuBar.tsx` returns `null` only inside the
-  desktop shell so the browser keeps the HTML fallback; `TopBar.tsx` opens
+  `set_main_window_title`. `AppMenuBar.tsx` returns `null` only on macOS
+  desktop, so browser and Windows/Linux desktop keep the visible HTML menu
+  row; `TopBar.tsx` opens
   shortcut help on `fnscope:open-shortcuts`. `saveAs.ts` uses the native dialog
   in desktop. `scripts/check-desktop-acl.mjs` recognizes `pub(crate)` commands
   and verifies the updated permission allowlist.

@@ -15,8 +15,9 @@ and single-instance activation remain release-matrix follow-ups.
       Evidence: UI render test renders README.md under both `ready` and `empty`.
 - [x] Create/rename/delete from empty state, tree controls, right-click context
       menu, File menu and shortcuts on browser and desktop.
-      Evidence: `Explorer.tsx` toolbar/F2/Delete/context menu + AppMenuBar
-      active-file items and source assertions; desktop menu ids match Rust.
+      Evidence: `Explorer.tsx` empty-state/context-menu/F2/Delete + AppMenuBar
+      active-file items and source assertions; desktop menu ids match Rust. The
+      explorer header itself has no permanent New file/New folder buttons.
 - [x] Goal/skill file edit on disk is adopted; UI edit writes disk first;
       deleting file on disk marks/removes cache and does not recreate silently.
       Evidence: store `disk_goal_edits_and_deletions_win...`,
@@ -33,9 +34,9 @@ and single-instance activation remain release-matrix follow-ups.
       terminal/assistant toggles, shortcuts/help; no dead items.
       Evidence: `native_menu.rs` items emit the 21 ids mirrored and tested in
       `nativeCommands.ts`; every id maps to a real action/event.
-- [x] Browser still shows HTML compact menu fallback; desktop hides duplicate
-      HTML menu row.
-      Evidence: `AppMenuBar.tsx` returns null under `isDesktopShell()`; browser
+- [x] Browser and Windows/Linux desktop show the HTML compact menu row; macOS
+      desktop relies on the native global app menu.
+      Evidence: `AppMenuBar.tsx` returns null only under `isMacDesktop()`; browser
       SSR test still renders `data-app-menubar`.
 - [x] Native folder/file dialogs work; argv open path, second-instance focus/open
       and drag-drop open project folder/file; window title updates with project.

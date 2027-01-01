@@ -62,8 +62,10 @@ Status: Implemented (W1-W5); native multi-OS CI matrix remains the release gate
   event bridge (open/new project, open folder, new file/folder, save/save-as,
   search, quote, view switches, toggle explorer/terminal/assistant, shortcuts,
   quit/close).
-- In desktop mode with native menu, hide the HTML File/Edit/View/Help menu row
-  (avoid duplication); browser keeps HTML compact menu bar fallback.
+- Keep the HTML File/Edit/View/Help row visible on Windows/Linux desktop
+  because Tauri native menu bars are not visible in the frameless window; hide
+  it only on macOS desktop where the native global app menu is always visible.
+  Browser uses the same HTML compact menu bar.
 - Native dialogs for folder/file open/save where supported; open path from
   CLI argv, second-instance event (single-instance plugin if compatible), and
   drag-and-drop onto the window; set window title to `<project> — fnscope`.
@@ -83,7 +85,8 @@ Status: Implemented (W1-W5); native multi-OS CI matrix remains the release gate
 4. Explorer exposes create/rename/delete in empty state, tree rows, context
    menu, File menu and shortcuts on browser and desktop.
 5. Desktop app has native OS menu bar/menus with working commands and
-   accelerators on Windows/Linux/macOS; HTML menu is hidden in desktop only.
+   accelerators on Windows/Linux/macOS; macOS relies on the native global menu,
+   while Windows/Linux desktop and browser keep the compact HTML menu row.
 6. Opening a folder from OS dialog, argv, second instance or drag-drop opens
    the same workspace; window title reflects project name.
 7. Existing assistant, blueprint, watcher, terminal and file-editor flows pass.
@@ -92,8 +95,9 @@ Status: Implemented (W1-W5); native multi-OS CI matrix remains the release gate
 
 - **Explorer/status:** `Explorer.tsx` ignores `status === 'empty'` as a gate,
   renders `ModuleTree` for real files/directories with zero functions, defaults
-  to Files mode, and carries toolbar create controls + F2/Delete + File menu
-  rename/delete events. `ExplorerHeader.tsx` shows the derived folder label
+  to Files mode, and carries empty-state create actions, context-menu create,
+  F2/Delete + File menu rename/delete events (no permanent create buttons in the
+  explorer header). `ExplorerHeader.tsx` shows the derived folder label
   with the relative path tooltip. `CanvasStatus.tsx` is extracted from
   `App.tsx`; empty copy and actions are filesystem-first (`New file`, `New
   folder`, `Open folder`; schema/draft ghost actions secondary).

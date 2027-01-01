@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Menu } from 'lucide-react';
-import { isDesktopShell } from '../platform/desktop';
+import { isDesktopShell, isMacDesktop } from '../platform/desktop';
 import { isTypingTarget, shortcutLabel } from '../state/shortcuts';
 import { blockBrowserChromeShortcut, isEditableTarget } from '../state/webviewGuards';
 import type { ViewId } from '../types/index';
@@ -76,7 +76,10 @@ export default function AppMenuBar({
   onToggleAssistant,
   onOpenShortcuts,
 }: AppMenuBarProps) {
-  if (isDesktopShell()) return null;
+  // macOS always renders the native global app menu; Windows/Linux use a
+  // frameless window where Tauri's native menu bar is not visible, so keep the
+  // in-header File/Edit/View/Help fallback there.
+  if (isMacDesktop()) return null;
   // eslint-disable-next-line react-hooks/rules-of-hooks
   const [expanded, setExpanded] = useState(false);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);

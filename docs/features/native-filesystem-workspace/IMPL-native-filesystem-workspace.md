@@ -9,7 +9,9 @@ Status: Implemented W1-W5 in commits e8b40b5, 06a15e6, W3-W5 (see git log on fea
   as ready workspace content.
 - Explorer empty state (no files) shows `New file` / `New folder` and renders the
   inline input; filesystem tree always available when status ready; show
-  zero-function files/folders with function badges; keep right-click/File menu.
+  zero-function files/folders with function badges; create/rename/delete live in
+  empty state, context menu, File menu and shortcuts (the explorer header has no
+  permanent create buttons).
 - Canvas empty state gets `New file`/`New folder` actions and keeps Add
   schema/draft as secondary options.
 - Replace scope/manifest/internal-id empty copy with folder/workspace language;
