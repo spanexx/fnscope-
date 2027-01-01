@@ -51,7 +51,7 @@ function UnifiedDiff({ diff }: { diff: string }) {
   return (
     <div
       data-diff-view
-      className="max-h-[360px] overflow-auto overscroll-contain border-t border-line/70 bg-bg/70 font-mono text-[11.5px] leading-[1.65]"
+      className="max-h-[360px] overflow-auto border-t border-line/70 bg-bg/70 font-mono text-[11.5px] leading-[1.65]"
     >
       <div className="min-w-max py-1.5">
         {rows.map((row, index) => {

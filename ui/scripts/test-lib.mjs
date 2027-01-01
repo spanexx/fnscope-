@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13239,6 +13239,8 @@ test('code run cards stay collapsed by default and keep summary and failures vis
   assert.match(ok, /140ms/);
   assert.match(ok, /const total = 40 \+ 2/);
   assert.match(ok, /data-code-run-result/);
+  assert.equal(ok.includes('overscroll-contain'), false);
+  assert.match(ok, /max-h-44 overflow-auto/);
 
   const failed = render({
     step: { ...step, state: 'failed', detail: 'boom' },
@@ -13803,4 +13805,87 @@ test('provider retry events project to a live waiting notice and resolved marker
   const merge = read('src/assistant/turnMerge.ts');
   assert.match(merge, /event\.kind === 'ProviderRetrying'/);
   assert.match(merge, /event\.kind === 'ProviderRetryResolved'/);
+});
+
+test('assistant nested scroll blocks chain wheel scrolling to the thread', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const sourceDir = join(root, 'src/assistant');
+  const assistantFiles = readdirSync(sourceDir).filter((name) => /\.(ts|tsx)$/.test(name));
+  assert.ok(assistantFiles.includes('BlueprintIssuesModal.tsx'));
+  for (const file of assistantFiles) {
+    const source = read(`src/assistant/${file}`);
+    assert.equal(
+      /onWheel\b|addEventListener\(\s*['"]wheel['"]|removeEventListener\(\s*['"]wheel['"]/.test(source),
+      false,
+      `${file} must not swallow wheel events`
+    );
+    if (file === 'BlueprintIssuesModal.tsx') {
+      // Modal overlay containment is the single documented exception: it keeps
+      // wheel input inside the dialog instead of scrolling the panel behind it.
+      assert.match(source, /min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-2/);
+    } else {
+      assert.equal(source.includes('overscroll-contain'), false, `${file} must chain nested scroll`);
+      assert.equal(source.includes('overscroll-none'), false, `${file} must chain nested scroll`);
+      assert.equal(
+        /overscrollBehavior|overscroll-behavior/.test(source),
+        false,
+        `${file} must not override overscroll behavior`
+      );
+    }
+  }
+
+  const codeRun = read('src/assistant/CodeRunCard.tsx');
+  assert.equal((codeRun.match(/overflow-auto/g) ?? []).length, 4, 'code.run keeps four manual scrollers');
+  assert.match(codeRun, /data-code-run-input/);
+  assert.match(codeRun, /data-code-run-result/);
+  const shell = read('src/assistant/ShellLiveTail.tsx');
+  assert.match(shell, /data-shell-output/);
+  assert.match(shell, /data-shell-live-output/);
+  const fileCards = read('src/assistant/StreamFileCards.tsx');
+  assert.match(fileCards, /data-diff-view[\s\S]{0,120}max-h-\[360px\] overflow-auto/);
+  const stream = read('src/assistant/AssistantStream.tsx');
+  assert.match(stream, /data-thought-scroll=\{working \? 'working' : undefined\}[\s\S]{0,80}max-h-80 overflow-y-auto pb-1/);
+  assert.match(stream, /max-h-40 overflow-auto whitespace-pre-wrap break-words rounded/);
+  assert.match(stream, /max-h-32 overflow-y-auto whitespace-pre-wrap break-words/);
+  assert.match(stream, /data-terminal-part="digest"/);
+  assert.match(stream, /data-terminal-part="tail"/);
+  const orchestrator = read('src/assistant/OrchestratorCards.tsx');
+  assert.match(orchestrator, /max-h-44 overflow-auto whitespace-pre-wrap/);
+  const parts = read('src/assistant/LiveOperatorParts.tsx');
+  assert.match(parts, /aria-label="Live tasks" className="mb-1\.5 max-h-40 space-y-0\.5 overflow-y-auto"/);
+  const reply = read('src/assistant/LiveOperatorReply.tsx');
+  assert.match(reply, /data-live-thread[\s\S]{0,160}overflow-y-auto pr-1/);
+  assert.match(reply, /data-live-tasks-dropdown[\s\S]{0,160}overflow-y-auto rounded-lg/);
+  const hud = read('src/assistant/LiveOperatorHud.tsx');
+  assert.match(hud, /data-live-operator-content[\s\S]{0,120}overflow-y-auto"/);
+  const tasks = read('src/assistant/TasksSticker.tsx');
+  assert.match(tasks, /max-h-56 space-y-1 overflow-y-auto px-2 py-1\.5/);
+  const header = read('src/assistant/AssistantHeader.tsx');
+  assert.match(header, /max-h-\[196px\] overflow-y-auto" aria-label="Sessions"/);
+  const rail = read('src/assistant/AssistantSideRail.tsx');
+  assert.match(rail, /data-rail-scroll[\s\S]{0,140}overflow-y-auto \[scrollbar-width:none\]/);
+  assert.match(rail, /data-assistant-rail[\s\S]{0,150}overflow-y-auto border-r/);
+
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  assert.match(panel, /data-thread-scroll/);
+  assert.match(panel, /className="min-h-\[120px\] flex-1 overflow-y-auto px-3 pb-5 pt-3"/);
+  const scrollHandler = panel.match(/const handleListScroll = \(\) => \{[\s\S]*?\n  \};/)?.[0] ?? '';
+  assert.ok(scrollHandler.length > 0, 'thread scroll handler is present');
+  assert.equal(/preventDefault|stopPropagation/.test(scrollHandler), false, 'thread scroll handler never blocks scrolling');
+  assert.equal(panel.includes('onWheel'), false);
+
+  const css = read('src/input.css');
+  assert.equal(/overscroll-behavior/.test(css), false, 'no global overscroll barrier');
+  for (const file of [
+    'src/components/CodeBlock.tsx',
+    'src/components/FileMarkdownPreview.tsx',
+    'src/components/JsonExplorer.tsx',
+  ]) {
+    const source = read(file);
+    assert.equal(
+      /overscroll-contain|overscrollBehavior|overscroll-behavior/.test(source),
+      false,
+      `${file} must not trap assistant scroll`
+    );
+  }
 });

@@ -32,7 +32,7 @@ export function ShellOutputBlock({
       {show ? (
         <pre
           data-shell-output
-          className="mt-1 max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/70 pl-3 font-mono text-[11px] leading-4 text-faint"
+          className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words border-l border-line/70 pl-3 font-mono text-[11px] leading-4 text-faint"
         >
           {output}
         </pre>
@@ -112,7 +112,7 @@ export default function LiveShellTail({
     <div data-shell-live-block={sessionId} className="mt-1">
       <pre
         data-shell-live-output
-        className="max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-accent/50 pl-3 font-mono text-[11px] leading-4 text-muted"
+        className="max-h-40 overflow-auto whitespace-pre-wrap break-words border-l border-accent/50 pl-3 font-mono text-[11px] leading-4 text-muted"
       >
         {text}
       </pre>

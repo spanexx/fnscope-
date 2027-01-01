@@ -86,7 +86,7 @@ export default function TasksSticker({
               <X className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
-          <ul className="max-h-56 space-y-1 overflow-y-auto overscroll-contain px-2 py-1.5">
+          <ul className="max-h-56 space-y-1 overflow-y-auto px-2 py-1.5">
             {tasks.map((task) => (
               <li key={task.id} className="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.45]">
                 {task.status === 'completed' ? (

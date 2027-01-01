@@ -100,7 +100,7 @@ function RailScroll({ children, className = '' }: RailScrollProps) {
         ref={ref}
         data-rail-scroll
         onScroll={update}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {children}
       </div>
@@ -223,7 +223,7 @@ export default function AssistantSideRail({
     <aside
       data-assistant-rail
       aria-label="Assistant side rail"
-      className="flex h-full w-[236px] shrink-0 flex-col gap-2.5 overflow-y-auto overscroll-contain border-r border-line bg-surface/80 p-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="flex h-full w-[236px] shrink-0 flex-col gap-2.5 overflow-y-auto border-r border-line bg-surface/80 p-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       <section
         data-rail-tasks
