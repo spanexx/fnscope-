@@ -116,18 +116,29 @@ Views import `source-control` facade; no sibling module reaches private files.
 - `ProvenanceStrip` shows an icon-only `Source Control` trigger (`GitBranch` icon,
   `data-source-control-trigger`); the pending change count is exposed in the accessible
   label/title instead of a visible text label or badge. Clicking opens the overlay drawer.
-- Drawer (`data-source-control-drawer`) is a right-side overlay over a dim
-  backdrop; X, Esc and backdrop click close it.
+- Drawer (`data-source-control-drawer`) is a near-full-width right-side overlay over a dim
+  backdrop (92vw default, resizable to 98vw); X, Esc and backdrop click close it.
 - Tabs `Changes` (active, underlined) and `History`.
-- `Changes` left column groups `CHANGED BLUEPRINTS <N>` (blueprint, schema,
-  draft, goal, skill, annotation with M/A badges and subtitles) and
-  `CHANGED FILES <N>` (monospace path, M/A/D badge, `+N âˆ’M`).
-- Selecting a row shows its header and type chip (`blueprint change` for
-  artifacts, `file change` for files), a scrollable diff with line-number
-  gutter and red/green washes, and the quiet footer.
+- `Changes` left column has a search field (`data-source-control-search`) filtering both
+  groups (title/subtitle/path/function/diff text, all-token case-insensitive) and two
+  collapsible section headers (`data-source-control-section="blueprints" | "files"`,
+  `aria-expanded`) for `CHANGED BLUEPRINTS <N>` (blueprint, schema, draft, goal, skill,
+  annotation with M/A badges and subtitles) and `CHANGED FILES <N>` (monospace path, M/A/D
+  badge, `+N −M`). Pending goal proposals show an `Awaiting approval` chip and suppress
+  `Mark reviewed`.
+- Selecting a row shows its header and type chip (`blueprint change` for artifacts, `file
+  change` for files), and a diff workspace (`fill`) that uses all remaining width and height
+  rather than a compact box.
+- Long diff lines scroll horizontally without a native scrollbar: overlay left/right chevron
+  buttons (`data-diff-scroll-left`, `data-diff-scroll-right`) appear only when that direction
+  is scrollable and scroll by 60% of the visible width. Vertical scrolling and the bottom fade
+  stay intact.
+- `History` rows are clickable (`data-source-control-history-row`): artifact rows switch to
+  `Changes` and select the artifact; file change events resolve and reveal the matching changed
+  file row, expanding its section and focusing it.
 - The drawer's left edge is a resize separator (`data-source-control-resizer`,
-  `role="separator"`); dragging left expands it (and ArrowLeft/ArrowRight nudges
-  it), clamped to 360px..window width and persisted in `localStorage`.
+  `role="separator"`); dragging left expands it (and ArrowLeft/ArrowRight nudges it), clamped to
+  `min(720px, window width)..min(98vw, window width)` and persisted in `localStorage`.
 - The file editor surfaces Source Control for the open file
   (`data-file-source-control-state`): `N unreviewed` or `Accepted`, an accept
   button that marks the file's pending function rows reviewed, and inline

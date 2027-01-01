@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 const STORAGE_KEY = 'fnscope-source-control-width';
-const MIN_WIDTH = 680;
+const MIN_WIDTH = 720;
 
 function widthBounds(): { floor: number; ceiling: number } {
-  const inner = typeof window === 'undefined' ? 1040 : window.innerWidth;
-  return { floor: Math.min(MIN_WIDTH, inner), ceiling: Math.min(1040, inner) };
+  const inner = typeof window === 'undefined' ? 1440 : window.innerWidth;
+  // Leave a sliver of backdrop at the ceiling so the overlay never fully disappears.
+  const ceiling = Math.max(1, Math.min(inner, Math.round(inner * 0.98)));
+  return { floor: Math.min(MIN_WIDTH, ceiling), ceiling };
 }
 
 function clampWidth(value: number): number {
@@ -74,7 +76,7 @@ export function useDrawerResize() {
     event.preventDefault();
     event.stopPropagation();
     const panel = event.currentTarget.parentElement;
-    const startWidth = width ?? panel?.getBoundingClientRect().width ?? 720;
+    const startWidth = width ?? panel?.getBoundingClientRect().width ?? 900;
     drag.current = { startX: event.clientX, startWidth };
     latest.current = startWidth;
     event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -83,7 +85,7 @@ export function useDrawerResize() {
   const onResizeKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    const current = width ?? event.currentTarget.parentElement?.getBoundingClientRect().width ?? 720;
+    const current = width ?? event.currentTarget.parentElement?.getBoundingClientRect().width ?? 900;
     const next = clampWidth(current + (event.key === 'ArrowLeft' ? 32 : -32));
     setWidth(next);
     saveWidth(next);

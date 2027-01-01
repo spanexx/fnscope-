@@ -33,6 +33,8 @@ function artifactFromRaw(raw: unknown): SourceControlArtifactView | null {
   if (!id) return null;
   const diffText = text(raw.diffText ?? raw.diff_text);
   const reviewedAt = text(raw.reviewedAt ?? raw.reviewed_at);
+  const pendingApproval =
+    raw.pendingApproval === true || raw.pending_approval === true;
   return {
     id,
     projectId: text(raw.projectId ?? raw.project_id),
@@ -44,6 +46,7 @@ function artifactFromRaw(raw: unknown): SourceControlArtifactView | null {
     ...(diffText ? { diffText } : {}),
     source: text(raw.source, 'user'),
     ...(reviewedAt ? { reviewedAt } : {}),
+    ...(pendingApproval ? { pendingApproval: true } : {}),
     createdAt: text(raw.createdAt ?? raw.created_at),
   };
 }

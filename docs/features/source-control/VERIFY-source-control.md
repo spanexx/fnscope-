@@ -154,6 +154,20 @@ Two independent read-only critics ran against the tree:
   runner tests require Node 22+; three 5 s process timeouts on the shared
   Windows-mounted target. Not introduced by this pack.
 
+## 2027-01-01 — drawer workspace redesign
+
+- Source Control drawer now uses the viewport (92vw default / resize up to 98vw) with a
+  `fill` diff pane occupying remaining width and height.
+- Diff viewer hides the native horizontal scrollbar and exposes edge scroll chevrons
+  (`data-diff-scroll-left`/`right`) only when scrollable; vertical scroll and fade remain.
+- Changes view has search (`data-source-control-search`), collapsible section headers
+  (`data-source-control-section`), no-results states, and pending-approval chips that hide
+  `Mark reviewed` for synthetic goal proposals.
+- History rows are buttons (`data-source-control-history-row`) that switch to Changes and
+  select/reveal the matching artifact or changed file row.
+- Verified by added UI model/source tests and the full local/CI gate (orchestrator records
+  final counts after integration).
+
 ## 2026-12-30 — icon-only status-bar trigger
 
 - `SourceControlTrigger` now renders only the `GitBranch` icon (`data-source-control-trigger`);
