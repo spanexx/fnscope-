@@ -5,7 +5,7 @@ import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import { isLiveMode, liveRunnerLabel } from './invokeMode';
 import type { InvocationVisual } from './invocation';
-import { jsonSummary, parseJsonText } from '../json/jsonPreview';
+import { jsonSummary, parseJsonText } from '../json/jsonPreview'; import { workspaceLabel } from '../scope/workspaceIdentity';
 import type { FnRecord, InvokeReceiver, InvokeResponse, ScopeDescriptor } from '../types/index';
 import RunStatus from '../views/RunStatus';
 import JsonBlock from './JsonBlock';
@@ -406,9 +406,9 @@ export default function InvokeDrawer({
         </div>
         <p
           className="truncate font-mono text-[11px] text-muted"
-          title={`${scope.label} \u00b7 ${fn.module} \u00b7 ${route}`}
+          title={`${workspaceLabel(scope)} \u00b7 ${fn.module} \u00b7 ${route}`}
         >
-          {scope.label} {'\u00b7'} {fn.module}
+          {workspaceLabel(scope)} {'\u00b7'} {fn.module}
         </p>
       </div>
 

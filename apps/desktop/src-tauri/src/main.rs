@@ -3,12 +3,11 @@
 //! Desktop shell: start the existing local server, then point a native window at it.
 //!
 //! The browser/CLI paths remain the source of truth. The desktop app only owns
-//! the in-process listener lifetime, the native window, persisted UI state and
-//! the command runner behind the integrated terminal.
+//! the in-process listener lifetime, the native window/menu/dialogs, persisted
+//! UI state and the command runner behind the integrated terminal.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
@@ -18,9 +17,11 @@ use fnscope_store::Store;
 use tauri::{
     AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
 };
-use tauri_plugin_dialog::DialogExt;
 
+mod native_menu;
+mod shell;
 mod terminal;
+mod ui_state;
 
 /// Native Tauri event runtime backing [`TauriIpcBridge`].
 struct TauriRuntime {
@@ -48,16 +49,15 @@ impl TauriIpcRuntime for TauriRuntime {
     }
 }
 
-/// Keeps the server runtime and its shutdown handle alive for the window's lifetime.
+/// Keeps the server runtime, shutdown handle and pending OS path for the window's lifetime.
 struct DesktopState {
     runtime: tokio::runtime::Runtime,
     server: Mutex<Option<WorkspaceServer>>,
     /// One cell per running terminal command, polled by the UI.
     terminal_runs: Mutex<HashMap<String, terminal::RunCell>>,
+    /// Startup path from argv, consumed once by the UI after hydration.
+    pending_open_path: Mutex<Option<String>>,
 }
-
-/// Persisted UI state file name under the app data directory.
-const UI_STATE_FILE: &str = "ui-state.json";
 
 /// Label prefix shared by all native detachable panel windows.
 const PANEL_WINDOW_PREFIX: &str = "fnscope-panel-";
@@ -125,41 +125,6 @@ fn focus_panel_window(app: AppHandle, label: String) -> bool {
     let _ = window.unminimize();
     let _ = window.show();
     window.set_focus().is_ok()
-}
-
-/// Absolute path of the persisted UI state; creates the parent directory.
-fn ui_state_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("cannot resolve the app data directory: {error}"))?;
-    std::fs::create_dir_all(&dir)
-        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-    Ok(dir.join(UI_STATE_FILE))
-}
-
-/// Reads the saved state as raw JSON for the webview to hydrate.
-#[tauri::command]
-fn load_ui_state(app: AppHandle) -> Result<Option<String>, String> {
-    let path = ui_state_path(&app)?;
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => Ok(Some(raw)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
-    }
-}
-
-/// Writes the whole state object; a malformed payload is rejected before it lands.
-#[tauri::command]
-fn save_ui_state(app: AppHandle, state: String) -> Result<(), String> {
-    let parsed: serde_json::Value = serde_json::from_str(&state)
-        .map_err(|error| format!("UI state is not valid JSON: {error}"))?;
-    if !parsed.is_object() {
-        return Err("UI state must be a JSON object".to_owned());
-    }
-    let path = ui_state_path(&app)?;
-    std::fs::write(&path, state)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 /// Runs one terminal command off the UI thread.
@@ -241,26 +206,6 @@ async fn terminal_complete(
         .map_err(|error| format!("completion task failed: {error}"))
 }
 
-/// Native folder picker; the blocking call is safe in an async command thread.
-#[tauri::command]
-async fn pick_folder(app: AppHandle) -> Option<String> {
-    app.dialog()
-        .file()
-        .set_title("Open a folder in fnscope")
-        .blocking_pick_folder()
-        .and_then(|path| path.into_path().ok())
-        .map(|path| path.to_string_lossy().into_owned())
-}
-
-/// Palette saved by the last session, used to avoid a paper flash on a graphite launch.
-fn saved_theme(app: &AppHandle) -> Option<String> {
-    let path = ui_state_path(app).ok()?;
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let theme = value.get("theme")?.as_str()?;
-    matches!(theme, "paper" | "graphite").then(|| theme.to_owned())
-}
-
 fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -299,20 +244,32 @@ fn main() {
     };
     let url = url::Url::parse(&format!("http://{}", server.addr()))
         .expect("the bound loopback address is a valid URL");
+    let initial_path = shell::existing_arg_path(std::env::args())
+        .map(|path| path.to_string_lossy().into_owned())
+        .or_else(|| shell::open_path_from_args(std::env::args()));
 
     let state = DesktopState {
         runtime,
         server: Mutex::new(Some(server)),
         terminal_runs: Mutex::new(HashMap::new()),
+        pending_open_path: Mutex::new(initial_path),
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            shell::handle_second_instance(app, args, cwd);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
-            load_ui_state,
-            save_ui_state,
+            ui_state::load_ui_state,
+            ui_state::save_ui_state,
+            shell::pick_folder,
+            shell::pick_file,
+            shell::save_file_as,
+            shell::set_main_window_title,
+            shell::take_pending_open_path,
             list_panel_windows,
             create_panel_window,
             focus_panel_window,
@@ -320,9 +277,9 @@ fn main() {
             terminal_start,
             terminal_poll,
             terminal_cancel,
-            terminal_complete,
-            pick_folder
+            terminal_complete
         ])
+        .on_menu_event(|app, event| native_menu::handle_menu_event(app, &event))
         .on_window_event(|window, event| {
             // Broadcast native destruction so the main shell docks a panel even
             // when WebView2 skips beforeunload/BroadcastChannel during close.
@@ -330,6 +287,15 @@ fn main() {
                 if let Some(panel_id) = window.label().strip_prefix(PANEL_WINDOW_PREFIX) {
                     if matches!(panel_id, "assistant" | "terminal" | "inspector") {
                         let _ = window.app_handle().emit("fnscope-panel-closed", panel_id);
+                    }
+                }
+            }
+            if window.label() == "main" {
+                if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
+                    event
+                {
+                    if let Some(path) = paths.first() {
+                        shell::deliver_open_path(window.app_handle(), path);
                     }
                 }
             }
@@ -355,7 +321,7 @@ fn main() {
 
             // The palette query keeps the pre-paint script in sync with the saved state.
             let mut window_url = url.clone();
-            if let Some(theme) = saved_theme(app.handle()) {
+            if let Some(theme) = ui_state::saved_theme(app.handle()) {
                 window_url.query_pairs_mut().append_pair("theme", &theme);
             }
 
@@ -380,17 +346,35 @@ fn main() {
             }
 
             builder.build()?;
+            let menu = native_menu::build(app.handle())?;
+            app.set_menu(menu)?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("fnscope desktop app")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
+        .run(|app, event| match event {
+            RunEvent::Exit => {
                 if let Some(state) = app.try_state::<DesktopState>() {
                     if let Some(server) = state.server.lock().expect("server state").take() {
                         state.runtime.block_on(server.shutdown());
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            RunEvent::Opened { urls } => {
+                for url in urls {
+                    if let Ok(path) = url.to_file_path() {
+                        shell::deliver_open_path(app, &path);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            _ => {}
         });
 }

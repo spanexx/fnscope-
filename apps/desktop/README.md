@@ -2,6 +2,15 @@
 
 Tauri 2 wrapper around the existing fnscope server and UI.
 
+## Native shell
+
+- OS application menu built in Rust (`src/native_menu.rs`): macOS app menu +
+  File/Edit/View/Window/Help; Windows/Linux File/Edit/View/Help. Items emit
+  `fnscope-menu-command` ids handled by `ui/src/platform/nativeCommands.ts`.
+- Native folder/file pickers, Save As dialog, window title
+  (`<project> — fnscope`), argv open path and drag-drop go through
+  `src/shell.rs`; the browser keeps the HTML menu fallback.
+
 ## How it works
 
 The app opens the same SQLite store as `fnscope open`, builds the stored-project workspace,

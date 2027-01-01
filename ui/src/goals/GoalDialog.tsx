@@ -21,6 +21,7 @@ import {
 import type { ScopeDescriptor } from '../types/index';
 import TypesPanel from '../types/TypesPanel';
 import AnnotationsPanel from '../annotations/AnnotationsPanel';
+import { workspaceLabel } from '../scope/workspaceIdentity';
 import { useFocusTrap } from '../state/useFocusTrap';
 
 export type WorkspaceTab = 'annotations' | 'types' | 'plan';
@@ -121,7 +122,7 @@ export default function GoalDialog({
 
   if (!openDialog || !scope) return null;
 
-  const projectLabel = scope.label || scope.id;
+  const projectLabel = workspaceLabel(scope);
   const activeGoal = detail?.goal ?? null;
   const activeSkillIdNow = activeSkillId || goalState.activeSkillId;
   const activeSkill = skills.find((skill) => skill.id === activeSkillIdNow) ?? null;

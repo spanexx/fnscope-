@@ -40,7 +40,7 @@ function invokedCommands() {
 /** Commands registered on the Tauri app builder. */
 function registeredCommands() {
   const found = new Set();
-  const command = /#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)/g;
+  const command = /#\[tauri::command\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)/g;
   for (const file of walk(DESKTOP_SRC)) {
     if (!file.endsWith('.rs')) continue;
     for (const match of readFileSync(file, 'utf8').matchAll(command)) found.add(match[1]);

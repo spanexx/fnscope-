@@ -1,4 +1,6 @@
-/** Browser/desktop "Save As..." helper used by Ctrl+Shift+S and the File menu. */
+/** Desktop/browser "Save As..." helper used by Ctrl+Shift+S and the File menu. */
+import { desktopInvoke, isDesktopShell } from '../platform/desktop';
+
 export interface SaveFilePickerWindow extends Window {
   showSaveFilePicker?: (options?: { suggestedName?: string }) => Promise<{
     createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }>;
@@ -10,6 +12,13 @@ export async function saveTextFileAs(
   suggestedName: string,
   text: string
 ): Promise<'saved' | 'downloaded' | 'cancelled'> {
+  if (isDesktopShell()) {
+    const saved = await desktopInvoke<string | null>('save_file_as', {
+      suggestedName,
+      content: text,
+    });
+    return saved ? 'saved' : 'cancelled';
+  }
   const picker = (window as SaveFilePickerWindow).showSaveFilePicker;
   if (typeof picker === 'function') {
     try {

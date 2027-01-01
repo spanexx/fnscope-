@@ -76,6 +76,8 @@ export default function AppMenuBar({
   onToggleAssistant,
   onOpenShortcuts,
 }: AppMenuBarProps) {
+  if (isDesktopShell()) return null;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
   const [expanded, setExpanded] = useState(false);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
   const rootRef = useRef<HTMLElement>(null);

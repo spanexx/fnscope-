@@ -4,6 +4,7 @@ import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import { StatusBanners } from '../ai/settingsUi';
+import { workspaceLabel } from '../scope/workspaceIdentity';
 import type { ScopeDescriptor } from '../types/index';
 import { useFocusTrap } from '../state/useFocusTrap';
 import WatcherProfileEditor from './WatcherProfileEditor';
@@ -131,7 +132,7 @@ export default function WatchersDialog({
             </span>
             <div className="flex min-w-0 items-baseline gap-2">
               <h3 className="shrink-0 text-[15px] font-semibold text-ink">Watchers</h3>
-              <p className="min-w-0 truncate text-[12px] text-muted">{scope.label || scope.id}</p>
+              <p className="min-w-0 truncate text-[12px] text-muted">{workspaceLabel(scope)}</p>
             </div>
           </div>
           <IconButton label="Close Watchers" size="sm" onClick={requestClose} disabled={busy !== null}>

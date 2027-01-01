@@ -10,6 +10,11 @@ interface TauriInternals {
   invoke: (command: string, args?: unknown) => Promise<unknown>;
 }
 
+/** Tauri event emitted by the Rust native menu with a frontend command id. */
+export const NATIVE_MENU_EVENT = 'fnscope-menu-command';
+/** Tauri event emitted when a path is opened from OS argv, reopen, or drag-drop. */
+export const NATIVE_OPEN_PATH_EVENT = 'fnscope-open-path';
+
 /** True only inside the Tauri webview; the browser lane has no window chrome to draw. */
 export function isDesktopShell(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -87,13 +92,8 @@ export async function focusPanelWindow(label: string): Promise<boolean> {
   }
 }
 
-/**
- * Subscribes to native `fnscope-panel-closed` events emitted when a popped-out
- * panel window is destroyed. Returns an unsubscribe callback.
- */
-export async function listenPanelClosed(
-  onClosed: (panelId: string) => void
-): Promise<() => void> {
+/** Subscribes to one string-payload Tauri event; returns an unlisten callback. */
+async function listenStringEvent(eventName: string, onPayload: (value: string) => void): Promise<() => void> {
   if (!isDesktopShell()) return () => {};
   const win = window as unknown as {
     __TAURI_INTERNALS__?: {
@@ -105,21 +105,41 @@ export async function listenPanelClosed(
   if (!internals || typeof transform !== 'function') return () => {};
   try {
     const handler = transform((event) => {
-      if (typeof event?.payload === 'string' && event.payload) onClosed(event.payload);
+      if (typeof event?.payload === 'string' && event.payload) onPayload(event.payload);
     });
     const eventId = (await internals.invoke('plugin:event|listen', {
-      event: 'fnscope-panel-closed',
+      event: eventName,
       target: { kind: 'Any' },
       handler,
     })) as number;
     return () => {
       void internals
-        .invoke('plugin:event|unlisten', { event: 'fnscope-panel-closed', eventId })
+        .invoke('plugin:event|unlisten', { event: eventName, eventId })
         .catch(() => {});
     };
   } catch {
     return () => {};
   }
+}
+
+/**
+ * Subscribes to native `fnscope-panel-closed` events emitted when a popped-out
+ * panel window is destroyed. Returns an unsubscribe callback.
+ */
+export function listenPanelClosed(onClosed: (panelId: string) => void): Promise<() => void> {
+  return listenStringEvent('fnscope-panel-closed', onClosed);
+}
+
+/** Subscribes to native menu commands emitted by the Rust menu adapter. */
+export function listenNativeMenuCommands(
+  onCommand: (command: string) => void
+): Promise<() => void> {
+  return listenStringEvent(NATIVE_MENU_EVENT, onCommand);
+}
+
+/** Subscribes to OS-opened paths (second instance, macOS open, drag-drop). */
+export function listenNativeOpenPath(onPath: (path: string) => void): Promise<() => void> {
+  return listenStringEvent(NATIVE_OPEN_PATH_EVENT, onPath);
 }
 
 /**

@@ -9,6 +9,10 @@ fn main() {
             "terminal_run",
             "terminal_complete",
             "pick_folder",
+            "pick_file",
+            "save_file_as",
+            "set_main_window_title",
+            "take_pending_open_path",
         ]),
     ))
     .expect("tauri build");

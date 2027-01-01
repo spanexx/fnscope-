@@ -187,6 +187,11 @@ const { API_WORKSPACE_LABEL, panelIdFromWindowLabel, panelWindowLabel, panelWind
   'src/state/panelRecovery.ts',
   'panel-recovery'
 );
+const {
+  NATIVE_MENU_COMMAND_IDS,
+  nativeMenuAction,
+  runNativeMenuCommand,
+} = await bundle('src/platform/nativeCommands.ts', 'native-commands');
 const { apiRailScrollEdges } = await bundle(
   'src/apiworkbench/railScroll.ts',
   'api-rail-scroll'
@@ -1549,6 +1554,102 @@ test('desktop menu bar, shortcuts help and browser-behavior guards are wired', (
   assert.match(css, /html\[data-panel-window\] \.ws-topbar/);
   assert.match(css, /\.ws-theme-switch\s*\{/);
   assert.match(css, /\.ws-theme-switch\[aria-checked='true'\] \.ws-theme-switch-thumb/);
+});
+
+test('native shell menu commands map to real app actions and match Rust ids', () => {
+  for (const command of NATIVE_MENU_COMMAND_IDS) {
+    assert.ok(nativeMenuAction(command), command);
+  }
+  assert.equal(nativeMenuAction('quit-app'), null);
+  assert.equal(nativeMenuAction('placeholder'), null);
+
+  const calls = [];
+  const events = [];
+  const actions = {
+    newProject: () => calls.push('new-project'),
+    openFolder: () => calls.push('open-folder'),
+    openFile: () => calls.push('open-file'),
+    newFile: () => calls.push('new-file'),
+    newFolder: () => calls.push('new-folder'),
+    searchProject: () => calls.push('search-project'),
+    renameActiveFile: () => calls.push('rename-active-file'),
+    deleteActiveFile: () => calls.push('delete-active-file'),
+    onChangeView: (view) => calls.push(`view:${view}`),
+    toggleExplorer: () => calls.push('toggle-explorer'),
+    toggleTerminal: () => calls.push('toggle-terminal'),
+    toggleAssistant: () => calls.push('toggle-assistant'),
+  };
+  const dispatch = (name, detail) => events.push([name, detail]);
+  for (const command of NATIVE_MENU_COMMAND_IDS) {
+    assert.equal(runNativeMenuCommand(command, actions, dispatch), true, command);
+  }
+  assert.equal(runNativeMenuCommand('nope', actions, dispatch), false);
+  assert.ok(calls.includes('new-project'));
+  assert.ok(calls.includes('open-folder'));
+  assert.ok(calls.includes('open-file'));
+  assert.ok(calls.includes('new-file'));
+  assert.ok(calls.includes('new-folder'));
+  assert.ok(calls.includes('view:story'));
+  assert.ok(calls.includes('view:node'));
+  assert.ok(calls.includes('toggle-terminal'));
+  assert.ok(events.some(([name, detail]) => name === 'fnscope:editor-menu' && detail === 'save'));
+  assert.ok(events.some(([name, detail]) => name === 'fnscope:editor-menu' && detail === 'save-as'));
+  assert.ok(events.some(([name, detail]) => name === 'fnscope:editor-menu' && detail === 'quote'));
+  assert.ok(events.some(([name]) => name === 'fnscope:open-repo-search'));
+  assert.ok(events.some(([name]) => name === 'fnscope:open-shortcuts'));
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const menuRust = read('../apps/desktop/src-tauri/src/native_menu.rs');
+  const mainRust = read('../apps/desktop/src-tauri/src/main.rs');
+  const shellRust = read('../apps/desktop/src-tauri/src/shell.rs');
+  const block = menuRust.match(/MENU_COMMAND_IDS: &\[&str\] = &\[([\s\S]*?)\];/);
+  assert.ok(block, 'Rust menu id table exists');
+  const rustIds = [...block[1].matchAll(/"([a-z0-9-]+)"/g)].map((match) => match[1]).sort();
+  assert.deepEqual(rustIds, [...NATIVE_MENU_COMMAND_IDS].sort());
+  assert.match(menuRust, /Submenu::new\(app, "File"/);
+  assert.match(menuRust, /Submenu::new\(app, "Edit"/);
+  assert.match(menuRust, /Submenu::new\(app, "View"/);
+  assert.match(menuRust, /HELP_SUBMENU_ID/);
+  assert.match(menuRust, /WINDOW_SUBMENU_ID/);
+  assert.match(menuRust, /cfg\(target_os = "macos"\)/);
+  assert.match(menuRust, /CmdOrCtrl\+Shift\+N/);
+  assert.match(menuRust, /CmdOrCtrl\+O/);
+  assert.match(menuRust, /CmdOrCtrl\+S/);
+  assert.match(menuRust, /PredefinedMenuItem::quit/);
+  assert.match(menuRust, /PredefinedMenuItem::close_window/);
+  assert.match(menuRust, /handle_menu_event/);
+  assert.doesNotMatch(menuRust, /"(placeholder|todo|coming soon)"/i);
+  assert.match(mainRust, /on_menu_event/);
+  assert.match(mainRust, /app\.set_menu\(menu\)\?/);
+  assert.match(mainRust, /DragDropEvent::Drop/);
+  assert.match(mainRust, /RunEvent::Opened/);
+  assert.match(mainRust, /RunEvent::Reopen/);
+  assert.match(mainRust, /tauri_plugin_single_instance::init/);
+  assert.match(mainRust, /handle_second_instance/);
+  assert.match(shellRust, /blocking_pick_file/);
+  assert.match(shellRust, /blocking_save_file/);
+  assert.match(shellRust, /set_title/);
+  assert.match(shellRust, /OPEN_PATH_EVENT/);
+
+  const app = read('src/App.tsx');
+  const hook = read('src/platform/useNativeShell.ts');
+  const desktop = read('src/platform/desktop.ts');
+  const menu = read('src/components/AppMenuBar.tsx');
+  const topbar = read('src/components/TopBar.tsx');
+  const saveAs = read('src/files/saveAs.ts');
+  assert.match(app, /useNativeShell\(/);
+  assert.match(app, /workspaceWindowTitle\(scope\)/);
+  assert.match(app, /openWorkspaceDetailed\(target\)/);
+  assert.match(hook, /set_main_window_title/);
+  assert.match(hook, /take_pending_open_path/);
+  assert.match(hook, /listenNativeMenuCommands/);
+  assert.match(hook, /listenNativeOpenPath/);
+  assert.match(hook, /runNativeMenuCommand/);
+  assert.match(desktop, /fnscope-menu-command/);
+  assert.match(desktop, /fnscope-open-path/);
+  assert.match(menu, /if \(isDesktopShell\(\)\) return null/);
+  assert.match(topbar, /fnscope:open-shortcuts/);
+  assert.match(saveAs, /save_file_as/);
 });
 
 test('zed single-row header hides Goal/Skills nav and exposes theme switch and status workspace triggers', async () => {
@@ -5444,10 +5545,7 @@ test('folder-first new project requires only a folder and derives the workspace 
     language: '',
   });
   assert.equal(buildCreatePayload({ path: '.', name: '', language: '' }).name, '');
-  assert.equal(
-    buildCreatePayload({ path: 'C:\\work\\billing', name: '', language: '' }).name,
-    'billing' // culture-allow: absolute path: test input for Windows folder names
-  );
+  assert.equal(buildCreatePayload({ path: 'C:\\work\\billing', name: '', language: '' }).name, 'billing'); // culture-allow: absolute path: test input for Windows folder names
 });
 
 test('new project dialog is folder-first with optional blueprint metadata', async () => {

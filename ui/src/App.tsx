@@ -67,6 +67,7 @@ import {
   generateCode,
   invokeFunction,
   openWorkspace,
+  openWorkspaceDetailed,
   refreshWorkspace,
   removeScope as removeScopeRequest,
   scopeEventsUrl,
@@ -115,6 +116,8 @@ import type { FunctionSchemaLink } from './schemas/schemaLinks';
 import { flushSync } from 'react-dom';
 import type { CanvasSelection } from './state/selection';
 import { normalizeViewId } from './lib/viewId';
+import { workspaceLabel, workspaceWindowTitle } from './scope/workspaceIdentity';
+import { useNativeShell } from './platform/useNativeShell';
 import { isTypingTarget, viewForShortcut } from './state/shortcuts';
 import type {
   ContextRef,
@@ -287,6 +290,7 @@ function WorkspaceApp() {
   const [generateOverwrite, setGenerateOverwrite] = useState(false);
   const [generatedFnIds, setGeneratedFnIds] = useState<string[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);
+  const pendingOpenRef = useRef<{ scopeId: string; file: string } | null>(null);
   const graphRequest = useRef(0);
   const scopeIdRef = useRef<string | null>(null);
   scopeIdRef.current = scopeId;
@@ -732,7 +736,7 @@ function WorkspaceApp() {
         setGraphLoad({
           status: 'error',
           scopeId,
-          message: `Could not load ${scope.label}`,
+          message: `Could not load ${workspaceLabel(scope)}`,
           detail: errorMessage(error),
         });
       });
@@ -782,6 +786,44 @@ function WorkspaceApp() {
     requestReload();
   }, [requestReload]);
 
+  // Once a scope opened from OS argv/dialog/drag-drop is active, reveal its file.
+  useEffect(() => {
+    const pending = pendingOpenRef.current;
+    if (!pending || !scopeId || scopeId !== pending.scopeId) return;
+    pendingOpenRef.current = null;
+    openFileAt(pending.file);
+  }, [scopeId, openFileAt]);
+
+  /** Open one folder or file path from argv, drag-drop or the native file dialog. */
+  const openPathFromOs = useCallback(
+    async (path: string) => {
+      const target = String(path || '').trim();
+      if (!target || !closeFile()) return;
+      try {
+        const opened = await openWorkspaceDetailed(target);
+        if (!opened.scopeId) return;
+        rememberScopeId(opened.scopeId);
+        setUiState({ scopeId: opened.scopeId, selectedFnId: null });
+        setTerminalCwd({ path: opened.folderPath || target, scopeId: opened.scopeId });
+        if (opened.file) pendingOpenRef.current = { scopeId: opened.scopeId, file: opened.file };
+        push(`Opened ${target}`, 'info');
+        requestReload();
+      } catch (error) {
+        push(errorMessage(error), 'error');
+      }
+    },
+    [closeFile, push, requestReload]
+  );
+  const pickOpenFile = useCallback(async () => {
+    if (!isDesktopShell()) return;
+    try {
+      const path = await desktopInvoke<string | null>('pick_file');
+      if (path) await openPathFromOs(path);
+    } catch (error) {
+      push(errorMessage(error), 'error');
+    }
+  }, [openPathFromOs, push]);
+
   /** Native picker, server-side scan, then select the newly registered scope. */
   const openFolder = useCallback(async () => {
     if (!isDesktopShell() || openingFolder) return;
@@ -802,7 +844,7 @@ function WorkspaceApp() {
         setUiState({ scopeId: newScopeId, selectedFnId: null });
       }
       setTerminalCwd({ path, scopeId: newScopeId });
-      push(`Scanned ${path}`, 'info');
+      push(`Opened ${folder}`, 'info');
       requestReload();
     } catch (error) {
       push(errorMessage(error), 'error');
@@ -994,6 +1036,48 @@ function WorkspaceApp() {
     setGoalInitialTab(tab);
     setGoalOpen(true);
   };
+  const toggleTerminal = useCallback(() => {
+    if (getUiState().panels.terminal.mode === 'window') {
+      void ensurePanelReachable('terminal').then((outcome) => {
+        if (outcome === 'docked') setUiState({ terminalOpen: true });
+      });
+      return;
+    }
+    setUiState({ terminalOpen: !getUiState().terminalOpen });
+  }, [ensurePanelReachable]);
+  const requestRenameActiveFile = useCallback(() => {
+    if (!openFile) {
+      push('Open a file first.', 'info');
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('fnscope:explorer-rename-open'));
+  }, [openFile, push]);
+  const requestDeleteActiveFile = useCallback(() => {
+    if (!openFile) {
+      push('Open a file first.', 'info');
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('fnscope:explorer-delete-open'));
+  }, [openFile, push]);
+  useNativeShell({
+    enabled: !PANEL_WINDOW && isDesktopShell(),
+    title: workspaceWindowTitle(scope),
+    onOpenPath: openPathFromOs,
+    actions: {
+      newProject: openNewProject,
+      openFolder,
+      openFile: () => void pickOpenFile(),
+      newFile: () => openExplorerCreate('file'),
+      newFolder: () => openExplorerCreate('folder'),
+      searchProject: focusSearch,
+      renameActiveFile: requestRenameActiveFile,
+      deleteActiveFile: requestDeleteActiveFile,
+      onChangeView: setView,
+      toggleExplorer: () => setSidebarOpen((open) => !open),
+      toggleTerminal,
+      toggleAssistant,
+    },
+  });
 
   // Goals live inside projects: dropping the last project closes the goal dialog.
   useEffect(() => {
@@ -2953,15 +3037,7 @@ function WorkspaceApp() {
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           assistantOpen={assistantOpen}
           onToggleAssistant={toggleAssistant}
-          onToggleTerminal={() => {
-            if (getUiState().panels.terminal.mode === 'window') {
-              void ensurePanelReachable('terminal').then((outcome) => {
-                if (outcome === 'docked') setUiState({ terminalOpen: true });
-              });
-              return;
-            }
-            setUiState({ terminalOpen: !ui.terminalOpen });
-          }}
+          onToggleTerminal={toggleTerminal}
           desktop={isDesktopShell()}
           openingFolder={openingFolder}
           onOpenFolder={openFolder}

@@ -94,17 +94,24 @@ pub(crate) async fn open_workspace(
     if requested.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "path is required".to_owned());
     }
+    let mut opened_file: Option<String> = None;
     let target = match PathBuf::from(&requested).canonicalize() {
         Ok(path) if path.is_dir() => path,
-        Ok(path) if path.is_file() => match path.parent() {
-            Some(parent) => parent.to_path_buf(),
-            None => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "the file has no parent folder".to_owned(),
-                )
+        Ok(path) if path.is_file() => {
+            opened_file = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned);
+            match path.parent() {
+                Some(parent) => parent.to_path_buf(),
+                None => {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "the file has no parent folder".to_owned(),
+                    )
+                }
             }
-        },
+        }
         Ok(_) => {
             return error_response(
                 StatusCode::BAD_REQUEST,
@@ -201,7 +208,13 @@ pub(crate) async fn open_workspace(
     if let Some(scope_id) = scope_id.as_deref() {
         let _ = state.rescan.note_scan(scope_id);
     }
-    Json(json!({ "ok": true, "scopeId": scope_id })).into_response()
+    Json(json!({
+        "ok": true,
+        "scopeId": scope_id,
+        "file": opened_file,
+        "folderPath": target.to_string_lossy(),
+    }))
+    .into_response()
 }
 
 /// Request body for creating a project with its intended stack before any code exists.

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, PanelLeft } from 'lucide-react';
 import AppMenuBar from './AppMenuBar';
 import BreadcrumbBar from './BreadcrumbBar';
@@ -73,6 +73,12 @@ export default function TopBar({
   const { theme, toggleTheme } = useTheme();
   const mac = isMacDesktop();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  useEffect(() => {
+    const openShortcuts = () => setShortcutsOpen(true);
+    window.addEventListener('fnscope:open-shortcuts', openShortcuts);
+    return () => window.removeEventListener('fnscope:open-shortcuts', openShortcuts);
+  }, []);
 
   return (
     <>
