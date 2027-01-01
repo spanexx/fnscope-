@@ -399,6 +399,28 @@ CREATE TABLE IF NOT EXISTS skills (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (project_id, id)
 );
+CREATE TABLE IF NOT EXISTS global_skills (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL,
+    source_project_root TEXT NOT NULL DEFAULT '',
+    source_skill_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS skill_promotions (
+    id TEXT PRIMARY KEY,
+    project_root TEXT NOT NULL,
+    source_skill_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'proposed',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolved_global_skill_id TEXT
+);
 CREATE TABLE IF NOT EXISTS plans (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     id TEXT NOT NULL,

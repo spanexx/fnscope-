@@ -213,7 +213,10 @@ impl Store {
             .filter_map(|(index, skill)| matched[index].then_some(skill))
             .collect();
         let state = Self::load_goal_state(&tx, project_id)?;
+        let global_active =
+            super::global_skills::global_skill_exists_in(&tx, &state.active_skill_id)?;
         if state.active_skill_id != DEFAULT_SKILL_ID
+            && !global_active
             && !retained
                 .iter()
                 .any(|skill| skill.id == state.active_skill_id && !skill.archived)

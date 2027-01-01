@@ -29,15 +29,15 @@ impl Store {
     pub fn list_skills(&self, root: &Path) -> Result<Vec<SkillRecord>> {
         let _ = self.reconcile_skill_files(root)?;
         let project_root = PathBuf::from(canonical_root(root)?);
-        let mut skills = builtin_skills();
-        for skill in &skills {
-            let _ = write_skill_file(&project_root, skill);
+        for skill in builtin_skills() {
+            let _ = write_skill_file(&project_root, &skill);
         }
-        let connection = self.lock();
-        let project_id = Self::project_id_in(&connection, root)?;
-        let mut skills = builtin_skills();
-        skills.extend(skill_rows_in(&connection, project_id, Some(false))?);
-        Ok(skills)
+        Ok(self
+            .effective_skills(root)?
+            .skills
+            .into_iter()
+            .map(|entry| entry.skill)
+            .collect())
     }
 
     /// Lists archived custom skills (preserved on disk and in SQLite) for inspection.
@@ -53,9 +53,13 @@ impl Store {
             return Ok(Some(skill));
         }
         let _ = self.reconcile_skill_files(root)?;
+        let _ = self.reconcile_global_skill_files()?;
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
-        find_custom_skill_in(&connection, project_id, skill_id, true)
+        if let Some(skill) = find_custom_skill_in(&connection, project_id, skill_id, true)? {
+            return Ok(Some(skill));
+        }
+        super::global_skills::find_global_skill_in(&connection, skill_id)
     }
 
     /// Imports a custom planning skill for one project.
