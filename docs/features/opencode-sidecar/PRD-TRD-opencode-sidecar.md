@@ -38,6 +38,13 @@ and the in-process Tauri desktop app).
   reused while healthy and its config/turn-env snapshot matches. Its working directory is
   the project root and its generated `OPENCODE_CONFIG` registers a remote MCP server named
   `fnscope` pointing at the live fnscope server's scope MCP URL.
+- Startup health requires the OpenCode 1.x `GET /global/health` JSON
+  `{"healthy":true}`. A 200 HTML response (OpenCode v2 SPA fallback) or a 401
+  `UnauthorizedError` fails fast as an incompatible binary instead of polling until the
+  20 s timeout; the error names the pinned version (`1.19.5`), AI Settings install and
+  `FNSCOPE_OPENCODE_BIN`. Startup failures and incompatible-binary exits terminate the
+  process tree (Windows `.cmd` shim descendants included) and use `lastProbe` in the
+  user-facing message when stderr is empty.
 - Idle shutdown: every OpenCode turn holds an RAII lease on its sidecar for the whole turn.
   When the last lease is released, the sidecar is shut down after
   `FNSCOPE_OPENCODE_IDLE_SHUTDOWN_SECS` (default `120` seconds; `0` disables idle shutdown;
