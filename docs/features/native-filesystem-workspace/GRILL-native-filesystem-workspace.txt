@@ -1,0 +1,69 @@
+Status: Locked
+Pack: native-filesystem-workspace
+Date: 2027-01-01
+
+# GRILL - native filesystem-first workspace
+
+Source: user review: "i need fn scope to feel native to the windows, linux, and
+macos the file system should be primary what i wanted to be in sqlite is the
+blueprint and scanned functions, the actual project files should be a fil
+system". Follow-up to native-feel diagnosis.
+
+## Locked decisions
+
+[agent decision] The project folder is the canonical workspace; SQLite owns the
+blueprint, scanned function index/cache, and derived records, not user-authored
+project files.
+WHY: Users expect IDEs to open folders, show real files immediately, and let
+files be created/edited/deleted on disk. The current graph-gated explorer made
+new projects feel secondary and could hide an empty folder entirely.
+SOURCE: `crates/fnscope-store/src/store/projects.rs::create_project`,
+`ui/src/explorer/Explorer.tsx`, `ui/src/App.tsx` status derivation, and user
+screenshots/feedback.
+
+[agent decision] Goals and skills remain canonical files on disk at the existing
+`.agents/goals/GOAL.md` and `.agents/skills/<slug>/SKILL.md` paths; SQLite may
+cache/index them for queries but disk content wins on conflict and file deletion
+propagates.
+WHY: Goals and skills are project files users should create/edit in the
+filesystem/editor and share with coding agents. Hidden DB-only rows conflict
+with filesystem primacy.
+SOURCE: `GOAL_FILE_PATH` in `crates/fnscope-model/src/lib.rs`,
+`goal_adoption.rs`, `skill_helpers.rs`, `skills.rs`.
+
+[agent decision] New Project is folder-first: choose/create a folder, create the
+directory if missing, save optional blueprint metadata in SQLite, and open the
+folder workspace immediately with real files and editor. Blueprint fields are
+secondary metadata, never a gate before files exist.
+WHY: A new project must feel like opening/creating a folder in an IDE, not
+filling a blueprint wizard and landing on an empty schema/draft canvas.
+SOURCE: `NewProjectDialog.tsx` copy ("Stack values are blueprint metadata
+only"), `create_workspace`/`create_project`, `CanvasStatus` empty state.
+
+[agent decision] Explorer is filesystem-first in every state: render real files
+and folders even with zero functions; parsed functions are overlays/badges;
+New file / New folder / rename / delete are reachable from empty state, tree,
+context menu, File menu and shortcuts; refresh from disk after mutations.
+WHY: Users cannot create goals/skills if file creation disappears when a scan
+has no functions; the file tree must not depend on a manifest.
+SOURCE: `Explorer.tsx` empty branch, `ModuleTree.tsx`, `App.tsx` status,
+screenshot of new project with 0 functions/files.
+
+[agent decision] Desktop shell uses real native OS affordances on Windows,
+Linux and macOS: Tauri native application menu with real commands/accelerators,
+native folder/file dialogs, open path from argv/second-instance/drag-and-drop,
+native window title with project name, and platform conventions (macOS app menu,
+Windows/Linux menu bar). Browser keeps the existing HTML menu fallback.
+WHY: Recreating menus/dialogs in HTML is a primary reason fnscope feels like a
+webpage instead of a native IDE; Zed relies on OS menu, dialogs, file open
+events and accurate window titles.
+SOURCE: `apps/desktop/src-tauri/src/main.rs` (only dialog/window-state plugins,
+no menu), HTML `AppMenuBar.tsx`/`TopBar.tsx`, user native-feel request.
+
+[agent decision] Build one black-box filesystem facade on the server and one
+native-shell adapter in Tauri; do not couple UI components to Rust or invent
+fake menu items. Every desktop command maps to an existing real app command.
+WHY: Keeps behavior testable across browser and desktop, works on all three
+platform targets, and supports the future persistent daemon without rewrites.
+SOURCE: workspace modularity rules, existing `TauriIpcBridge` event transport,
+`scripts/check-desktop-acl.mjs`.
