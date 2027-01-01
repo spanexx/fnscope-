@@ -11,6 +11,33 @@ use std::{
     sync::Arc,
 };
 
+/// Opens a loopback URL in the default browser only for interactive runs.
+pub(crate) fn open_browser_url(url: &str) {
+    if env::var_os("FNSCOPE_NO_OPEN").is_some() || !std::io::stdout().is_terminal() {
+        return;
+    }
+    let mut command = if cfg!(target_os = "windows") {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    } else if cfg!(target_os = "macos") {
+        let mut command = Command::new("open");
+        command.arg(url);
+        command
+    } else if env::var_os("WSL_DISTRO_NAME").is_some() {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/C", "start", "", url]);
+        command
+    } else {
+        let mut command = Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    if let Err(error) = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        eprintln!("could not open a browser automatically ({error})");
+    }
+}
+
 use anyhow::Result;
 #[cfg(test)]
 use fnscope_store::ProjectSummary;
@@ -18,7 +45,10 @@ use fnscope_store::Store;
 
 /// Serves the workspace and opens the default browser once the port is live.
 pub(crate) async fn serve_with_browser(config: fnscope_server::WorkspaceConfig) -> Result<()> {
-    fnscope_server::serve_workspace_with(config, |bind| open_browser(*bind)).await
+    fnscope_server::serve_workspace_with(config, |bind| {
+        open_browser_url(&browser_url(*bind));
+    })
+    .await
 }
 
 /// Picks the scope label and relative root, delegated to the shared server helper.
@@ -34,34 +64,6 @@ pub(crate) fn stored_workspace_config(
     invoke_mode: fnscope_server::InvokeMode,
 ) -> Result<fnscope_server::WorkspaceConfig> {
     fnscope_server::stored_workspace_config(store.as_ref(), bind, invoke_mode)
-}
-
-/// Opens the default browser only for an interactive run; tests and CI stay headless.
-fn open_browser(bind: SocketAddr) {
-    if env::var_os("FNSCOPE_NO_OPEN").is_some() || !std::io::stdout().is_terminal() {
-        return;
-    }
-    let url = browser_url(bind);
-    let mut command = if cfg!(target_os = "windows") {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "start", "", &url]);
-        command
-    } else if cfg!(target_os = "macos") {
-        let mut command = Command::new("open");
-        command.arg(&url);
-        command
-    } else if env::var_os("WSL_DISTRO_NAME").is_some() {
-        let mut command = Command::new("cmd.exe");
-        command.args(["/C", "start", "", &url]);
-        command
-    } else {
-        let mut command = Command::new("xdg-open");
-        command.arg(&url);
-        command
-    };
-    if let Err(error) = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-        eprintln!("could not open a browser automatically ({error}); open {url}");
-    }
 }
 
 /// Browser URL for a listener, mapping a wildcard bind onto loopback.

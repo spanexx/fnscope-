@@ -1,6 +1,6 @@
 # PRD-TRD — persistent fnscope service (underground runtime)
 
-Status: Planned (architecture locked in GRILL).
+Status: Implemented (Wave 2; architecture locked in GRILL). Platform login autostart live checks remain platform-specific. See "Wave 2 delivery" below and contract §69.
 
 ## Problem
 
@@ -144,3 +144,28 @@ silent/headless and starts automatically at login.
    and visible recovery notices.
 6. Existing CLI/desktop/browser flows keep working via `DaemonClient`; local
    verification and all four surfaces pass.
+
+## Wave 2 delivery (2027-01-02)
+
+- `crates/fnscope-daemon` implements `DaemonConfig`, atomic `DaemonDiscovery`, singleton
+  `DaemonLock`, token generation (OS RNG, 0600 on Unix), `DaemonRuntime` composition of
+  `WorkspaceServer`/`Store`, recovery (`interrupt_dangling_turns`), discovery publication,
+  graceful signal shutdown, `DaemonClient` attach/ensure and `DaemonSupervisor` bounded
+  shutdown/backoff.
+- Auth middleware lives in `fnscope-server`'s `http_guard`: embedded servers stay tokenless;
+  token-enabled daemons require Bearer/`X-Fnscope-Token`/cookie/query token on `/api/*`
+  except `/api/health`, and `GET /?token=` seeds an HttpOnly SameSite=Strict cookie.
+  `/api/health` adds `pid`, `schema`, `uptimeMs`; authenticated
+  `GET /api/daemon/status` reports lifecycle, active turns, watcher claims and OpenCode
+  readiness.
+- CLI: `fnscope daemon run` and
+  `fnscope service install|uninstall|start|stop|restart|status|logs|doctor`; default
+  `fnscope open` attaches/reuses the daemon and opens the tokenized URL; `--foreground` or
+  `FNSCOPE_EMBEDDED` keeps the embedded server; forwarding commands attach the auth header.
+- Desktop: attaches to a discoverable daemon with `?bridge=sse`; `--embedded` keeps the
+  in-process server/Tauri IPC bridge.
+- Deferred/known limits: live Windows Task Scheduler/macOS LaunchAgent login checks are not
+  run inside WSL; the isolated `fnscope-daemon` binary is built/installed alongside the CLI
+  but service launch falls back to `fnscope daemon run` when only the four installed surfaces
+  exist; orphan sidecar PID reconciliation beyond existing startup temp pruning remains a
+  later hardening item.

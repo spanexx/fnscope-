@@ -318,6 +318,14 @@ impl Store {
         Ok(rows)
     }
 
+    /// Counts active claims across every project for daemon status.
+    pub fn count_active_watcher_claims(&self) -> Result<usize> {
+        let connection = self.lock();
+        let sql = format!("SELECT COUNT(*) FROM watcher_claims WHERE status IN {ACTIVE}");
+        let count: i64 = connection.query_row(&sql, [], |row| row.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
     /// Lists recent claims for one project, expiring overdue leases first.
     pub fn list_watcher_claims(
         &self,

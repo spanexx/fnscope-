@@ -331,6 +331,7 @@ ORIGIN_PATH_PACKS=(
   crates/fnscope-parser=fnscope-base
   crates/fnscope-server=fnscope-base
   crates/fnscope-store=system-store
+  crates/fnscope-daemon=persistent-service
   crates/fnscope-cli/src/launch.rs=open-stored
   crates/fnscope-cli/src/source.rs=github-source
   crates/fnscope-server/src/assistant.rs=assistant

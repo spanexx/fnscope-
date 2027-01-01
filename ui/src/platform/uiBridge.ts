@@ -82,7 +82,10 @@ export class UiBridgeClient {
   private readonly httpAck: NonNullable<UiBridgeClientOptions['acknowledgeHttp']>;
 
   constructor(options: UiBridgeClientOptions = {}) {
-    this.desktop = options.desktop ?? isDesktopShell();
+    const forceSse =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('bridge') === 'sse';
+    this.desktop = options.desktop ?? (!forceSse && isDesktopShell());
     this.internals =
       options.internals !== undefined ? options.internals : tauriInternals();
     this.httpAck = options.acknowledgeHttp ?? ackUiCommand;

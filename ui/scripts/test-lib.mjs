@@ -7098,6 +7098,21 @@ test('UiBridgeClient keeps the browser HTTP acknowledgement path', async () => {
   ]);
 });
 
+test('UiBridgeClient honors bridge=sse for daemon-attached desktop windows', () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    location: { search: '?token=abc&bridge=sse' },
+    __TAURI_INTERNALS__: {},
+  };
+  try {
+    const client = new UiBridgeClient({ internals: null, acknowledgeHttp: async () => {} });
+    assert.equal(client.usesDesktopIpc(), false);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
 test('Show Terminal selects the PTY session without focusing the xterm', () => {
   assert.deepEqual(terminalShowState(' term-7 '), {
     terminalOpen: true,

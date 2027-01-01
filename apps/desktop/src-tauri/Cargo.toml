@@ -12,6 +12,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow = "1"
 fnscope-server = { path = "../../../crates/fnscope-server" }
+fnscope-daemon = { path = "../../../crates/fnscope-daemon" }
 fnscope-store = { path = "../../../crates/fnscope-store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

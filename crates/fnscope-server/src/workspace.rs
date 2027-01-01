@@ -912,7 +912,7 @@ pub struct WorkspaceServer {
     /// Actual bound loopback address, with the OS-assigned port.
     addr: SocketAddr,
     /// Shared handler state, also used to compose a runtime UI transport.
-    state: Arc<crate::AppState>,
+    pub(crate) state: Arc<crate::AppState>,
     /// Sends the graceful-shutdown signal; `None` after shutdown was requested.
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     /// The axum task, joined after the shutdown signal.

@@ -5,7 +5,11 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
+
+use crate::daemon_cli::{DaemonCommands, ServiceCommands};
+
+pub use crate::invoke_kind::InvokeKind;
 
 /// Default character budget for one `goal show` page.
 ///
@@ -71,6 +75,10 @@ pub struct Cli {
     /// SQLite store path; defaults to the per-user data directory.
     #[arg(long, value_name = "FILE")]
     pub db: Option<PathBuf>,
+
+    /// Keep the old single-process server instead of attaching to the daemon.
+    #[arg(long)]
+    pub foreground: bool,
 }
 
 /// Alias matching the name used by the locked API contract.
@@ -154,6 +162,10 @@ pub enum Commands {
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
+
+        /// Keep the old single-process server instead of attaching to the daemon.
+        #[arg(long)]
+        foreground: bool,
     },
 
     /// List projects in the system store.
@@ -373,6 +385,18 @@ pub enum Commands {
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
+    },
+
+    /// Run the persistent per-user daemon in this process.
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommands,
+    },
+
+    /// Install or manage the per-user background service.
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommands,
     },
 }
 
@@ -1055,34 +1079,6 @@ pub enum ToolCommands {
     },
 }
 
-/// Execution backend selected by `--invoke`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum InvokeKind {
-    /// Return deterministic simulated traces without running project code.
-    Simulate,
-    /// Import and call the real function with `node`.
-    Node,
-    /// Import and call the real function with a Python 3 interpreter.
-    Python,
-    /// Import and call the real function with `go`.
-    Go,
-    /// Build and call the real function with `cargo`.
-    Rust,
-}
-
-impl From<InvokeKind> for fnscope_server::InvokeMode {
-    /// Maps the CLI value onto the server crate's invoke mode.
-    fn from(kind: InvokeKind) -> Self {
-        match kind {
-            InvokeKind::Simulate => Self::Simulate,
-            InvokeKind::Node => Self::Node,
-            InvokeKind::Python => Self::Python,
-            InvokeKind::Go => Self::Go,
-            InvokeKind::Rust => Self::Rust,
-        }
-    }
-}
-
 impl Cli {
     /// Resolves a bare target (or no arguments at all) into an `Open` command.
     pub fn resolved_command(self) -> Commands {
@@ -1100,6 +1096,7 @@ impl Cli {
                 scope: self.scope,
                 default_scope: self.default_scope,
                 db: self.db,
+                foreground: self.foreground,
             },
         }
     }
@@ -1108,6 +1105,7 @@ impl Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::ValueEnum;
 
     #[test]
     fn scan_accepts_all_options() {
@@ -1197,6 +1195,7 @@ mod tests {
                 scope,
                 default_scope,
                 db,
+                foreground: _,
             } => {
                 assert_eq!(target_dir, &None);
                 assert_eq!(*port, 4310);

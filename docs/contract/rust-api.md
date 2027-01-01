@@ -4694,3 +4694,52 @@ build/tests, modularity, culture, three-surface check) run after implementation;
 Feature pack: `docs/features/orchestrator-wave1/` (GRILL, PRD-TRD, IMPL). Drift entries D-150
 through D-152 record the resolved conflicts; verification commands and outputs are recorded in
 `docs/features/orchestrator-wave1/VERIFY-orchestrator-wave1.md` after the local gates run.
+
+## 69. Persistent daemon, token auth and client attach (Wave 2)
+
+Additive crate and HTTP surface; existing `WorkspaceConfig`, workspace routes and
+schema 39 stay unchanged.
+
+### `fnscope-daemon` public library API
+
+- `DaemonConfig { db_path, bind, discovery_path, token_path, lock_path, log_path }` with
+  `for_db(db: Option<&Path>, bind: SocketAddr) -> DaemonConfig` and
+  `default_loopback() -> DaemonConfig`. The default store uses `daemon.json`,
+  `daemon.token`, `daemon.lock`, `daemon.log` beside `fnscope_store::default_path()`;
+  explicit stores use `<db-file>.daemon.json|token|lock|log`. Token files are 0600 on Unix.
+- `DaemonDiscovery { port, pid, version, startedAt, schema, tokenFile, db, uiHash }`
+  (camelCase JSON) written atomically beside the store. `probe_health(port)` parses the
+  bounded `/api/health` probe.
+- `DaemonRuntime::start(config) -> DaemonStart::{Running, AlreadyRunning}` validates an
+  existing discovery record (version, schema, UI hash, pid and authenticated status), reuses
+  a healthy instance, replaces stale discovery/lock state, runs
+  `Store::interrupt_dangling_turns`, starts `WorkspaceServer` with the per-install token and
+  publishes discovery. `shutdown()` stops the server/sidecars, removes discovery and releases
+  the lock; `run_until_signal` waits for Ctrl+C/SIGTERM.
+- `DaemonClient::{attach, ensure}` returns `AttachedDaemon { discovery, token }` with
+  `base_url()`, `browser_url()` (`?token=<token>`), `bearer_header()`, `request_json` and
+  `refresh_workspace()`. `discover_token_for_port(port, db)` lets CLI forwarding reuse the
+  daemon token without changing `server.json`.
+- `ServiceAction::{Install, Uninstall, Start, Stop, Restart, Status, Logs, Doctor}`,
+  `ServiceSpec { config, program, prefix_args }` and `ServiceInstaller` with Linux/WSL
+  systemd-user/XDG, Windows Task Scheduler and macOS LaunchAgent adapters.
+- `DaemonSupervisor` tracks child process trees and exposes bounded restart backoff.
+
+### HTTP and CLI surface
+
+- `GET /api/health` gains additive `pid`, `schema` and `uptimeMs` fields.
+- `GET /api/daemon/status` (authenticated) returns
+  `{ ok, daemon, pid, version, schema, uptimeMs, bind, authRequired, activeTurns,
+  watcherClaims, opencode: { available, runtime } }`.
+- When a daemon token is active, `/api/health` and static shell assets stay readable;
+  every other `/api/*` route requires `Authorization: Bearer <token>`, `X-Fnscope-Token`,
+  the `fnscope_token` cookie or a matching `?token=` value. A matching token on `GET /`
+  sets `fnscope_token=<token>; Path=/; HttpOnly; SameSite=Strict`. Host/Origin/site checks
+  run before auth. Embedded servers start tokenless.
+- `fnscope daemon run [--foreground] [--db FILE] [--host HOST] [--port PORT]` runs the
+  daemon in-process. `fnscope service install|uninstall|start|stop|restart|status [--json]|
+  logs [--lines N]|doctor [--json]` drives the service façade; each action accepts `--db`.
+- `fnscope open` attaches/reuses the daemon by default, refreshes its scopes and opens the
+  tokenized browser URL; `--foreground`/`FNSCOPE_EMBEDDED=1` keep the single-process server.
+  The Tauri desktop attaches to a discoverable daemon with `?bridge=sse` (HTTP
+  acknowledgement) unless `--embedded`/`FNSCOPE_EMBEDDED` is set.

@@ -14,6 +14,7 @@ fnscope-agent.workspace = true
 fnscope-core.workspace = true
 fnscope-enrich.workspace = true
 fnscope-server.workspace = true
+fnscope-daemon.workspace = true
 fnscope-store.workspace = true
 fnscope-model.workspace = true
 anyhow.workspace = true
