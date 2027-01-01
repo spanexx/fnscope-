@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1541,6 +1541,9 @@ test('desktop menu bar, shortcuts help and browser-behavior guards are wired', (
   assert.match(help, /useFocusTrap/);
   assert.match(topbar, /<AppMenuBar/);
   assert.match(topbar, /<header[\s\S]*<AppMenuBar[\s\S]*<\/header>/);
+  assert.match(topbar, /<BrandMark className="h-7 w-7 group-hover:hidden group-focus-visible:hidden" \/>/);
+  assert.doesNotMatch(topbar, /ws-brand-text|>\s*fnscope\s*</);
+  assert.equal(css.includes('ws-brand-text'), false);
   assert.match(topbar, /<ShortcutHelpDialog/);
   assert.match(topbar, /shortcutTitle\('Toggle the explorer', 'Mod\+Shift\+E'\)/);
   assert.match(topbar, /shortcutTitle\('Ask about the function, input or step you are looking at', 'Mod\+Shift\+A'\)/);
@@ -1826,6 +1829,14 @@ test('zed single-row header hides Goal/Skills nav and exposes theme switch and s
     onNewProject: () => {},
   });
   assert.match(html, /data-titlebar/);
+  assert.match(html, /data-brand-mark="target-eye"/);
+  assert.match(html, /src="data:image\/png;base64,/);
+  assert.doesNotMatch(html, /ws-brand-text|>\s*fnscope\s*</);
+  const iconAt = html.indexOf('data-brand-mark="target-eye"');
+  const menusAt = html.indexOf('data-app-menubar');
+  const scopeAt = html.indexOf('aria-haspopup="dialog"');
+  const backAt = html.indexOf('Back in call path');
+  assert.ok(iconAt >= 0 && menusAt > iconAt && scopeAt > menusAt && backAt > scopeAt);
   assert.match(html, /data-app-menubar/);
   assert.match(html, /data-app-menu="file"[^>]*>File<\/button>/);
   assert.match(html, /data-app-menu="edit"[^>]*>Edit<\/button>/);
@@ -1841,6 +1852,62 @@ test('zed single-row header hides Goal/Skills nav and exposes theme switch and s
   assert.doesNotMatch(html, /aria-label="Terminal"/);
   assert.equal(html.includes('ws-menubar'), false);
   assert.equal(html.includes('ws-topbar-stack'), false);
+});
+
+test('target-eye brand mark stays unified across header favicon and desktop icon assets', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const pngSize = (buffer) => {
+    assert.deepEqual([...buffer.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+    return [buffer.readUInt32BE(16), buffer.readUInt32BE(20)];
+  };
+  const decodeDataUrl = (text) => {
+    const match = text.match(/data:image\/png;base64,([A-Za-z0-9+/=]+)/);
+    assert.ok(match, 'missing PNG data URL');
+    return Buffer.from(match[1], 'base64');
+  };
+
+  const brand = read('src/components/BrandMark.tsx');
+  const asset = read('src/components/brandMarkAsset.ts');
+  assert.match(brand, /BRAND_MARK_DATA_URL/);
+  assert.match(brand, /data-brand-mark="target-eye"/);
+  assert.doesNotMatch(brand, /<svg|function graph/);
+  assert.ok(asset.includes("data:image/png;base64,"));
+  const headerBytes = decodeDataUrl(asset);
+  assert.deepEqual(pngSize(headerBytes), [128, 128]);
+
+  const index = read('index.html');
+  assert.match(index, /rel="icon"[\s\S]*type="image\/png"[\s\S]*data:image\/png;base64,/);
+  assert.equal(index.includes('ef7a2b'), false);
+  assert.deepEqual(pngSize(decodeDataUrl(index)), [64, 64]);
+
+  const desktopSource = join(root, '../apps/desktop/src-tauri/icon-source.png');
+  assert.equal(existsSync(join(root, '../apps/desktop/src-tauri/icon-source.svg')), false);
+  assert.deepEqual(pngSize(readFileSync(desktopSource)), [1024, 1024]);
+  const iconsDir = join(root, '../apps/desktop/src-tauri/icons');
+  for (const [name, size] of [
+    ['32x32.png', 32],
+    ['128x128.png', 128],
+    ['128x128@2x.png', 256],
+    ['icon.png', 512],
+  ]) {
+    assert.deepEqual(pngSize(readFileSync(join(iconsDir, name))), [size, size], name);
+  }
+  const ico = readFileSync(join(iconsDir, 'icon.ico'));
+  assert.equal(ico.readUInt16LE(0), 0);
+  assert.equal(ico.readUInt16LE(2), 1);
+  const icoCount = ico.readUInt16LE(4);
+  assert.equal(icoCount, 7);
+  assert.ok([...Array(icoCount)].some((_, i) => ico[6 + i * 16] === 0 && ico[6 + i * 16 + 1] === 0));
+  const icns = readFileSync(join(iconsDir, 'icon.icns'));
+  assert.equal(icns.subarray(0, 4).toString('ascii'), 'icns');
+  for (const kind of ['icp4', 'icp5', 'icp6', 'ic07', 'ic08', 'ic09', 'ic10']) {
+    assert.ok(icns.includes(kind), `missing ICNS chunk ${kind}`);
+  }
+  const config = read('../apps/desktop/src-tauri/tauri.conf.json');
+  for (const icon of ['32x32.png', '128x128.png', '128x128@2x.png', 'icon.png', 'icon.icns', 'icon.ico']) {
+    assert.ok(config.includes(`icons/${icon}`), `tauri config missing ${icon}`);
+    assert.ok(readFileSync(join(iconsDir, icon)).length > 0, `empty icon ${icon}`);
+  }
 });
 
 test('repository search modal normalizes matches and is wired from explorer and Edit menu', () => {

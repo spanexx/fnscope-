@@ -912,10 +912,6 @@ mark {
 }
 
 @media (max-width: 479px) {
-  .ws-brand-text {
-    display: none;
-  }
-
   .ws-topbar {
     gap: 0.3rem;
     padding: 0 0.4rem;

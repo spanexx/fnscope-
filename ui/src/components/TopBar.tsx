@@ -98,15 +98,12 @@ export default function TopBar({
         onClick={onToggleSidebar}
         className="group grid h-9 w-9 shrink-0 place-items-center rounded-md border border-transparent transition-colors hover:border-line hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
-        <BrandMark className="h-8 w-8 group-hover:hidden group-focus-visible:hidden" />
+        <BrandMark className="h-7 w-7 group-hover:hidden group-focus-visible:hidden" />
         <PanelLeft
           className="hidden h-4 w-4 text-ink group-hover:block group-focus-visible:block"
           aria-hidden="true"
         />
       </button>
-      <span className="ws-brand-text shrink-0 font-serif text-[18px] font-semibold tracking-[-0.01em] text-ink">
-        fnscope
-      </span>
 
       <AppMenuBar
         desktop={desktop}
