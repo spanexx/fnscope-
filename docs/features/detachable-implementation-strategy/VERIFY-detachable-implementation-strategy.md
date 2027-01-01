@@ -75,14 +75,16 @@
   strategy resolution while still holding the store mutex) was caught by the new store
   test and fixed by dropping the connection guard before resolution.
 
-## Known pending / risks
+## Integration verification (2027-01-01)
 
-- The implementation sub-agent ran targeted checks/tests above; the orchestrator must
-  still run the full workspace gates (`cargo test --workspace`, full UI build/dist, full
-  surface/browser/desktop checks) before merge.
-- `Cargo.lock` includes `serde_yaml 0.9.34+deprecated` + `unsafe-libyaml 0.2.11` entries
-  resolved from crates.io; cargo check/test accepted the lockfile.
-- `crates/fnscope-model/src/lib.rs` line count must remain exactly 3155; rustfmt
-  wrapping of edited same-line fields/assertions is a known risk (currently clean).
-- Browser/Tauri/WSL CLI/Windows CLI surface verification is pending (UI/dist rebuild
-  required).
+- The orchestrator merged the branch into the final stack and ran the full local gate:
+  `cargo fmt --all -- --check` and desktop rustfmt clean; full workspace tests green
+  (including server `part30` strategy route/archival test and store `part22` manifest tests);
+  `bash ui/build.sh`; `UI_CHECK_OK (394 source files)`; `npm --prefix ui test` → 310 pass;
+  `MODULARITY_OK: scanned 979 files, 57 debt entries`; `CULTURE_OK`; desktop ACL/Tauri
+  Windows-target check; `LOCAL_VERIFY_OK` recorded before push.
+- `Cargo.lock` includes `serde_yaml 0.9.34+deprecated` + `unsafe-libyaml 0.2.11`; the
+  standalone desktop crate lockfile was refreshed for the same path-dependency graph.
+- Browser/WSL CLI/Windows CLI/Tauri surface verification is recorded by the stack's
+  `check-surfaces.sh` run after installer refresh.
+- `crates/fnscope-model/src/lib.rs` stayed at 3155 lines and `routing.rs` under its cap.
