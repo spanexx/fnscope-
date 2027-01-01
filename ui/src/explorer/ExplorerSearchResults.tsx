@@ -9,7 +9,7 @@ import { searchRepository, type RepoSearchResult } from '../files/repoSearchApi'
 import type { FnGraph } from '../types/index';
 
 interface ExplorerSearchResultsProps {
-  graph: FnGraph;
+  graph: FnGraph | null;
   scopeId: string | null;
   query: string;
   selectedId: string | null;
@@ -28,7 +28,10 @@ export default function ExplorerSearchResults({
   onOpenFunction,
   onOpenFile,
 }: ExplorerSearchResultsProps) {
-  const matchResult = useMemo(() => searchFunctions(graph, query), [graph, query]);
+  const matchResult = useMemo(
+    () => (graph ? searchFunctions(graph, query) : null),
+    [graph, query]
+  );
   const [content, setContent] = useState<RepoSearchResult | null>(null);
   const [loading, setLoading] = useState(false);
 

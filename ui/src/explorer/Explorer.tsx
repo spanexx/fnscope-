@@ -1,23 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderTree, Inbox, LogIn, Plus } from 'lucide-react';
+import { FilePlus, Folder, FolderPlus, Inbox } from 'lucide-react';
 import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import { ErrorState, LoadingState } from '../components/StatusState';
 import RepoSearchModal from '../files/RepoSearchModal';
 import type { EditorReveal } from '../files/editorReveal';
-import { formatCount } from '../lib/format';
 import { graphSummary } from '../graph/graph';
+import { workspaceLabel, workspaceSummaryLine } from '../scope/workspaceIdentity';
 import type { FnGraph, ScopeDescriptor, ScopeFileEntry, ShellStatus } from '../types/index';
 import { parentDirectory } from '../files/fileManagement';
 import ExplorerContextMenu, { type ExplorerMenuTarget } from './ExplorerContextMenu';
 import ExplorerDeleteDialog from './ExplorerDeleteDialog';
+import ExplorerHeader, { type ExplorerMode } from './ExplorerHeader';
 import ExplorerSearchResults from './ExplorerSearchResults';
 import { readExplorerTreeState, writeExplorerScroll } from './explorerTreeState';
 import FileInlineInput, { type InlineMode } from './FileInlineInput';
 import FunctionList from './FunctionList';
 import ModuleTree from './ModuleTree';
-import Search from './Search';
-import { entryPointCount } from './entryPoints';
 
 /** Structural match for the shell's load error; avoids importing placeholder code. */
 export interface ExplorerError {
@@ -58,8 +57,6 @@ export interface ExplorerProps {
   showModeSwitch?: boolean;
 }
 
-type ExplorerMode = 'entries' | 'modules';
-
 interface InlineState {
   mode: InlineMode;
   folder: string;
@@ -68,8 +65,8 @@ interface InlineState {
 }
 
 /**
- * Sidebar explorer: same frame as the shell placeholder, backed by real
- * manifest data. Selection, trail and search live in App; this only renders.
+ * Sidebar explorer: renders the real folder inventory in every state; parsed
+ * functions are children/badges. Selection, trail and search live in App.
  */
 export default function Explorer({
   graph,
@@ -95,7 +92,7 @@ export default function Explorer({
   onAddSchema,
   showModeSwitch = true,
 }: ExplorerProps) {
-  const [mode, setMode] = useState<ExplorerMode>(showModeSwitch ? 'entries' : 'modules');
+  const [mode, setMode] = useState<ExplorerMode>('modules');
   const [showAll, setShowAll] = useState(false);
   const [inline, setInline] = useState<InlineState | null>(null);
   const [menu, setMenu] = useState<ExplorerMenuTarget | null>(null);
@@ -105,6 +102,7 @@ export default function Explorer({
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [repoSearchOpen, setRepoSearchOpen] = useState(false);
   const resultsRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const treeScopeId = scope?.id ?? '';
   const query = search.trim();
   const canManageFiles = Boolean(scope && !scope.compatibility && onCreateFile);
@@ -124,15 +122,61 @@ export default function Explorer({
     const openSearch = () => setRepoSearchOpen(true);
     const openNewFile = () => openCreate('file');
     const openNewFolder = () => openCreate('folder');
+    const renameOpenFile = () => {
+      if (!canManageFiles || !openFile) return;
+      setMode('modules');
+      setInline({
+        mode: 'rename',
+        folder: parentDirectory(openFile),
+        initial: openFile,
+        renameFrom: openFile,
+      });
+    };
+    const deleteOpenFile = () => {
+      if (!canManageFiles || !openFile) return;
+      setDeleteTarget(openFile);
+    };
     window.addEventListener('fnscope:open-repo-search', openSearch);
     window.addEventListener('fnscope:explorer-new-file', openNewFile);
     window.addEventListener('fnscope:explorer-new-folder', openNewFolder);
+    window.addEventListener('fnscope:explorer-rename-open', renameOpenFile);
+    window.addEventListener('fnscope:explorer-delete-open', deleteOpenFile);
     return () => {
       window.removeEventListener('fnscope:open-repo-search', openSearch);
       window.removeEventListener('fnscope:explorer-new-file', openNewFile);
       window.removeEventListener('fnscope:explorer-new-folder', openNewFolder);
+      window.removeEventListener('fnscope:explorer-rename-open', renameOpenFile);
+      window.removeEventListener('fnscope:explorer-delete-open', deleteOpenFile);
     };
   });
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!canManageFiles || !openFile || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (event.key === 'F2') {
+        event.preventDefault();
+        setMode('modules');
+        setInline({
+          mode: 'rename',
+          folder: parentDirectory(openFile),
+          initial: openFile,
+          renameFrom: openFile,
+        });
+        return;
+      }
+      if (event.key === 'Delete' && rootRef.current?.contains(document.activeElement)) {
+        event.preventDefault();
+        setDeleteTarget(openFile);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canManageFiles, openFile]);
 
   useEffect(() => {
     setShowAll(false);
@@ -145,8 +189,14 @@ export default function Explorer({
   }, [mode, query, treeScopeId]);
 
   const summary = graph ? graphSummary(graph) : null;
-  const entries = entryPointCount(graph);
-  const ready = status === 'ready' && Boolean(graph);
+  const totalFiles = files.length || summary?.fileCount || 0;
+  const hasTreeContent =
+    files.length > 0 ||
+    directories.length > 0 ||
+    Boolean(graph && graph.functions.length > 0);
+  const showLoading = status === 'loading' && !hasTreeContent;
+  const showError = status === 'error' && !hasTreeContent;
+  const ready = status !== 'loading' && status !== 'error' && Boolean(scope);
 
   const switchMode = (next: ExplorerMode) => {
     setMode(next);
@@ -192,73 +242,46 @@ export default function Explorer({
     />
   ) : null;
 
+  const emptyActions = canManageFiles ? (
+    <div className="flex flex-wrap items-center justify-center gap-2">
+      <Button size="sm" variant="primary" onClick={() => openCreate('file')}>
+        <FilePlus className="h-3 w-3" aria-hidden="true" />
+        New file
+      </Button>
+      <Button size="sm" variant="secondary" onClick={() => openCreate('folder')}>
+        <FolderPlus className="h-3 w-3" aria-hidden="true" />
+        New folder
+      </Button>
+    </div>
+  ) : undefined;
+
   return (
-    <div className="flex h-full min-h-0 flex-col" onContextMenu={openContextMenu}>
-      <div className="border-b border-line/70 p-3">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-faint">
-            Explorer
-          </span>
-          <span
-            className="max-w-[150px] truncate font-mono text-[11.5px] text-faint"
-            title={scope?.label}
-          >
-            {scope ? scope.id : 'no scope'}
-          </span>
-        </div>
+    <div
+      ref={rootRef}
+      className="flex h-full min-h-0 flex-col"
+      onContextMenu={openContextMenu}
+    >
+      <ExplorerHeader
+        scope={scope}
+        search={search}
+        onSearchChange={onSearchChange}
+        searchRef={searchRef}
+        searchDisabled={!ready}
+        canManageFiles={canManageFiles}
+        ready={ready}
+        mode={mode}
+        onSwitchMode={switchMode}
+        onNewFile={() => openCreate('file')}
+        onNewFolder={() => openCreate('folder')}
+        onAddSchema={onAddSchema}
+        showModeSwitch={showModeSwitch}
+      />
 
-        <Search
-          value={search}
-          onChange={onSearchChange}
-          inputRef={searchRef}
-          disabled={!ready}
-        />
-
-        {onAddSchema ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            block
-            className="mt-2"
-            onClick={onAddSchema}
-          >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            Add Schema
-          </Button>
-        ) : null}
-
-        {showModeSwitch ? (
-          <div
-            role="group"
-            aria-label="Explorer mode"
-            className="mt-2 flex rounded-md border border-line bg-raised/60 p-0.5"
-          >
-            <ModeButton
-              active={mode === 'entries'}
-              disabled={!ready}
-              onClick={() => switchMode('entries')}
-              icon={<LogIn className="h-3 w-3" aria-hidden="true" />}
-            >
-              Entry points
-            </ModeButton>
-            <ModeButton
-              active={mode === 'modules'}
-              disabled={!ready}
-              onClick={() => switchMode('modules')}
-              icon={<FolderTree className="h-3 w-3" aria-hidden="true" />}
-            >
-              Module tree
-            </ModeButton>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="border-b border-line/60 px-3 py-2 text-[12px] text-muted">
-        {summary
-          ? `${formatCount(summary.functionCount)} functions \u00b7 ${formatCount(
-              summary.fileCount
-            )} files \u00b7 ${formatCount(entries)} entry candidates`
-          : 'Waiting for the manifest'}
+      <div
+        data-explorer-summary
+        className="border-b border-line/60 px-3 py-2 text-[12px] text-muted"
+      >
+        {workspaceSummaryLine(summary ? summary.functionCount : null, totalFiles, filesTruncated)}
       </div>
 
       <div
@@ -269,58 +292,25 @@ export default function Explorer({
         aria-busy={status === 'loading'}
         onScroll={(event) => writeExplorerScroll(treeScopeId, event.currentTarget.scrollTop)}
       >
-        {status === 'loading' ? (
+        {showLoading ? (
           <LoadingState
-            label={scope ? `Loading ${scope.label}` : 'Loading workspace scopes'}
-            detail="Reading the local manifest from the workspace server."
+            label={scope ? `Loading ${workspaceLabel(scope)}` : 'Loading workspace folders'}
+            detail="Reading this folder from the workspace server."
           />
-        ) : status === 'error' ? (
+        ) : showError ? (
           <ErrorState
             compact
-            title="Scope could not load"
+            title="Folder could not load"
             message={error?.message}
             detail={error?.detail}
             onRetry={onRetry}
           />
-        ) : status === 'empty' ? (
-          <div>
-            {inlineNode ? (
-              <div className="px-3 pb-1 pl-6 pt-2">{inlineNode}</div>
-            ) : null}
-            <EmptyState
-              compact
-              icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-              title="No files yet"
-              description="Create a file or folder to start building this project. Goals and skills live as files in this workspace."
-              action={
-                canManageFiles ? (
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button size="sm" variant="secondary" onClick={() => openCreate('file')}>
-                      <Plus className="h-3 w-3" aria-hidden="true" />
-                      New file
-                    </Button>
-                    <Button size="sm" variant="secondary" onClick={() => openCreate('folder')}>
-                      <Plus className="h-3 w-3" aria-hidden="true" />
-                      New folder
-                    </Button>
-                  </div>
-                ) : undefined
-              }
-            />
-          </div>
         ) : !scope ? (
           <EmptyState
             compact
             icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-            title="No scope selected"
-            description="The workspace did not list an available scope."
-          />
-        ) : !graph ? (
-          <EmptyState
-            compact
-            icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-            title="Manifest unavailable"
-            description="The selected scope has no loaded graph."
+            title="No folder open"
+            description="Create a new project or open a folder to browse its files."
           />
         ) : query ? (
           <ExplorerSearchResults
@@ -332,7 +322,36 @@ export default function Explorer({
             onOpenFunction={onOpenFunction}
             onOpenFile={onOpenFile}
           />
-        ) : mode === 'modules' ? (
+        ) : mode === 'entries' && graph ? (
+          <FunctionList
+            graph={graph}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            onOpenFunction={onOpenFunction}
+            showAll={showAll}
+            onToggleShowAll={() => setShowAll((value) => !value)}
+          />
+        ) : mode === 'entries' ? (
+          <EmptyState
+            compact
+            icon={<Folder className="h-4 w-4" aria-hidden="true" />}
+            title="No functions yet"
+            description="Files are shown in the Files view. Add code files and scan to attach functions."
+          />
+        ) : !hasTreeContent ? (
+          <div>
+            {inlineNode ? (
+              <div className="px-3 pb-1 pl-6 pt-2">{inlineNode}</div>
+            ) : null}
+            <EmptyState
+              compact
+              icon={<Folder className="h-4 w-4" aria-hidden="true" />}
+              title="This folder is empty"
+              description="Create a file or folder to start. Goals and skills live as files under .agents, editable here and by your coding agents."
+              action={emptyActions}
+            />
+          </div>
+        ) : (
           <ModuleTree
             graph={graph}
             scopeId={treeScopeId}
@@ -359,15 +378,6 @@ export default function Explorer({
             treeAction={treeAction}
             inlineFolder={inline?.folder ?? null}
             inlineInput={inlineNode}
-          />
-        ) : (
-          <FunctionList
-            graph={graph}
-            selectedId={selectedId}
-            onSelect={onSelect}
-            onOpenFunction={onOpenFunction}
-            showAll={showAll}
-            onToggleShowAll={() => setShowAll((value) => !value)}
           />
         )}
       </div>
@@ -413,31 +423,5 @@ export default function Explorer({
         }
       />
     </div>
-  );
-}
-
-interface ModeButtonProps {
-  active: boolean;
-  disabled: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  children: React.ReactNode;
-}
-
-/** Segmented control button; aria-pressed carries the mode state. */
-function ModeButton({ active, disabled, onClick, icon, children }: ModeButtonProps) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      disabled={disabled}
-      onClick={onClick}
-      className={`flex flex-1 items-center justify-center gap-1 rounded px-1.5 py-1 text-[12px] transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50 ${
-        active ? 'bg-panel text-ink shadow-sm' : 'text-muted hover:text-ink'
-      }`}
-    >
-      {icon}
-      {children}
-    </button>
   );
 }

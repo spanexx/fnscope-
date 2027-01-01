@@ -9,7 +9,7 @@ import { normalizePath } from './grouping';
 import { readExplorerTreeState, writeExplorerExpansion } from './explorerTreeState';
 
 interface ModuleTreeProps {
-  graph: FnGraph;
+  graph: FnGraph | null;
   /** Full server file inventory, including files with zero parsed functions. */
   files?: ScopeFileEntry[];
   filesTruncated?: boolean;
@@ -57,29 +57,28 @@ export default function ModuleTree({
   scopeId = '',
 }: ModuleTreeProps) {
   const initial = useMemo(() => readExplorerTreeState(scopeId), [scopeId]);
+  const functions = useMemo(() => graph?.functions ?? [], [graph]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
     if (initial.initialized) return new Set(initial.folders);
     const selectedFile = selectedId
-      ? normalizePath((graph.functions || []).find((fn) => fn.id === selectedId)?.filePath || '')
+      ? normalizePath(functions.find((fn) => fn.id === selectedId)?.filePath || '')
       : '';
     return new Set(selectedFile ? ancestorFolderPaths(selectedFile, false) : []);
   });
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => {
     if (initial.initialized) return new Set(initial.files);
-    return new Set(
-      (graph.functions || []).map((fn) => normalizePath(fn.filePath)).filter(Boolean)
-    );
+    return new Set(functions.map((fn) => normalizePath(fn.filePath)).filter(Boolean));
   });
   const tree = useMemo(
-    () => buildExplorerFileTree(graph.functions || [], files, directories),
-    [graph, files, directories]
+    () => buildExplorerFileTree(functions, files, directories),
+    [functions, files, directories]
   );
   const folderPaths = useMemo(() => collectTreeFolderPaths(tree), [tree]);
   const functionFiles = useMemo(() => {
     const map = new Map<string, string>();
-    for (const fn of graph.functions || []) map.set(fn.id, normalizePath(fn.filePath));
+    for (const fn of functions) map.set(fn.id, normalizePath(fn.filePath));
     return map;
-  }, [graph]);
+  }, [functions]);
   const inlineKey = inlineInput ? resolveInlineFolder(tree, inlineFolder ?? '') : null;
   const lastSelected = useRef(selectedId);
 
@@ -201,11 +200,11 @@ export default function ModuleTree({
                 ? 'bg-accent/[0.1] text-accent'
                 : hasFunctions
                   ? 'text-muted hover:bg-wash hover:text-ink'
-                  : 'text-faint hover:bg-wash hover:text-muted'
+                  : 'text-muted/90 hover:bg-wash hover:text-ink'
             }`}
           >
             <FileCode
-              className={`h-3 w-3 shrink-0 ${hasFunctions ? 'text-info/60' : 'text-faint/60'}`}
+              className={`h-3 w-3 shrink-0 ${hasFunctions ? 'text-info/60' : 'text-muted/60'}`}
               aria-hidden="true"
             />
             <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]">{node.name}</span>
@@ -273,8 +272,8 @@ export default function ModuleTree({
         <EmptyState
           compact
           icon={<Folder className="h-4 w-4" aria-hidden="true" />}
-          title="No files in this scope"
-          description="The manifest loaded but contains no function file paths."
+          title="This folder is empty"
+          description="Create a file or folder to start. Files appear here immediately, even before a scan finds functions."
         />
       </div>
     );

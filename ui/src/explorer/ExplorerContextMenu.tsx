@@ -88,10 +88,10 @@ export default function ExplorerContextMenu({
       }}
     >
       {item('New File', onNewFile, 'Mod+N')}
-      {item('New Folder', onNewFolder)}
+      {item('New Folder', onNewFolder, 'Alt+N')}
       {target.file ? sep('file-sep') : null}
       {target.file ? item('Rename', onRename, 'F2') : null}
-      {target.file ? item('Delete', onDelete) : null}
+      {target.file ? item('Delete', onDelete, 'Delete') : null}
       {sep('find-sep')}
       {item('Find in Folder…', onFind, 'Mod+Shift+F')}
       {item('Copy Path', onCopyPath)}

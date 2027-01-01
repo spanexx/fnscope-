@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog, broadcastAiSettingsChanged } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
 import TasksStickerDock from './assistant/TasksStickerDock';
@@ -13,13 +12,11 @@ import { UiBridgeClient } from './platform/uiBridge';
 import { captureViewport } from './vision';
 import AppShell from './components/AppShell';
 import DetachablePanel from './components/DetachablePanel';
-import Button from './components/Button';
+import CanvasStatus from './components/CanvasStatus';
 import ConfirmDialog from './components/ConfirmDialog';
 import FileEditor from './components/FileEditor';
 import type { Crumb } from './components/BreadcrumbBar';
-import EmptyState from './components/EmptyState';
 import ProvenanceStrip, { type ActivityState } from './components/ProvenanceStrip';
-import { ErrorState, LoadingState } from './components/StatusState';
 import { ThemeProvider } from './components/ThemeProvider';
 import { ToastProvider, useToast } from './components/Toast';
 import TopBar from './components/TopBar';
@@ -849,7 +846,12 @@ function WorkspaceApp() {
     setNewProjectDraft(prefill);
     setNewProjectOpen(true);
   }, []);
-  /** A created project is selected at once; the reload then shows its empty canvas. */
+  /** File creation from the canvas or native menu: reveal the explorer, then open its input. */
+  const openExplorerCreate = useCallback((kind: 'file' | 'folder') => {
+    setSidebarOpen(true);
+    window.dispatchEvent(new CustomEvent(`fnscope:explorer-new-${kind}`));
+  }, []);
+  /** A created project is selected at once; the reload opens its folder workspace. */
   const newProjectCreated = useCallback(
     (createdId: string) => {
       if (!closeFile()) return;
@@ -859,7 +861,9 @@ function WorkspaceApp() {
       setNewProjectDraft(null);
       setSelectedId(null);
       setTrail([]);
-      push('Project created. Its blueprint is saved.', 'info');
+      setSidebarOpen(true);
+      setSchemaSelectedId(null); setSchemaSelectedIds([]); setDraftSelectedIds([]);
+      push('Project folder ready. Files appear in the explorer.', 'info');
       requestReload();
     },
     [push, requestReload, closeFile]
@@ -2961,6 +2965,7 @@ function WorkspaceApp() {
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
           onNewProject={openNewProject}
+          hasOpenFile={Boolean(openFile)}
         />
       )}
       sidebar={PANEL_WINDOW ? null : (
@@ -3111,6 +3116,8 @@ function WorkspaceApp() {
             onOpenFolder={openFolder}
             openingFolder={openingFolder}
             desktop={isDesktopShell()}
+            onNewFile={() => openExplorerCreate('file')}
+            onNewFolder={() => openExplorerCreate('folder')}
             onAddSchema={scope && !scope.compatibility ? addSchema : undefined}
             onAddDraft={scope && !scope.compatibility ? addDraft : undefined}
           />
@@ -3333,115 +3340,6 @@ function WorkspaceApp() {
       ) : null}
       </AssistantProvider>
     </AssistantActionsProvider>
-  );
-}
-
-interface CanvasStatusProps {
-  status: ShellStatus;
-  scope: ScopeDescriptor | null;
-  error: ExplorerError | null;
-  onRetry: () => void;
-  onNewProject: () => void;
-  onOpenFolder: () => void;
-  openingFolder: boolean;
-  desktop: boolean;
-  onAddSchema?: () => void;
-  onAddDraft?: () => void;
-}
-
-/** Canvas states that precede a loaded graph; no view can invent facts without it. */
-function CanvasStatus({
-  status,
-  scope,
-  error,
-  onRetry,
-  onNewProject,
-  onOpenFolder,
-  openingFolder,
-  desktop,
-  onAddSchema,
-  onAddDraft,
-}: CanvasStatusProps) {
-  if (status === 'loading') {
-    return (
-      <LoadingState
-        label={scope ? `Loading ${scope.label}` : 'Loading workspace'}
-        detail="Reading the local manifest from the fnscope server."
-      />
-    );
-  }
-
-  if (status === 'error') {
-    return (
-      <ErrorState
-        title="The manifest could not be loaded"
-        message={error?.message}
-        detail={error?.detail}
-        onRetry={onRetry}
-      />
-    );
-  }
-
-  const newProjectAction = (
-    <Button variant="primary" onClick={onNewProject}>
-      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-      New project
-    </Button>
-  );
-
-  if (!scope) {
-    return (
-      <EmptyState
-        icon={<FolderPlus className="h-4 w-4" aria-hidden="true" />}
-        title="Welcome to fnscope"
-        description="No projects are stored yet. Create one to save its intended stack and design it here, or open a folder that already has code."
-        action={newProjectAction}
-      />
-    );
-  }
-
-  if (status === 'empty') {
-    // The project already exists; the next step can be a data model or real code.
-    const scanAction = desktop ? (
-      <Button variant="secondary" onClick={onOpenFolder} disabled={openingFolder}>
-        <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-        {openingFolder ? 'Scanning…' : 'Open folder and scan'}
-      </Button>
-    ) : undefined;
-    const schemaAction = onAddSchema ? (
-      <Button variant="primary" onClick={onAddSchema}>
-        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-        Add schema
-      </Button>
-    ) : undefined;
-    const draftAction = onAddDraft ? (
-      <Button variant="secondary" onClick={onAddDraft}>
-        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-        Add draft
-      </Button>
-    ) : undefined;
-    return (
-      <EmptyState
-        icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-        title="This scope is empty"
-        description="Design the data model here, or add code to this folder and scan it. In a terminal you can run fnscope open <path>."
-        action={
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {schemaAction}
-            {draftAction}
-            {scanAction}
-          </div>
-        }
-      />
-    );
-  }
-
-  return (
-    <EmptyState
-      icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-      title="No scope selected"
-      description="The workspace did not return an available scope."
-    />
   );
 }
 

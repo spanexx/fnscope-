@@ -3,6 +3,7 @@ import { Check, ChevronDown, Clock, Loader2, Search, Shield, Trash2 } from 'luci
 import Badge from './Badge';
 import { formatCount } from '../lib/format';
 import { formatGeneratedAt } from '../graph/graph';
+import { workspaceLabel } from '../scope/workspaceIdentity';
 import { useFocusTrap } from '../state/useFocusTrap';
 import type { ScopeDescriptor } from '../types/index';
 
@@ -58,8 +59,8 @@ export default function ScopeSwitcher({
   }, [open]);
 
   // `disabled` is the not-yet-ready signal from the shell; an empty list after load is a real state.
-  const emptyLabel = disabled ? 'Loading scopes\u2026' : 'No projects yet';
-  const label = activeScope ? activeScope.label : scopes.length ? 'Select scope' : emptyLabel;
+  const emptyLabel = disabled ? 'Loading folders\u2026' : 'No folders yet';
+  const label = activeScope ? workspaceLabel(activeScope) : scopes.length ? 'Select folder' : emptyLabel;
 
   return (
     <div ref={rootRef} className="relative shrink-0">
@@ -69,7 +70,7 @@ export default function ScopeSwitcher({
         disabled={disabled || scopes.length === 0}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={activeScope ? `Scope: ${activeScope.label}. Switch scope` : label}
+        aria-label={activeScope ? `Project folder: ${workspaceLabel(activeScope)}. Switch folder` : label}
         className="flex h-6 items-center gap-1 rounded px-1.5 text-left text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
       >
         <span className="h-1 w-1 shrink-0 rounded-full bg-accent" aria-hidden="true" />
@@ -81,12 +82,12 @@ export default function ScopeSwitcher({
         <div
           ref={menuRef}
           role="dialog"
-          aria-label="Switch scope"
+          aria-label="Switch folder"
           className="absolute left-0 top-full z-50 mt-2 flex max-h-[min(75vh,560px)] w-[390px] max-w-[calc(100vw-24px)] flex-col rounded-lg border border-line-strong bg-panel shadow-2xl"
         >
           <div className="shrink-0 border-b border-line/70 p-2">
             <div className="px-2 pb-2 pt-1 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
-              Scanned scopes
+              Project folders
             </div>
             <label className="relative block">
               <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
@@ -95,8 +96,8 @@ export default function ScopeSwitcher({
                 onChange={(event) => setQuery(event.target.value)}
                 autoFocus
                 spellCheck={false}
-                aria-label="Find a scope"
-                placeholder="Find a scope…"
+                aria-label="Find a folder"
+                placeholder="Find a folder…"
                 className="w-full rounded-md border border-line bg-bg py-1.5 pl-8 pr-2 font-mono text-[12px] text-ink outline-none placeholder:text-faint focus:border-accent/60"
               />
             </label>
@@ -125,7 +126,7 @@ export default function ScopeSwitcher({
                       setOpen(false);
                     }
                   }}
-                  title={scope.available ? scope.note || scope.rootDir : scope.error || 'Scope unavailable'}
+                  title={scope.available ? scope.note || scope.rootDir : scope.error || 'Folder unavailable'}
                   className={`w-full rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
                     active
                       ? 'border-accent/40 bg-accent/[0.07]'
@@ -135,7 +136,7 @@ export default function ScopeSwitcher({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[14px] font-medium text-ink">{scope.label}</span>
+                        <span className="truncate text-[14px] font-medium text-ink">{workspaceLabel(scope)}</span>
                         {active ? <Check className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" /> : null}
                       </div>
                       <div className="mt-0.5 truncate text-[12px] text-muted">
@@ -149,8 +150,8 @@ export default function ScopeSwitcher({
                       {scope.removable && onRemove ? (
                         <button
                           type="button"
-                          aria-label={`Remove ${scope.label}`}
-                          title="Remove this scanned project from the database"
+                          aria-label={`Remove ${workspaceLabel(scope)}`}
+                          title="Remove this project from the SQLite index; its files stay on disk"
                           disabled={removing}
                           onClick={(event) => {
                             event.stopPropagation();
@@ -201,7 +202,7 @@ export default function ScopeSwitcher({
             })}
             {filteredScopes.length === 0 ? (
               <p className="px-2 py-4 text-[12px] text-muted">
-                No scope matches “{query.trim()}”.
+                No folder matches “{query.trim()}”.
               </p>
             ) : null}
           </div>
@@ -210,8 +211,8 @@ export default function ScopeSwitcher({
             <div className="flex items-start gap-2 rounded-md border border-line bg-bg px-2.5 py-2 text-[12px] leading-4 text-muted">
               <Shield className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
               <span>
-                Each scope owns its graph. Switching swaps the sidebar, breadcrumb, canvas and
-                sandbox; no cross-repo edges.
+                Each project folder is its own workspace. Switching swaps the explorer,
+                breadcrumb, canvas and sandbox; files stay on disk, with no cross-folder edges.
               </span>
             </div>
           </div>

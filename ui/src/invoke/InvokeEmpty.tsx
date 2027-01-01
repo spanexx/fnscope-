@@ -8,6 +8,7 @@ import { LoadingState } from '../components/StatusState';
 import { isLiveMode, liveRunnerLabel } from './invokeMode';
 import { PANEL_WINDOW } from '../state/panelRecovery';
 import { useFloatingPanelFrame } from '../components/panelWindowChrome';
+import { workspaceLabel } from '../scope/workspaceIdentity';
 import { runShortcutHint } from '../state/shortcuts';
 import type { ScopeDescriptor, ShellStatus } from '../types/index';
 
@@ -55,8 +56,8 @@ export default function InvokeEmpty({
     if (status === 'loading') {
       return (
         <LoadingState
-          label={scope ? `Loading ${scope.label}` : 'Waiting for the scope'}
-          detail="The sandbox follows the selected scope and function."
+          label={scope ? `Loading ${workspaceLabel(scope)}` : 'Waiting for the folder'}
+          detail="The sandbox follows the selected folder and function."
         />
       );
     }
@@ -65,8 +66,8 @@ export default function InvokeEmpty({
         <EmptyState
           compact
           icon={<SquareTerminal className="h-4 w-4" aria-hidden="true" />}
-          title="Scope unavailable"
-          description="The sandbox unlocks when the selected scope's manifest loads."
+          title="Folder unavailable"
+          description="The sandbox unlocks when the selected folder loads."
         />
       );
     }
@@ -75,8 +76,8 @@ export default function InvokeEmpty({
         <EmptyState
           compact
           icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-          title="No scope selected"
-          description="The workspace did not list an available scope."
+          title="No folder open"
+          description="Create a project or open a folder to use the sandbox."
         />
       );
     }
@@ -85,8 +86,8 @@ export default function InvokeEmpty({
         <EmptyState
           compact
           icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-          title="No functions in this scope"
-          description="The manifest loaded but contains no function records to run."
+          title="No functions in this folder"
+          description="Add code files and scan to attach functions that can run here."
         />
       );
     }

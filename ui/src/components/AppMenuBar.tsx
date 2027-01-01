@@ -13,6 +13,8 @@ interface AppMenuBarProps {
   onChangeView: (view: ViewId) => void;
   onNewProject: () => void;
   onOpenFolder: () => void;
+  /** Enables rename/delete active-file items for the open editor file. */
+  hasOpenFile?: boolean;
   onToggleSidebar: () => void;
   onToggleTerminal: () => void;
   onToggleAssistant: () => void;
@@ -54,6 +56,11 @@ function dispatchRepoSearch(): void {
   window.dispatchEvent(new CustomEvent('fnscope:open-repo-search'));
 }
 
+/** Renames or deletes the currently open editor file through the explorer. */
+function dispatchExplorerFileAction(command: 'rename-open' | 'delete-open'): void {
+  window.dispatchEvent(new CustomEvent(`fnscope:explorer-${command}`));
+}
+
 /** Inline header menu row: File / Edit / View / Help, with a narrow-width trigger. */
 export default function AppMenuBar({
   desktop,
@@ -63,6 +70,7 @@ export default function AppMenuBar({
   onChangeView,
   onNewProject,
   onOpenFolder,
+  hasOpenFile = false,
   onToggleSidebar,
   onToggleTerminal,
   onToggleAssistant,
@@ -242,6 +250,21 @@ export default function AppMenuBar({
               shortcut: 'Alt+N',
               onSelect: () => openExplorerNew('folder'),
             },
+            { id: 'file-sep-3', separator: true },
+            {
+              id: 'rename-active-file',
+              label: 'Rename active file',
+              shortcut: 'F2',
+              disabled: !hasOpenFile,
+              onSelect: () => dispatchExplorerFileAction('rename-open'),
+            },
+            {
+              id: 'delete-active-file',
+              label: 'Delete active file',
+              shortcut: 'Delete',
+              disabled: !hasOpenFile,
+              onSelect: () => dispatchExplorerFileAction('delete-open'),
+            },
           ] as MenuItem[],
         },
         {
@@ -310,7 +333,7 @@ export default function AppMenuBar({
           ] as MenuItem[],
         },
       ] satisfies Array<{ id: MenuId; label: string; items: MenuItem[] }>,
-    [desktop, onChangeView, onNewProject, onOpenFolder, onOpenShortcuts, onToggleAssistant, onToggleSidebar, onToggleTerminal, openExplorerNew, openingFolder, sidebarOpen, view]
+    [desktop, hasOpenFile, onChangeView, onNewProject, onOpenFolder, onOpenShortcuts, onToggleAssistant, onToggleSidebar, onToggleTerminal, openExplorerNew, openingFolder, sidebarOpen, view]
   );
 
   const toggleExpanded = () => {

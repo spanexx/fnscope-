@@ -93,7 +93,7 @@ export default function ProvenanceStrip({
       )}
       <span className="hidden h-3 w-px shrink-0 bg-line sm:block" />
       <span className="min-w-0 truncate" title={scope?.rootDir || undefined}>
-        root: {scope?.rootDir || '\u2014'}
+        folder: {scope?.rootDir || '\u2014'}
       </span>
       {summary ? (
         <>

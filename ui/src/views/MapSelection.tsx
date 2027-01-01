@@ -382,8 +382,8 @@ export function ScopeMapPicker(props: CanvasViewProps) {
       {!graph.functions.length && !schemas.length && !drafts.length ? (
         <div className="mt-6">
           <InlineEmpty
-            title="This scope is empty"
-            detail="Scan a folder or add a schema or draft block to inspect it here."
+            title="This folder is empty"
+            detail="Add a file to start, or add a schema or draft block to inspect it here."
           />
         </div>
       ) : null}

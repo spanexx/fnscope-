@@ -64,6 +64,14 @@ const {
 const { appendCrumb, backTrail, crumbFor, currentCrumb, prependCrumb, startTrail, truncateTrail } =
   await bundle('src/explorer/trail.ts', 'trail');
 const {
+  folderNameFromPath,
+  isInternalScopeId,
+  workspaceLabel,
+  workspacePathHint,
+  workspaceSummaryLine,
+  workspaceWindowTitle,
+} = await bundle('src/scope/workspaceIdentity.ts', 'workspace-identity');
+const {
   agentFocusNote,
   assistantContextBadge,
   assistantContextLine,
@@ -950,6 +958,108 @@ test('explorer file tree nests folders recursively and keeps expansion/scroll st
   assert.equal(readExplorerTreeState('scope-a').scrollTop, 145);
   assert.deepEqual(readExplorerTreeState('scope-a').folders, ['frontend', 'frontend/src']);
   assert.deepEqual(readExplorerTreeState('scope-b').folders, []);
+});
+
+test('filesystem-first explorer shows files and creation with zero functions in every status', async () => {
+  assert.equal(folderNameFromPath('work/demo/'), 'demo');
+  assert.equal(folderNameFromPath('C:\\work\\demo'), 'demo'); // culture-allow: absolute path: test input for Windows folder names
+  assert.equal(isInternalScopeId('project-abcdef0123456789'), true);
+  assert.equal(isInternalScopeId('demo'), false);
+  const internal = {
+    id: 'project-abcdef0123456789',
+    label: 'project-abcdef0123456789',
+    rootDir: 'work/demo',
+    compatibility: false,
+  };
+  assert.equal(workspaceLabel(internal), 'demo');
+  assert.equal(workspacePathHint(internal), 'work/demo');
+  assert.equal(workspaceWindowTitle(internal), 'demo \u2014 fnscope');
+  assert.equal(workspaceWindowTitle(null), 'fnscope');
+  assert.equal(workspaceLabel({ ...internal, label: 'orders', rootDir: '.' }), 'orders');
+  assert.equal(workspaceSummaryLine(null, 0), '0 files');
+  assert.equal(workspaceSummaryLine(0, 1), '0 functions \u00b7 1 file');
+
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import Explorer from './src/explorer/Explorer';
+    import CanvasStatus from './src/components/CanvasStatus';
+    const scope = {
+      id: 'project-abcdef0123456789',
+      label: 'project-abcdef0123456789',
+      rootDir: 'work/demo',
+      compatibility: false,
+    };
+    const baseExplorer = {
+      scope, search: '', onSearchChange: () => {}, searchRef: React.createRef(),
+      selectedId: null, onSelect: () => {}, status: 'empty', error: null, onRetry: () => {},
+      onCreateFile: async () => true, onCreateFolder: async () => true,
+    };
+    export function renderExplorer(props) {
+      return renderToStaticMarkup(React.createElement(Explorer, { ...baseExplorer, ...props }));
+    }
+    export function renderCanvas(props) {
+      return renderToStaticMarkup(React.createElement(CanvasStatus, {
+        status: 'empty', scope, error: null, onRetry: () => {}, onNewProject: () => {},
+        onOpenFolder: () => {}, openingFolder: false, desktop: true,
+        onNewFile: () => {}, onNewFolder: () => {}, onAddSchema: () => {}, onAddDraft: () => {},
+        ...props,
+      }));
+    }
+  `;
+  const outfile = join(outDir, 'filesystem-workspace-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { renderExplorer, renderCanvas } = await import(pathToFileURL(outfile).href);
+  const empty = renderExplorer({ graph: null, files: [], directories: [] });
+  assert.match(empty, /data-explorer-workspace-label[^>]*title="work\/demo"[^>]*>demo</);
+  assert.match(empty, /This folder is empty/);
+  assert.match(empty, /data-explorer-toolbar-new-file/);
+  assert.match(empty, /data-explorer-toolbar-new-folder/);
+  assert.match(empty, /New file/);
+  assert.match(empty, /New folder/);
+  assert.doesNotMatch(empty, /No files yet|Waiting for the manifest|project-abcdef0123456789/);
+
+  const readme = { path: 'README.md', size: 12, mtimeMs: 1, language: 'Markdown' };
+  for (const status of ['ready', 'empty']) {
+    const html = renderExplorer({ graph: null, files: [readme], directories: [], status });
+    assert.match(html, /data-file-row="README\.md"/, status);
+    assert.match(html, /README\.md/, status);
+    assert.match(html, /data-file-row="README\.md"[^>]*>/, status);
+    assert.doesNotMatch(html, /This folder is empty/, status);
+  }
+  const nested = renderExplorer({
+    graph: null,
+    files: [readme, { path: '.agents/goals/GOAL.md', size: 20, mtimeMs: 2, language: 'Markdown' }],
+    directories: ['.agents', '.agents/goals'],
+    status: 'ready',
+  });
+  assert.match(nested, /data-folder-row="\.agents"/);
+  const nestedTree = buildExplorerFileTree([], [
+    readme,
+    { path: '.agents/goals/GOAL.md', size: 20, mtimeMs: 2, language: 'Markdown' },
+  ], ['.agents', '.agents/goals']);
+  const agents = nestedTree.children.find((node) => node.name === '.agents');
+  const goals = agents.children.find((node) => node.name === 'goals');
+  assert.equal(goals.children[0].path, '.agents/goals/GOAL.md');
+
+  const canvas = renderCanvas({});
+  assert.match(canvas, /This folder is ready/);
+  assert.match(canvas, /New file/);
+  assert.match(canvas, /New folder/);
+  assert.match(canvas, /Open folder/);
+  assert.match(canvas, /Add schema/);
+  assert.match(canvas, /Add draft/);
+  assert.doesNotMatch(canvas, /This scope is empty|manifest/);
 });
 
 test('languageForPath covers editor formats and env files', () => {
@@ -10238,7 +10348,7 @@ test('file management helpers and explorer actions create rename delete across w
   assert.match(tree, /if \(initial\.initialized\) return new Set\(initial\.folders\)/);
   assert.match(tree, /map\(\(fn\) => normalizePath\(fn\.filePath\)\)\.filter\(Boolean\)/);
   assert.match(panel, /showModeSwitch=\{false\}/);
-  assert.match(explorer, /showModeSwitch \?/);
+  assert.match(read('src/explorer/ExplorerHeader.tsx'), /showModeSwitch \?/);
   assert.match(explorer, /<ExplorerSearchResults/);
   assert.match(explorer, /<ExplorerContextMenu/);
   assert.match(explorer, /<ExplorerDeleteDialog/);
@@ -10247,7 +10357,7 @@ test('file management helpers and explorer actions create rename delete across w
   assert.match(explorer, /onCreateFolder/);
   assert.match(explorer, /onRenameFile/);
   assert.match(explorer, /onDeleteFile/);
-  assert.match(explorer, /title="No files yet"/);
+  assert.match(explorer, /title="This folder is empty"/);
   assert.match(explorer, /New file/);
   assert.match(explorer, /New folder/);
   assert.match(explorer, /inlineInput=\{inlineNode\}/);

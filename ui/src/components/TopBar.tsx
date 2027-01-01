@@ -40,6 +40,7 @@ interface TopBarProps {
   openingFolder: boolean;
   onOpenFolder: () => void;
   onNewProject: () => void;
+  hasOpenFile?: boolean;
 }
 
 /** Single-row Zed-style workspace header: brand, menus, scopes, call path, views, palette and window buttons. */
@@ -67,6 +68,7 @@ export default function TopBar({
   openingFolder,
   onOpenFolder,
   onNewProject,
+  hasOpenFile = false,
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
   const mac = isMacDesktop();
@@ -108,6 +110,7 @@ export default function TopBar({
         onChangeView={onChangeView}
         onNewProject={onNewProject}
         onOpenFolder={onOpenFolder}
+        hasOpenFile={hasOpenFile}
         onToggleSidebar={onToggleSidebar}
         onToggleTerminal={onToggleTerminal}
         onToggleAssistant={onToggleAssistant}
