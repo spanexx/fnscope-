@@ -171,3 +171,27 @@ receive context through `answer_in_scope`; MCP tools come from the same registry
 - UI tests for type resolution, goal API normalization and plan patch helpers.
 - `simulate-pre.sh` (design checks on the current tree before implementation – expected red) and
   `simulate-post.sh` (real tests on the implemented tree – expected green).
+
+## 10. Addendum 2027-01-01 — detachable strategy manifest and archived skills
+
+The additive contract lives in `docs/contract/rust-api.md` §64 and the pack
+`docs/features/detachable-implementation-strategy/`:
+
+- `.agents/strategy.yaml` is the strict pointer manifest (`StrategyManifest` with
+  `new_feature` / `bug_or_gap` routes, required docs, sync_docs and supporting skills).
+  It never duplicates skill instructions. A valid project manifest auto-activates unless
+  the user explicitly selected another strategy; absent/invalid manifests fall back to the
+  built-in default routes while invalid files surface a validation error.
+- Bundled built-in skills now include the local `feature-pipeline` (plus
+  `PRD-TRD-FORMAT.md` / `IMPL-FORMAT.md`) and `surgical-change` bodies verbatim and the 14
+  local dependent skills they reference; materialization writes each skill's `SKILL.md`
+  and its companion files.
+- `SkillRecord.archived` plus the hidden `.fnscope-archived` folder marker preserve custom
+  skills displaced by replacement/detach; they are hidden from active listing/routing/plan
+  validation, inspectable via archived listings/get, and explicitly deletable. Builtins stay
+  read-only.
+- `save_plan` validates `skillId` against the active strategy's route/supporting skills
+  (omitted defaults to the `new_feature` route skill); legacy JSON strategies with no routes
+  keep the old allowance. The Plan UI exposes the manifest, routes, supporting availability,
+  custom manifest form, detach and archived-skill controls; "Ask assistant to plan" selects
+  the `new_feature` route skill via goal-state first.

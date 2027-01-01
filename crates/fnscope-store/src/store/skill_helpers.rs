@@ -22,6 +22,9 @@ use fnscope_model::{
     SchemaField, SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb,
     TypeDefinition, DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
+
+/// Hidden marker inside `.agents/skills/<slug>/` preserving archived custom skills.
+pub(crate) const ARCHIVED_SKILL_MARKER: &str = ".fnscope-archived";
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Canonical `SKILL.md` text written for one project skill.
@@ -55,26 +58,82 @@ pub(crate) fn write_skill_file_with(
     let directory = project_root.join(".agents").join("skills").join(&slug);
     fs::create_dir_all(&directory)
         .with_context(|| format!("creating skill folder {}", directory.display()))?;
-    let body = skill_file_body(skill)?;
-    let path = directory.join("SKILL.md");
-    let existing = fs::read_to_string(&path).ok();
-    let owned = file_is_owned(&directory, "SKILL.md");
-    if existing.as_deref() == Some(body.as_str()) {
-        // Adopted disk files without a marker stay user-owned even when their
-        // text already matches the canonical rendering.
-        if owned || takeover {
-            mark_file_owned(&directory, "SKILL.md", &body)?;
-            clear_ignore_marker(&directory);
-        }
-    } else if existing.is_none() || owned || takeover {
-        fs::write(&path, &body)
-            .with_context(|| format!("writing skill file {}", path.display()))?;
-        mark_file_owned(&directory, "SKILL.md", &body)?;
-        clear_ignore_marker(&directory);
+    if let Some(asset) = fnscope_model::bundled_skill_asset(&skill.id) {
+        write_bundled_asset(&directory, asset, takeover)?;
+    } else {
+        let body = skill_file_body(skill)?;
+        write_owned_text(&directory, "SKILL.md", &body, takeover)?;
     }
     let legacy = skill_slug(&skill.id);
     if legacy != slug {
         remove_skill_folder(project_root, &legacy);
+    }
+    Ok(())
+}
+
+/// Writes one owned Markdown file, preserving unmarked user-authored bytes.
+fn write_owned_text(directory: &Path, file_name: &str, text: &str, takeover: bool) -> Result<()> {
+    let path = directory.join(file_name);
+    let existing = fs::read_to_string(&path).ok();
+    let owned = file_is_owned(directory, file_name);
+    if existing.as_deref() == Some(text) {
+        // Adopted disk files without a marker stay user-owned even when their
+        // text already matches the canonical rendering.
+        if owned || takeover {
+            mark_file_owned(directory, file_name, text)?;
+            clear_ignore_marker(directory);
+        }
+    } else if existing.is_none() || owned || takeover {
+        fs::write(&path, text).with_context(|| format!("writing skill file {}", path.display()))?;
+        mark_file_owned(directory, file_name, text)?;
+        clear_ignore_marker(directory);
+    }
+    Ok(())
+}
+
+/// Writes a bundled built-in skill's exact `SKILL.md` plus companion files.
+fn write_bundled_asset(
+    directory: &Path,
+    asset: &fnscope_model::BundledSkillAsset,
+    takeover: bool,
+) -> Result<()> {
+    let skill_file = asset
+        .files
+        .iter()
+        .find(|file| file.path == "SKILL.md")
+        .ok_or_else(|| anyhow!("bundled skill {} has no SKILL.md", asset.slug))?;
+    let body = std::str::from_utf8(skill_file.bytes)
+        .with_context(|| format!("bundled skill {} SKILL.md is not UTF-8", asset.slug))?;
+    write_owned_text(directory, "SKILL.md", body, takeover)?;
+    let owned = file_is_owned(directory, "SKILL.md");
+    for file in asset.files.iter().filter(|file| file.path != "SKILL.md") {
+        let target = directory.join(file.path);
+        let existing = fs::read(&target).ok();
+        if existing.as_deref() == Some(file.bytes) {
+            continue;
+        }
+        if existing.is_none() || owned || takeover {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating skill folder {}", parent.display()))?;
+            }
+            fs::write(&target, file.bytes)
+                .with_context(|| format!("writing skill file {}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the hidden archive marker beside an affected custom skill, keeping its files.
+pub(crate) fn mark_skill_folder_archived(project_root: &Path, skill: &SkillRecord) -> Result<()> {
+    for slug in skill_disk_slugs(project_root, skill) {
+        let directory = project_root.join(".agents").join("skills").join(&slug);
+        if directory.is_dir() {
+            let marker = directory.join(ARCHIVED_SKILL_MARKER);
+            fs::write(&marker, b"archived by strategy replacement\n").with_context(|| {
+                format!("marking archived skill folder {}", directory.display())
+            })?;
+        }
     }
     Ok(())
 }

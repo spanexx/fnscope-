@@ -59,7 +59,8 @@ never edit that file or the goal directly (workspace.write_file/patch_file rejec
 goal edits only with goal.proposeEdit; the user approves them in the GOAL.md inspector, and \
 Source Control shows the pending proposal. Read long goal lines with workspace.read_file, not \
 native edit shortcuts. Project skills live in `.agents/skills/<name>/SKILL.md`; read and follow \
-the active one. Save \
+the active one. The active workflow is `.agents/strategy.yaml` (or default manifest): use \
+`strategy.get` for routes, required docs (GRILL, PRD-TRD, IMPL) and supporting skills. Save \
 ordered per-patch plans whose patches reference real ids and inspect them before planning; done \
 patches must attach stored schemaIds/draftIds, and code-first work rescans and backfills them \
 before done.\n\
@@ -108,7 +109,8 @@ proposed revision that the user approves in the GOAL.md inspector.\n\
 `blueprint.listSchemas` / `blueprint.listDrafts` and attach stored `sch_...` schemaIds and/or \
 `dfn_...` draftIds; for code-first builds run `workspace.scanProject` and backfill the real \
 scanned ids via `plan.upsert`. Use `strategy.list`/`strategy.get` and \
-`strategy.select` to read or switch the inbuilt feature-pipeline / surgical-change flow.\n\
+`strategy.select` to read or switch the active strategy; `.agents/strategy.yaml` manifests \
+expose routes, required docs and supporting skills.\n\
 - Screen tools (`ui.*` and `app.*`) can change views, focus, open drawers and capture the \
 viewport; read the returned snapshot before describing what is visible.\n\
 - Blueprint triage: `workspace.inspectBlueprint` returns the five deterministic checks \

@@ -42,7 +42,7 @@ fn schema_twenty_migrates_concept_rows_columns_and_plan_skill_ids() {
                 },
             )
             .expect("plan");
-        assert_eq!(plan.skill_id, skill_id);
+        assert_eq!(plan.skill_id, fnscope_model::PIPELINE_STRATEGY_ID);
         // Rewind the database to the schema-19 names used before skills.
         let connection = store.lock();
         connection
@@ -64,7 +64,7 @@ fn schema_twenty_migrates_concept_rows_columns_and_plan_skill_ids() {
         .any(|skill| skill.id == skill_id && skill.name == "Domain first"));
     let plans = store.list_plans(&root).expect("plans");
     assert_eq!(plans.len(), 1);
-    assert_eq!(plans[0].skill_id, skill_id);
+    assert_eq!(plans[0].skill_id, fnscope_model::PIPELINE_STRATEGY_ID);
     let connection = store.lock();
     let old_table: i64 = connection
         .query_row(

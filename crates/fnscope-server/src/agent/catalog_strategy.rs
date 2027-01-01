@@ -9,12 +9,12 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![
         def(
             "strategy.list",
-            "List built-in and project custom implementation strategies and the active one.",
+            "List built-in, project manifest and legacy strategies with the active one, manifest status and archived skills.",
             object(json!({}), &[]),
         ),
         def(
             "strategy.get",
-            "Read one implementation strategy by id with its instructions and workflow.",
+            "Read one implementation strategy by id with its routes, supporting skills, instructions, workflow and manifest status.",
             object(
                 json!({
                     "strategyId": { "type": "string" }
@@ -24,7 +24,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ),
         def(
             "strategy.select",
-            "Select the project's active implementation strategy (feature-pipeline or surgical-change).",
+            "Select the project's active implementation strategy (builtin id, strategy manifest id or legacy JSON id).",
             object(
                 json!({
                     "strategyId": { "type": "string" }

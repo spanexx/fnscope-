@@ -16,7 +16,7 @@ use crate::{error_response, schema_scope, AppState};
 use super::helpers::*;
 
 /// Resolves a scope id to its store and canonical project root.
-pub(super) fn scope_store(
+pub(crate) fn scope_store(
     state: &AppState,
     id: &str,
 ) -> std::result::Result<(Arc<Store>, String), Response> {
@@ -73,14 +73,14 @@ pub(super) fn parse_constraint_value(value: Option<&Value>) -> Vec<String> {
     }
 }
 
-pub(super) fn blocking_error(label: &str, error: impl std::fmt::Display) -> Response {
+pub(crate) fn blocking_error(label: &str, error: impl std::fmt::Display) -> Response {
     error_response(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("{label}: {error}"),
     )
 }
 
-pub(super) fn bad_request(error: impl std::fmt::Display) -> Response {
+pub(crate) fn bad_request(error: impl std::fmt::Display) -> Response {
     error_response(StatusCode::BAD_REQUEST, error.to_string())
 }
 

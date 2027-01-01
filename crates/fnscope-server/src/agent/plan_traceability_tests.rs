@@ -179,15 +179,26 @@ fn catalog_and_guidance_teach_done_patch_traceability_and_rescan_backfill() {
     }
     let strategy = fnscope_model::feature_pipeline_strategy();
     for needle in [
-        "schemaIds",
-        "draftIds",
-        "workspace.scanProject",
-        "blueprint.listSchemas",
-        "plan.upsert",
+        "ISOLATION GATE",
+        "agent-worktree feature",
+        "GRILL",
+        "PRD-TRD",
+        "feature-pipeline-review",
     ] {
         assert!(
             strategy.instructions.contains(needle),
             "pipeline strategy missing {needle}"
         );
     }
+    assert_eq!(strategy.routes.new_feature.skill, "feature-pipeline");
+    assert_eq!(
+        strategy.routes.new_feature.required_docs,
+        vec!["GRILL".to_owned(), "PRD-TRD".to_owned(), "IMPL".to_owned()]
+    );
+    assert_eq!(strategy.routes.bug_or_gap.skill, "surgical-change");
+    assert!(strategy.routes.bug_or_gap.sync_docs);
+    assert!(strategy
+        .supporting_skills
+        .iter()
+        .any(|skill| skill == "surgical-change"));
 }

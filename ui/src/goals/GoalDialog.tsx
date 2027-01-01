@@ -251,6 +251,7 @@ export default function GoalDialog({
               activeGoal={activeGoal}
               goalAreas={detail?.areas ?? []}
               activeStrategyId={goalState.activeStrategyId}
+              activeSkillId={activeSkillIdNow}
               activeSkillLabel={activeSkill ? activeSkill.name : activeSkillIdNow}
               planList={planList}
               skills={skills}
@@ -262,6 +263,10 @@ export default function GoalDialog({
               onStrategyChanged={(strategyId) =>
                 setGoalState((prev) => ({ ...prev, activeStrategyId: strategyId }))
               }
+              onActiveSkillChanged={(skillId) => {
+                setActiveSkillId(skillId);
+                setGoalState((prev) => ({ ...prev, activeSkillId: skillId }));
+              }}
             />
           ) : null}
         </div>

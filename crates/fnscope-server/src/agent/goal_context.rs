@@ -37,6 +37,73 @@ pub fn render(context: &GoalContext) -> String {
         "\n- Active execution strategy: `{}`; read it with `strategy.get` before implementing and route edits through its guarded workflow.",
         context.state.active_strategy_id
     ));
+    if let Some(manifest) = &context.strategy_manifest {
+        if manifest.source == "project" && manifest.valid {
+            let id = manifest
+                .manifest
+                .as_ref()
+                .map(|item| item.id.as_str())
+                .unwrap_or("");
+            let name = manifest
+                .manifest
+                .as_ref()
+                .map(|item| item.name.as_str())
+                .unwrap_or("");
+            out.push_str(&format!(
+                "\n- Strategy manifest: `.agents/strategy.yaml` (project id `{id}`, \"{}\") is valid and active; read it or call `strategy.get` for routes.",
+                name.trim()
+            ));
+        } else if manifest.source == "project" {
+            out.push_str(&format!(
+                "\n- Strategy manifest error: `.agents/strategy.yaml` is invalid: {} Fix or detach it; the built-in default routes apply meanwhile.",
+                manifest
+                    .error
+                    .as_deref()
+                    .unwrap_or("unknown validation error.")
+            ));
+        } else {
+            out.push_str(
+                "\n- Strategy manifest: `.agents/strategy.yaml` absent; the built-in default manifest routes apply.",
+            );
+        }
+    }
+    if let Some(strategy) = &context.strategy {
+        let routes = strategy
+            .routes
+            .entries()
+            .iter()
+            .filter(|(_, route)| !route.skill.trim().is_empty())
+            .map(|(key, route)| {
+                let docs = if route.required_docs.is_empty() {
+                    "none".to_owned()
+                } else {
+                    route.required_docs.join(", ")
+                };
+                let sync = if route.sync_docs { ", sync docs" } else { "" };
+                format!("{key} -> {} (docs: {docs}{sync})", route.skill.trim())
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        if !routes.is_empty() {
+            out.push_str(&format!("\n- Active routes: {routes}."));
+        }
+        if strategy.supporting_skills.is_empty() {
+            out.push_str("\n- Supporting skills: none.");
+        } else {
+            out.push_str(&format!(
+                "\n- Supporting skills: {}.",
+                strategy.supporting_skills.join(", ")
+            ));
+        }
+    }
+    if let Some(manifest) = &context.strategy_manifest {
+        if !manifest.missing_skills.is_empty() {
+            out.push_str(&format!(
+                "\n- Missing strategy skills: {}.",
+                manifest.missing_skills.join(", ")
+            ));
+        }
+    }
     if !context.proposals.is_empty() {
         out.push_str(&format!(
             "\n- Pending goal edit proposals: {} awaiting user approval (call `goal.get` for details).",
@@ -103,6 +170,8 @@ mod tests {
             }],
             goals: Vec::new(),
             skills: vec![default_skill()],
+            strategy: None,
+            strategy_manifest: None,
         };
         let text = render(&context);
         assert!(text.starts_with("Goal workspace (project-scoped):"));
@@ -121,6 +190,48 @@ mod tests {
     }
 
     #[test]
+    fn renders_strategy_manifest_routes_docs_and_supporting_skills() {
+        let context = GoalContext {
+            state: GoalState::default(),
+            goal: None,
+            skill: default_skill(),
+            plan: None,
+            proposals: Vec::new(),
+            goals: Vec::new(),
+            skills: Vec::new(),
+            strategy: Some(fnscope_model::feature_pipeline_strategy()),
+            strategy_manifest: Some(fnscope_model::default_strategy_manifest_status()),
+        };
+        let text = render(&context);
+        assert!(text.contains("`.agents/strategy.yaml`"));
+        assert!(text.contains("built-in default manifest routes apply"));
+        assert!(text.contains("Active routes:"), "{text}");
+        assert!(text.contains("new_feature -> feature-pipeline"), "{text}");
+        assert!(text.contains("docs: GRILL, PRD-TRD, IMPL"), "{text}");
+        assert!(text.contains("bug_or_gap -> surgical-change"), "{text}");
+        assert!(text.contains("sync docs"), "{text}");
+        assert!(
+            text.contains("Supporting skills: feature-pipeline, surgical-change."),
+            "{text}"
+        );
+        let mut invalid = context;
+        invalid.strategy_manifest = Some(fnscope_model::StrategyManifestStatus {
+            source: "project".to_owned(),
+            present: true,
+            path: Some(fnscope_model::STRATEGY_FILE_PATH.to_owned()),
+            valid: false,
+            error: Some("schemaVersion must be 1".to_owned()),
+            manifest: None,
+            resolved_skills: Vec::new(),
+            missing_skills: vec!["ghost".to_owned()],
+        });
+        let invalid_text = render(&invalid);
+        assert!(invalid_text.contains("Strategy manifest error"));
+        assert!(invalid_text.contains("schemaVersion must be 1"));
+        assert!(invalid_text.contains("Missing strategy skills: ghost."));
+    }
+
+    #[test]
     fn renders_no_goal_and_no_plan_guidance() {
         let mut skill = default_skill();
         skill.id = "skill_abc".to_owned();
@@ -134,6 +245,8 @@ mod tests {
             proposals: Vec::new(),
             goals: Vec::new(),
             skills: Vec::new(),
+            strategy: None,
+            strategy_manifest: None,
         };
         let text = render(&context);
         assert!(text.contains("no approved goal yet"));

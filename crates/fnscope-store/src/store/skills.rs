@@ -35,36 +35,17 @@ impl Store {
         }
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
-        let mut statement = connection.prepare(
-            "SELECT id, name, description, instructions, created_at, updated_at
-             FROM skills WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
-        )?;
-        let rows = statement.query_map([project_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
-        })?;
-        for row in rows {
-            let (id, name, description, instructions, created_at, updated_at) = row?;
-            skills.push(SkillRecord {
-                id,
-                name,
-                description,
-                instructions,
-                builtin: false,
-                created_at,
-                updated_at,
-            });
-        }
+        let mut skills = builtin_skills();
+        skills.extend(skill_rows_in(&connection, project_id, Some(false))?);
         Ok(skills)
     }
 
-    /// Reads one skill by id, reconciling custom skills with disk first.
+    /// Lists archived custom skills (preserved on disk and in SQLite) for inspection.
+    pub fn list_archived_skills(&self, root: &Path) -> Result<Vec<SkillRecord>> {
+        archived_skills_for(self, root)
+    }
+
+    /// Reads one skill by id or folder slug, reconciling custom skills with disk first.
     pub fn get_skill(&self, root: &Path, skill_id: &str) -> Result<Option<SkillRecord>> {
         let project_root = PathBuf::from(canonical_root(root)?);
         if let Some(skill) = builtin_skill(skill_id) {
@@ -74,34 +55,7 @@ impl Store {
         let _ = self.reconcile_skill_files(root)?;
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
-        let row: Option<(String, String, String, String, String, String)> = connection
-            .query_row(
-                "SELECT id, name, description, instructions, created_at, updated_at
-                 FROM skills WHERE project_id = ?1 AND id = ?2",
-                params![project_id, skill_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        Ok(row.map(
-            |(id, name, description, instructions, created_at, updated_at)| SkillRecord {
-                id,
-                name,
-                description,
-                instructions,
-                builtin: false,
-                created_at,
-                updated_at,
-            },
-        ))
+        find_custom_skill_in(&connection, project_id, skill_id, true)
     }
 
     /// Imports a custom planning skill for one project.
@@ -162,6 +116,7 @@ impl Store {
             description: description.trim().to_owned(),
             instructions: instructions.to_owned(),
             builtin: false,
+            archived: false,
             created_at: now.clone(),
             updated_at: now.clone(),
         };
@@ -250,22 +205,27 @@ impl Store {
                 bail!("a skill with the same folder name `{slug}` already exists");
             }
         }
-        let current: Option<(String, String)> = transaction
+        let current: Option<(String, String, i64)> = transaction
             .query_row(
-                "SELECT name, created_at FROM skills WHERE project_id = ?1 AND id = ?2",
+                "SELECT name, created_at, archived FROM skills
+                 WHERE project_id = ?1 AND id = ?2",
                 params![project_id, skill_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((previous_name, created_at)) = current else {
+        let Some((previous_name, created_at, archived)) = current else {
             return Ok(None);
         };
+        if archived != 0 {
+            bail!("skill `{skill_id}` is archived; inspect or delete it instead of editing");
+        }
         let skill = SkillRecord {
             id: skill_id.to_owned(),
             name: name.to_owned(),
             description: description.trim().to_owned(),
             instructions: instructions.to_owned(),
             builtin: false,
+            archived: false,
             created_at,
             updated_at: now.clone(),
         };

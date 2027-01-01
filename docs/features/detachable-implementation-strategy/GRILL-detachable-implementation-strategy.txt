@@ -1,0 +1,111 @@
+Status: Locked
+Pack: detachable-implementation-strategy
+Date: 2027-01-01
+
+# GRILL - schema-enforced detachable implementation strategy
+
+Source: user request for a schema-enforced `.agents/strategy.yaml` pointer manifest,
+local skill parity with bundled dependent skills, Plan by Batch wired to the active
+strategy, non-destructive archival of displaced custom skills, UI controls and docs/tests.
+
+## Locked decisions
+
+[agent decision] `.agents/strategy.yaml` is the canonical pointer manifest
+(`schemaVersion: 1`, safe `id`, non-empty `name`, optional `description`, required
+`routes.new_feature` and `routes.bug_or_gap`, route `skill` + `required_docs` +
+`sync_docs`, unique `supporting_skills`). It never duplicates skill instructions; route
+and supporting entries point at builtin skill ids or `.agents/skills/<slug>/SKILL.md`.
+WHY: The strategy should be reviewable, strict and detachable without copying skill
+bodies into two places; strict deserialization plus explicit validators prevents silent
+typos from changing the workflow.
+SOURCE: user requirements section 1; `docs/contract/rust-api.md` §64.
+
+[agent decision] Structural validation rejects unknown fields, wrong types, unsupported
+`schemaVersion`, unsafe ids/slugs, missing routes, docs outside GRILL/PRD-TRD/IMPL,
+duplicate docs/supporting skills and reserved builtin ids. Store validation resolves
+every route/supporting skill to an active non-archived builtin or project skill; invalid
+files surface a clear status error and never silently disappear or activate.
+WHY: An invalid manifest silently skipped would hide misconfiguration and bypass the
+pipeline; a visible validation error with default fallback keeps projects usable.
+SOURCE: user requirements section 1; `planning_manifest.rs` validators and
+`strategy_manifest_store.rs` status resolution.
+
+[agent decision] Precedence: no manifest keeps `feature-pipeline` (zero-file default
+manifest routes); a valid project manifest auto-activates unless the user explicitly
+selected another known strategy; invalid manifests fall back to a known stored strategy
+or `feature-pipeline`; replacing a manifest activates its id unless another strategy is
+explicitly selected; detaching removes `.agents/strategy.yaml` and resets active strategy
+to `feature-pipeline`. Legacy `.agents/strategies/*.json` ids remain selectable and
+compatible.
+WHY: The default must work with no file, a checked-in manifest should take effect
+without extra clicks, and an explicit user choice must not be overwritten by an edit;
+builtin/legacy ids cannot break existing projects or change blueprints.
+SOURCE: user requirements sections 1 and 4; `project_goal_state.active_strategy_explicit`
+schema 38 and `effective_goal_state_for`.
+
+[agent decision] Bundle local `feature-pipeline` (SKILL.md exact + PRD-TRD-FORMAT.md +
+IMPL-FORMAT.md) and `surgical-change/SKILL.md` exact, plus every existing local skill
+referenced by them: agent-notify (with references), caveman, cline-one, drift,
+execute-pack, feature-pipeline-review, grill-with-docs (with FORMAT files), handoff,
+opensrc, plain-english-first (with quick reference), say, situation-awareness,
+speechspark and tdd (with sibling guides). Missing referenced external skills
+(interconnected-simulation, git-flow, typecheck, update-backlog) are noted, not invented.
+Built-in materialization writes each builtin's `.agents/skills/<slug>/SKILL.md` and the
+bundled companion files; builtin SkillRecord instructions equal the exact local body
+after frontmatter.
+WHY: Local skill parity and route resolution must work offline from the binary, not
+depend on another machine's `.agents` folder; read-only builtins stay protected while
+companion files are available to coding agents.
+SOURCE: user requirements section 2; `planning_bundled_skills.rs` and bundled asset
+equality tests.
+
+[agent decision] Strategy replacement/detach never hard-deletes custom skills. Affected
+project custom skills (referenced by old manifest, not referenced by new/default
+manifest) get a hidden `.fnscope-archived` marker in their folder and `archived=1` in
+SQLite; files/rows stay intact. Archived skills are hidden from active listing,
+manifest validation, active-skill resolution and plan skill validation, remain
+inspectable via `list_archived_skills`/`get_skill`/strategy APIs, and can be explicitly
+deleted; builtins remain read-only and can never be archived/edited/deleted.
+WHY: A strategy replacement must be reversible and must not destroy user-authored skill
+instructions; hiding from routing prevents accidental bypass while preserving recovery
+and explicit deletion.
+SOURCE: user requirements section 4; `skill_lookup.rs`, `strategy_manifest_store.rs`,
+`skills.rs` and schema 38 `skills.archived`.
+
+[agent decision] `save_plan` / `plan.upsert` validates `skillId` against the effective
+active strategy: when routes/supporting skills exist, omitted skillId resolves to the
+`new_feature` route skill and explicit skillId must resolve (id or slug) to an active
+route or supporting skill with an actionable error naming allowed skills and the
+supporting_skills remedy; no `builtin-default` exemption applies while rules exist.
+Legacy JSON strategies with no routes keep the old allowance.
+WHY: The plan must route through the active pipeline skill rather than silently
+bypassing it, while legacy projects remain loadable and explicit custom skills can be
+declared as supporting skills.
+SOURCE: user requirements section 3; `plans.rs::save_plan` and route validation tests.
+
+[agent decision] Plan UI reads the active manifest/default routes, shows route
+requirements, supports switching builtins/manifest, adding/replacing a custom manifest
+via a compact form, detaching, and inspecting/deleting archived skills in focused
+components; "Ask assistant to plan" selects the `new_feature` route skill via goal-state
+before opening the assistant.
+WHY: Users and agents need one visible source of truth for the active workflow; routing
+the assistant through the route skill prevents the UI from bypassing feature-pipeline.
+SOURCE: user requirements section 3; `PlanTab.tsx`, `StrategyPanel.tsx`,
+`StrategyManifestForm.tsx`, `strategies.ts`, `strategyApi.ts`.
+
+## Out of scope
+
+- Automatic creation of missing external skills (`interconnected-simulation`, `git-flow`,
+  `typecheck`, `update-backlog`).
+- Editing an archived skill in place (inspect/delete only; removing the marker on disk
+  unarchives on reconcile).
+- Migrating or deleting legacy `.agents/strategies/*.json` files.
+- A full YAML editor in the browser (the form emits a manifest object the server renders
+  to canonical YAML; raw YAML is accepted by the HTTP route and tools/docs).
+
+## Gate
+
+No open questions. Additive contract in `docs/contract/rust-api.md` §64; store schema 38;
+tests are added in `crates/fnscope-model`, `crates/fnscope-store`, `crates/fnscope-server`
+and `ui/scripts/test-lib.mjs`; orchestrator gates remain to run (see
+`VERIFY-detachable-implementation-strategy.md` and drift D-145).

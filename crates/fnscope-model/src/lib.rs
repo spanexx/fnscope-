@@ -1564,8 +1564,7 @@ Base every patch on the current approved goal; propose goal edits for approval i
 changing the goal yourself."
             .to_owned(),
         builtin: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        ..SkillRecord::default()
     }
 }
 
@@ -1598,8 +1597,7 @@ pub fn tool_mode_skills() -> Vec<SkillRecord> {
                     .to_owned(),
             instructions: CLI_SKILL_MARKDOWN.to_owned(),
             builtin: true,
-            created_at: String::new(),
-            updated_at: String::new(),
+            ..SkillRecord::default()
         },
         SkillRecord {
             id: MCP_SKILL_ID.to_owned(),
@@ -1608,8 +1606,7 @@ pub fn tool_mode_skills() -> Vec<SkillRecord> {
                 .to_owned(),
             instructions: MCP_SKILL_MARKDOWN.to_owned(),
             builtin: true,
-            created_at: String::new(),
-            updated_at: String::new(),
+            ..SkillRecord::default()
         },
         SkillRecord {
             id: CODE_SKILL_ID.to_owned(),
@@ -1619,13 +1616,16 @@ pub fn tool_mode_skills() -> Vec<SkillRecord> {
                     .to_owned(),
             instructions: CODE_SKILL_MARKDOWN.to_owned(),
             builtin: true,
-            created_at: String::new(),
-            updated_at: String::new(),
+            ..SkillRecord::default()
         },
     ]
 }
 
 /// Every code-owned skill in list order: the default planner, then the cookbooks.
+///
+/// The tool-mode cookbooks are followed by the bundled local workflow skills
+/// (`strategy_skills`), so route resolution and `skill.get` work with zero project
+/// files while all builtins stay read-only.
 pub fn builtin_skills() -> Vec<SkillRecord> {
     let mut skills = vec![default_skill()];
     skills.extend(tool_mode_skills());
@@ -1649,7 +1649,7 @@ pub fn builtin_skill(id: &str) -> Option<SkillRecord> {
 pub fn is_builtin_skill_id(id: &str) -> bool {
     id == DEFAULT_SKILL_ID
         || tool_mode_skills().iter().any(|skill| skill.id == id.trim())
-        || is_builtin_strategy_id(id)
+        || strategy_skills().iter().any(|skill| skill.id == id.trim())
 }
 
 /// True when the built-in cookbook belongs to one tool mode (`mcp`, `cli`, `both` or `code`).
@@ -3121,7 +3121,7 @@ mod tests {
         assert_eq!(builtin_skill("  ").expect("default").id, DEFAULT_SKILL_ID);
         assert!(builtin_skill("fnscope-nope").is_none());
         assert!(!is_builtin_skill_id("skill_abc"));
-        assert_eq!(builtin_skills().len(), 6);
+        assert_eq!(builtin_skills().len(), 20);
 
         assert!(builtin_skill_in_mode(CLI_SKILL_ID, "cli"));
         assert!(!builtin_skill_in_mode(CLI_SKILL_ID, "mcp"));

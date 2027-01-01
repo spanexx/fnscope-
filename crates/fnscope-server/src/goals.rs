@@ -23,6 +23,13 @@ use crate::{error_response, schema_scope, AppState};
 mod core;
 #[path = "goals_parts/helpers.rs"]
 mod helpers;
+#[path = "goals_parts/strategy_routes.rs"]
+mod strategy_routes;
+
+/// Router fragment for strategy manifest and archived-skill routes.
+pub(crate) fn strategy_router() -> axum::Router<std::sync::Arc<AppState>> {
+    strategy_routes::router()
+}
 pub(crate) use core::approve_goal;
 use core::bad_request;
 use core::blocking_error;
