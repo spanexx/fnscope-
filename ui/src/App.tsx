@@ -3351,8 +3351,8 @@ function WorkspaceApp() {
           scope={scope}
           initialTab={goalInitialTab}
           onClose={() => setGoalOpen(false)}
-          onOpenSchema={openSchemaEditor}
-          onOpenDraft={openDraftEditor}
+          onOpenSchema={openSchemaEditor} onOpenDraft={openDraftEditor}
+          onOpenFile={openFileAt}
           onAskAssistant={openAssistant}
         />
       ) : null}

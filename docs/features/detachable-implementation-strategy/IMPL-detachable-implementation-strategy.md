@@ -72,10 +72,11 @@
 **Build:**
 - `ui/src/goals/strategies.ts` pure types/normalizers/draft/route helpers (≤450 lines).
 - `ui/src/goals/strategyApi.ts` HTTP helpers.
-- Focused `StrategyPanel.tsx` and `StrategyManifestForm.tsx` under `ui/src/goals/`.
+- Focused `StrategyPanel.tsx` under `ui/src/goals/`; `StrategyManifestForm.tsx` was removed
+  in D-153 (Add/Edit manifest auto-creates or opens `.agents/strategy.yaml` in the file editor).
 - `PlanTab.tsx`: route requirement summary, StrategyPanel, Ask assistant selects the
-  `new_feature` route skill via goal-state; `GoalDialog.tsx` passes active skill id
-  callbacks.
+  `new_feature` route skill via goal-state; `GoalDialog.tsx` passes active skill id and
+  `onOpenFile` callbacks; `App.tsx` wires `openFileAt` from the file workspace.
 - Add UI tests in `ui/scripts/test-lib.mjs`.
 
 **Verify:**

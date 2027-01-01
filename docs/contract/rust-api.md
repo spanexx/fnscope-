@@ -4550,13 +4550,15 @@ canonical YAML by the HTTP route before calling it.
   `.agents/strategy.yaml` and the default routes; manifest strategies use `kind:"pipeline"`
   so existing flow checks keep working.
 - UI: `PlanTab` shows route requirements (`new_feature`/`bug_or_gap`, required docs, sync
-  docs), hosts the focused `StrategyPanel` + `StrategyManifestForm`, and its "Ask assistant
-  to plan" action selects the `new_feature` route skill via `PUT goal-state {activeSkillId}`
-  before opening the assistant. `StrategyPanel` exposes active strategy selection, manifest
-  id/name/description/routes/validation errors, supporting-skill availability, save/replace
-  form (id/name/description/route skills/docs/sync_docs/supporting skills), detach, and
-  archived-skill inspect/delete; pure normalizers/helpers live in
-  `ui/src/goals/strategies.ts` + `strategyApi.ts`.
+  docs), hosts the focused `StrategyPanel`, and its "Ask assistant to plan" action selects the
+  `new_feature` route skill via `PUT goal-state {activeSkillId}` before opening the assistant.
+  `StrategyPanel` exposes active strategy selection, manifest id/name/description/routes/
+  validation errors, supporting-skill availability, detach, and archived-skill inspect/delete.
+  The old in-app manifest form was removed (2027-01-02, D-153): when `.agents/strategy.yaml`
+  is absent, **Add manifest** auto-creates a valid starter manifest through
+  `PUT /api/scopes/{id}/strategy` (`saveStrategyManifest`) and opens `.agents/strategy.yaml`
+  in the file editor via `openFileAt`; when present, **Edit manifest** opens that same file
+  directly. Pure normalizers/helpers live in `ui/src/goals/strategies.ts` + `strategyApi.ts`.
 
 ### Verification note
 

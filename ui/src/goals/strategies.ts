@@ -80,20 +80,10 @@ export interface StrategyDetachResult extends StrategyStatusResult {
   detached: boolean;
 }
 
-export interface StrategyManifestDraft {
-  id: string;
-  name: string;
-  description: string;
-  newFeatureSkill: string;
-  bugOrGapSkill: string;
-  newFeatureDocs: string[];
-  bugOrGapDocs: string[];
-  newFeatureSyncDocs: boolean;
-  bugOrGapSyncDocs: boolean;
-  supportingSkills: string[];
-}
-
 export const STRATEGY_REQUIRED_DOCS = ['GRILL', 'PRD-TRD', 'IMPL'] as const;
+export const STRATEGY_FILE_PATH = '.agents/strategy.yaml';
+/** Project-safe starter id; the built-in default manifest id is reserved. */
+export const STARTER_STRATEGY_ID = 'project-strategy';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -246,59 +236,42 @@ export function normalizeStrategies(raw: unknown): StrategyListResult {
   };
 }
 
-/** Builds a manifest object from the compact Plan workspace form values. */
-export function manifestFromDraft(draft: StrategyManifestDraft): StrategyManifest {
-  const supporting: string[] = [];
-  for (const raw of [...draft.supportingSkills, draft.newFeatureSkill, draft.bugOrGapSkill]) {
-    const slug = raw.trim();
-    if (slug && !supporting.includes(slug)) supporting.push(slug);
-  }
-  const docs = (items: string[]) =>
-    items.filter(
-      (item, index) =>
-        (STRATEGY_REQUIRED_DOCS as readonly string[]).includes(item) &&
-        items.indexOf(item) === index
-    );
+/**
+ * Seeds a valid project manifest from the built-in default routes.
+ * The built-in default id is reserved by server validation, so the starter uses
+ * a project-safe id while keeping the default routes, docs and supporting skills.
+ */
+export function starterStrategyManifest(base?: StrategyManifest | null): StrategyManifest {
+  const fallback: StrategyRoutes = {
+    new_feature: {
+      skill: 'feature-pipeline',
+      required_docs: [...STRATEGY_REQUIRED_DOCS],
+      sync_docs: false,
+    },
+    bug_or_gap: { skill: 'surgical-change', required_docs: [], sync_docs: true },
+  };
+  const routes = base?.routes ?? fallback;
   return {
     schemaVersion: 1,
-    id: draft.id.trim(),
-    name: draft.name.trim(),
-    description: draft.description.trim(),
+    id: STARTER_STRATEGY_ID,
+    name: 'Project Strategy',
+    description:
+      base?.description?.trim() ||
+      'Default workflow using GRILL, PRD-TRD/IMPL, and doc-synced surgical edits.',
     routes: {
       new_feature: {
-        skill: draft.newFeatureSkill.trim(),
-        required_docs: docs(draft.newFeatureDocs),
-        sync_docs: draft.newFeatureSyncDocs,
+        skill: routes.new_feature.skill,
+        required_docs: [...routes.new_feature.required_docs],
+        sync_docs: routes.new_feature.sync_docs,
       },
       bug_or_gap: {
-        skill: draft.bugOrGapSkill.trim(),
-        required_docs: docs(draft.bugOrGapDocs),
-        sync_docs: draft.bugOrGapSyncDocs,
+        skill: routes.bug_or_gap.skill,
+        required_docs: [...routes.bug_or_gap.required_docs],
+        sync_docs: routes.bug_or_gap.sync_docs,
       },
     },
-    supporting_skills: supporting,
-  };
-}
-
-/** Seeds form values from an existing manifest or the built-in default shape. */
-export function draftFromManifest(manifest?: StrategyManifest | null): StrategyManifestDraft {
-  const routes = manifest?.routes;
-  return {
-    id: manifest?.id ?? '',
-    name: manifest?.name ?? '',
-    description: manifest?.description ?? '',
-    newFeatureSkill: routes?.new_feature.skill || 'feature-pipeline',
-    bugOrGapSkill: routes?.bug_or_gap.skill || 'surgical-change',
-    newFeatureDocs: routes?.new_feature.required_docs?.length
-      ? [...routes.new_feature.required_docs]
-      : ['GRILL', 'PRD-TRD', 'IMPL'],
-    bugOrGapDocs: routes?.bug_or_gap.required_docs?.length
-      ? [...routes.bug_or_gap.required_docs]
-      : [],
-    newFeatureSyncDocs: routes?.new_feature.sync_docs === true,
-    bugOrGapSyncDocs: routes?.bug_or_gap.sync_docs !== false,
-    supportingSkills: manifest?.supporting_skills?.length
-      ? [...manifest.supporting_skills]
+    supporting_skills: base?.supporting_skills?.length
+      ? [...base.supporting_skills]
       : ['feature-pipeline', 'surgical-change'],
   };
 }
