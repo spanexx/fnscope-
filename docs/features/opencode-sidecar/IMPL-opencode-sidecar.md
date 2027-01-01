@@ -10,9 +10,29 @@
   - Builds the normal per-scope `ToolRegistry` and exposes backend tools over HTTP.
   - Adds `list_tools`, `call_tool`, and `handle_json_rpc` (MCP Streamable HTTP stateless
     JSON-RPC: initialize/ping/tools/list/tools/call/notifications).
+- `crates/fnscope-server/src/agent/opencode_lifecycle.rs`
+  - Black-box lifecycle facade: pure `IdleShutdownPolicy`/`IdleObservation`/
+    `IdleDecision`/`idle_reap_decision` logic, the small `IdleSidecar` process adapter
+    trait, clock/timer traits, and re-exports of `SidecarPool`/`SidecarLease`.
+  - `opencode_lifecycle/pool.rs`: keyed sidecar pool with RAII leases, generation and
+    idle-epoch fences, one cancellable idle timer per last-lease release, watcher-key
+    `remove_project`, and `shutdown`/drop cleanup.
+  - `opencode_lifecycle/timer.rs`: monotonic system clock and one-shot condvar timer
+    threads with non-blocking cancel and joinable wait, so no permanent polling thread
+    exists and shutdown/drop leaves no timer thread behind.
+- `crates/fnscope-server/src/agent/opencode_lifecycle_*_tests.rs`,
+  `opencode_sidecar_lifecycle_tests.rs`
+  - Deterministic policy and pool tests with injected clock/scheduler and fake sidecars,
+    plus real `Sidecar` adapter process/temp-directory tests.
 - `crates/fnscope-server/src/agent/opencode.rs`
   - `OpencodeSettings`/`OpencodeManager`: env + saved preference resolution, auto binary
     discovery, health-checked per-scope sidecar spawn/reuse, generated remote-MCP config.
+  - `OpencodeManager` now holds `SidecarPool<Sidecar>`; `ensure_sidecar` returns a
+    `SidecarLease<Sidecar>` held for the whole `run_sidecar_turn`; `cleanup_project`
+    removes main+watcher sidecars and timers; `shutdown_all` drains all sidecars/timers;
+    `Sidecar` implements `IdleSidecar` with idempotent process-tree termination and
+    one-shot temp-directory cleanup (plus temp-ownership release when replaced while
+    leased). `kill_process_tree` skips already-reaped children on repeat calls.
   - `TurnState`: OpenCode message snapshot translator to `AgentEvent` rows.
   - `run_turn(&manager, OpencodeTurnInput)`: opens/seals the scope, creates/reuses the
     mapped OpenCode session, sends the prompt, polls until idle/cancel/timeout, updates
@@ -30,7 +50,7 @@
 - `crates/fnscope-server/src/agent/run/mod.rs`
   - Makes `build_registry` `pub(crate)` for the MCP bridge.
 - `crates/fnscope-server/src/agent/mod.rs`
-  - Declares `mcp_bridge` and `opencode`.
+  - Declares `mcp_bridge`, `opencode` and the private `opencode_lifecycle` module.
 - `crates/fnscope-server/src/ai_settings.rs`
   - Adds `agentRuntime` preference (`auto`/`opencode`/`builtin`) to saved/effective/view/update
     settings with normalization and preservation on omitted updates.
@@ -79,6 +99,43 @@ Reviewed against the `hospitality` assistant export and its backing OpenCode ses
 - `WorkspaceInvalidated` fires only for mutating tools (dry-run codegen excluded)
   and carries the touched paths.
 - `todo_write` observations update the scope task list through `TasksUpdated`.
+
+## Idle-shutdown lifecycle (2027-01-01, D-147)
+
+- **Module card** — `agent/opencode_lifecycle` owns one responsibility: deciding when an
+  unused sidecar may be shut down and coordinating leases/fences/timers; process spawn and
+  configuration stay in `opencode.rs` behind the `IdleSidecar` adapter.
+- **Setting** — `FNSCOPE_OPENCODE_IDLE_SHUTDOWN_SECS` is read once at manager creation.
+  Default `120`; `0` disables idle shutdown; parseable values above `86400` clamp to
+  `86400`; unset/blank/invalid/overflowing values fall back to `120`.
+- **Leases** — `ensure` returns `SidecarLease<Sidecar>` (derefs to the sidecar) held by
+  `run_sidecar_turn`; config/provider replacement evicts the old entry, calls
+  `before_replace(&old)` while the old sidecar/log are still live so diagnostics keep the
+  real reason and `logTail`, shuts the old sidecar down when unleased (or releases its
+  temp-path ownership when leased), drops the entry before spawning the replacement, and
+  gives the replacement a new generation. A released temp path means the old sidecar's
+  later drop cannot delete the replacement's shared directory.
+- **Fencing** — each entry stores a monotonic `generation`, an `idle_epoch`, lease count,
+  `last_used_ms` and one optional timer token. Acquire/release/evict bump the epoch;
+  acquire cancels the old token; release arms one timer only when the last lease drops.
+  The callback re-locks the pool, checks the pure `idle_reap_decision` (enabled, zero
+  leases, matching generation+epoch, idle >= timeout) and only then removes and shuts down
+  the sidecar while the lock blocks a replacement from reusing its temp directory. Stale
+  callbacks are no-ops.
+- **Threads/timers** — production timers are one short-lived thread per armed timer
+  blocked on a condvar until deadline/cancel; cancellation signals without blocking under
+  the pool lock, and retired tokens are joined after releasing it. `shutdown_all` and pool
+  drop cancel and join all timer threads; there is no global polling thread.
+- **Adapter** — `Sidecar::shutdown_idle` terminates the process tree (Windows
+  `taskkill /PID /T /F` covers the `.cmd` wrapper) and removes its temp directory at most
+  once; `Drop` calls the same idempotent path. `kill_process_tree` returns early when
+  `try_wait` already reports exit.
+- **Watcher keys** — `project#watcher:<id>` keys share the same pool/lease/timer rules;
+  `remove_project(project)` matches the exact key plus that project's watcher prefix.
+- **Docs/drift** — PRD-TRD lifecycle clause and verification bullets updated; this IMPL
+  section added; `VERIFY-opencode-sidecar.md` created with PENDING orchestrator gates;
+  drift row D-147 records the change with verification pending orchestrator; contract
+  section 64 documents the env key and lifecycle guarantees.
 
 ## Known limits
 

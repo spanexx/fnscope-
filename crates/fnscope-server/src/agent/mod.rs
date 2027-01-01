@@ -29,6 +29,7 @@ pub mod model;
 mod model_prompt;
 pub mod opencode;
 mod opencode_errors;
+mod opencode_lifecycle;
 mod opencode_tasks;
 mod opencode_text;
 pub mod orchestrator_tools;

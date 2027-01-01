@@ -9,6 +9,7 @@ use super::opencode_errors::{
     message_error_message, resolve_turn_outcome, session_error_message, sidecar_exited_error,
     step_finish_error, step_reason_is_terminal, timeout_error,
 };
+use super::opencode_lifecycle::{IdleSidecar, SidecarLease, SidecarPool};
 use super::opencode_tasks::{tasks_from_tool_output, todos_to_tasks};
 use super::opencode_text::{
     clip_label, clip_text, first_string, summarize_thought, tool_error_text,
@@ -291,6 +292,9 @@ impl OpencodeProvider {
 
 /// Kills a child process and its whole tree (Windows cmd shims spawn grandchildren).
 fn kill_process_tree(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
     if cfg!(windows) {
         let pid = child.id().to_string();
         let mut taskkill = Command::new("taskkill");
@@ -318,6 +322,8 @@ struct Sidecar {
     /// Tool/agent environment snapshot; a plan or access change respawns so the
     /// CLI shell never reads a stale turn policy.
     turn_env: String,
+    /// False once a replacement sidecar owns the shared temp directory path.
+    dir_cleanup: AtomicBool,
 }
 
 impl Sidecar {
@@ -348,10 +354,22 @@ impl Sidecar {
     }
 }
 
+impl IdleSidecar for Sidecar {
+    fn shutdown_idle(&self) {
+        self.terminate();
+        if self.dir_cleanup.swap(false, Ordering::SeqCst) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn release_temp_ownership(&self) {
+        self.dir_cleanup.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Drop for Sidecar {
     fn drop(&mut self) {
-        self.terminate();
-        let _ = fs::remove_dir_all(&self.directory);
+        self.shutdown_idle();
     }
 }
 
@@ -495,7 +513,8 @@ pub struct OpencodeManager {
     preference: Mutex<String>,
     /// Saved tool mode; the env override in `settings` wins when present.
     tool_mode: Mutex<String>,
-    sidecars: Mutex<HashMap<String, Arc<Sidecar>>>,
+    /// Leased sidecar pool with the configured idle-shutdown policy.
+    lifecycle: SidecarPool<Sidecar>,
     active_traces: Mutex<HashMap<String, Arc<Tracer>>>,
     /// Binary installed by the one-click installer or loaded from the engines dir.
     installed_binary: Mutex<Option<PathBuf>>,
@@ -514,7 +533,7 @@ impl OpencodeManager {
             settings: OpencodeSettings::from_env(),
             preference: Mutex::new("auto".to_owned()),
             tool_mode: Mutex::new(crate::ai_settings::DEFAULT_TOOL_MODE.to_owned()),
-            sidecars: Mutex::new(HashMap::new()),
+            lifecycle: SidecarPool::from_env(),
             active_traces: Mutex::new(HashMap::new()),
             installed_binary: Mutex::new(None),
             engine_dir: Mutex::new(None),
@@ -749,8 +768,7 @@ impl OpencodeManager {
         models
     }
 
-    /// Returns the live sidecar for a project scope, spawning it on first use.
-    #[allow(clippy::too_many_arguments)]
+    /// Returns a leased live sidecar for a scope key, spawning it on first use.
     #[allow(clippy::too_many_arguments)]
     fn ensure_sidecar(
         &self,
@@ -764,7 +782,7 @@ impl OpencodeManager {
         access: &str,
         store_path: Option<&Path>,
         watcher: Option<(&str, &[String])>,
-    ) -> anyhow::Result<Arc<Sidecar>> {
+    ) -> anyhow::Result<SidecarLease<Sidecar>> {
         let binary = self.binary_path()?;
         let config_json = match watcher {
             Some((watcher_id, allowed_tools)) => opencode_watcher_config_json(
@@ -777,73 +795,62 @@ impl OpencodeManager {
             ),
             None => opencode_config_json(project_scope_id, mcp_base_url, provider, tool_mode),
         };
-        let mut sidecars = self
-            .sidecars
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let tracer = self.active_tracer(sidecar_key);
         let env_key = turn_env(tool_mode, turn_mode, access, store_path);
-        if let Some(sidecar) = sidecars.get(sidecar_key) {
-            if sidecar.is_alive()
-                && sidecar.config_json == config_json
-                && sidecar.turn_env == env_key
-            {
+        let tracer = self.active_tracer(sidecar_key);
+        let lease = self.lifecycle.ensure(
+            sidecar_key,
+            |sidecar| {
+                sidecar.is_alive()
+                    && sidecar.config_json == config_json
+                    && sidecar.turn_env == env_key
+            },
+            |sidecar| {
                 if let Some(tracer) = tracer.as_deref() {
+                    let reason = if sidecar.is_alive() {
+                        "provider/runtime settings changed; respawning"
+                    } else {
+                        "tracked sidecar exited; respawning"
+                    };
                     tracer.record(
-                        "sidecar.reuse",
-                        format!("reusing sidecar at {}", sidecar.base_url),
-                        None,
+                        "sidecar.replace",
+                        reason,
+                        Some(json!({
+                            "baseUrl": sidecar.base_url,
+                            "logTail": clip_text(&sidecar.log_tail(), 1200),
+                        })),
                     );
                 }
-                return Ok(Arc::clone(sidecar));
-            }
-            if let Some(tracer) = tracer.as_deref() {
-                let reason = if sidecar.is_alive() {
-                    "provider/runtime settings changed; respawning"
-                } else {
-                    "tracked sidecar exited; respawning"
-                };
-                tracer.record(
-                    "sidecar.replace",
-                    reason,
-                    Some(json!({
-                        "baseUrl": sidecar.base_url,
-                        "logTail": clip_text(&sidecar.log_tail(), 1200),
-                    })),
-                );
-            }
-            sidecars.remove(sidecar_key);
-        }
-        let spawned = spawn_sidecar(
-            &binary,
-            sidecar_key,
-            project_scope_id,
-            root,
-            mcp_base_url,
-            provider,
-            &config_json,
-            tool_mode,
-            turn_mode,
-            access,
-            store_path,
-            tracer.as_deref(),
+            },
+            || {
+                spawn_sidecar(
+                    &binary,
+                    sidecar_key,
+                    project_scope_id,
+                    root,
+                    mcp_base_url,
+                    provider,
+                    &config_json,
+                    tool_mode,
+                    turn_mode,
+                    access,
+                    store_path,
+                    tracer.as_deref(),
+                )
+            },
         )?;
-        let sidecar = Arc::new(spawned);
-        sidecars.insert(sidecar_key.to_owned(), Arc::clone(&sidecar));
-        Ok(sidecar)
+        if let Some(tracer) = tracer.as_deref().filter(|_| lease.reused()) {
+            tracer.record(
+                "sidecar.reuse",
+                format!("reusing sidecar at {}", lease.base_url),
+                None,
+            );
+        }
+        Ok(lease)
     }
 
-    /// Kills one project's sidecar, removes its temp directory and clears active turn state.
+    /// Kills one project's sidecars, removes temp state and clears active turn state.
     pub fn cleanup_project(&self, project_scope_id: &str) -> bool {
-        let removed = self
-            .sidecars
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(project_scope_id);
-        let had_sidecar = removed.is_some();
-        if let Some(sidecar) = removed {
-            sidecar.terminate();
-        }
+        let had_sidecar = self.lifecycle.remove_project(project_scope_id);
         self.clear_active_tracer(project_scope_id);
         let directory = env::temp_dir()
             .join(SIDECAR_TEMP_DIR)
@@ -854,22 +861,11 @@ impl OpencodeManager {
 
     /// Stops every sidecar process and removes their temp directories (server shutdown).
     pub fn shutdown_all(&self) {
-        let sidecars: Vec<Arc<Sidecar>> = {
-            let mut map = self
-                .sidecars
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            map.drain().map(|(_, sidecar)| sidecar).collect()
-        };
-        for sidecar in &sidecars {
-            sidecar.terminate();
-        }
+        self.lifecycle.shutdown();
         self.active_traces
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
-        // Drop closes processes and removes each sidecar's directory.
-        drop(sidecars);
         let root = env::temp_dir().join(SIDECAR_TEMP_DIR);
         if let Ok(entries) = fs::read_dir(&root) {
             for entry in entries.flatten() {
@@ -1144,7 +1140,6 @@ fn sidecar_command(bin: &Path, port: u16) -> Command {
 
 /// Spawns one OpenCode server and waits until its health endpoint answers.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn spawn_sidecar(
     binary: &Path,
     sidecar_key: &str,
@@ -1322,6 +1317,7 @@ fn spawn_sidecar(
         directory,
         config_json: config_json.to_owned(),
         turn_env: turn_env(tool_mode, turn_mode, access, store_path),
+        dir_cleanup: AtomicBool::new(true),
     })
 }
 
@@ -4273,6 +4269,10 @@ mod error_tests;
 mod child_tests;
 
 #[cfg(test)]
+#[path = "opencode_sidecar_lifecycle_tests.rs"]
+mod sidecar_lifecycle_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -5134,7 +5134,7 @@ mod tests {
             },
             preference: Mutex::new("auto".to_owned()),
             tool_mode: Mutex::new("mcp".to_owned()),
-            sidecars: Mutex::new(HashMap::new()),
+            lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
             installed_binary: Mutex::new(None),
             engine_dir: Mutex::new(None),
@@ -5156,7 +5156,7 @@ mod tests {
             },
             preference: Mutex::new("auto".to_owned()),
             tool_mode: Mutex::new("mcp".to_owned()),
-            sidecars: Mutex::new(HashMap::new()),
+            lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
             installed_binary: Mutex::new(None),
             engine_dir: Mutex::new(None),
@@ -5184,7 +5184,7 @@ mod tests {
             },
             preference: Mutex::new("auto".to_owned()),
             tool_mode: Mutex::new("mcp".to_owned()),
-            sidecars: Mutex::new(HashMap::new()),
+            lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
             installed_binary: Mutex::new(None),
             engine_dir: Mutex::new(None),
