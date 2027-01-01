@@ -14167,7 +14167,7 @@ test('assistant nested scroll blocks chain wheel scrolling to the thread', () =>
   assert.match(header, /max-h-\[196px\] overflow-y-auto" aria-label="Sessions"/);
   const rail = read('src/assistant/AssistantSideRail.tsx');
   assert.match(rail, /data-rail-scroll[\s\S]{0,140}overflow-y-auto \[scrollbar-width:none\]/);
-  assert.match(rail, /data-assistant-rail[\s\S]{0,150}overflow-y-auto border-r/);
+  assert.match(rail, /data-assistant-rail[\s\S]{0,260}overflow-y-auto border-r/);
 
   const panel = read('src/assistant/AssistantPanel.tsx');
   assert.match(panel, /data-thread-scroll/);

@@ -239,7 +239,13 @@ async fn source_control_lists_pending_goal_proposal_until_approved() {
         .expect("register project");
     let store = state.registry.store().expect("store");
     let goal = store
-        .create_goal(&project, "Ship orders", "Let customers order", Vec::new(), "")
+        .create_goal(
+            &project,
+            "Ship orders",
+            "Let customers order",
+            Vec::new(),
+            "",
+        )
         .expect("create goal");
     let proposal = store
         .propose_goal_edit(
@@ -290,9 +296,7 @@ async fn source_control_lists_pending_goal_proposal_until_approved() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let artifacts = after["artifacts"].as_array().expect("artifacts after");
-    assert!(!artifacts
-        .iter()
-        .any(|row| row["pendingApproval"] == true));
+    assert!(!artifacts.iter().any(|row| row["pendingApproval"] == true));
     assert!(artifacts.iter().any(|row| {
         row["kind"] == "goal"
             && row["changeKind"] == "modified"

@@ -77,7 +77,7 @@ fn plans_validate_patch_references_and_feed_goal_context() {
         .expect("save plan");
     assert_eq!(saved.goal_id, goal.id);
     assert_eq!(saved.goal_revision, 1);
-    assert_eq!(saved.skill_id, DEFAULT_SKILL_ID);
+    assert_eq!(saved.skill_id, "feature-pipeline");
     assert_eq!(saved.patches.len(), 2);
     assert_eq!(saved.patches[0].status, "planned");
     assert_eq!(store.list_plans(&root).expect("list").len(), 1);

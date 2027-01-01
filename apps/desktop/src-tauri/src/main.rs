@@ -65,7 +65,9 @@ const PANEL_WINDOW_PREFIX: &str = "fnscope-panel-";
 /// Panel id emitted when a native panel window is destroyed; covers every label
 /// under the prefix, including `fnscope-panel-api-workbench`.
 fn panel_closed_id(label: &str) -> Option<&str> {
-    label.strip_prefix(PANEL_WINDOW_PREFIX).filter(|id| !id.is_empty())
+    label
+        .strip_prefix(PANEL_WINDOW_PREFIX)
+        .filter(|id| !id.is_empty())
 }
 
 /// Lists currently open native detachable panel window labels.
@@ -401,8 +403,14 @@ mod tests {
 
     #[test]
     fn every_panel_window_label_emits_its_panel_id_on_close() {
-        assert_eq!(panel_closed_id("fnscope-panel-assistant"), Some("assistant"));
-        assert_eq!(panel_closed_id("fnscope-panel-inspector"), Some("inspector"));
+        assert_eq!(
+            panel_closed_id("fnscope-panel-assistant"),
+            Some("assistant")
+        );
+        assert_eq!(
+            panel_closed_id("fnscope-panel-inspector"),
+            Some("inspector")
+        );
         assert_eq!(panel_closed_id("fnscope-panel-terminal"), Some("terminal"));
         assert_eq!(
             panel_closed_id("fnscope-panel-api-workbench"),

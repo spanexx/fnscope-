@@ -78,12 +78,14 @@ impl TestScheduler {
             if !include_cancelled && timer.token.cancelled.load(Ordering::SeqCst) {
                 continue;
             }
-            if let Some(callback) = timer
-                .callback
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take()
-            {
+            let callback = {
+                let mut guard = timer
+                    .callback
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.take()
+            };
+            if let Some(callback) = callback {
                 callback();
                 fired += 1;
             }
@@ -185,7 +187,10 @@ impl FakeSidecar {
         ));
         fs::create_dir_all(&temp_dir).expect("fake sidecar dir");
         fs::write(temp_dir.join("opencode.log"), "log").expect("fake log");
-        Self { temp_dir, log }
+        Self {
+            temp_dir,
+            log: Arc::clone(log),
+        }
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -216,7 +221,7 @@ impl Harness {
         let clock = TestClock::new();
         let scheduler = TestScheduler::new(Arc::clone(&clock));
         let log = Arc::new(FakeLog::default());
-        let clock_dyn: Arc<dyn SidecarClock> = Arc::clone(&clock);
+        let clock_dyn: Arc<dyn SidecarClock> = clock.clone();
         let pool = SidecarPool::with_parts(policy, clock_dyn, Box::new(scheduler.clone()));
         Self {
             clock,

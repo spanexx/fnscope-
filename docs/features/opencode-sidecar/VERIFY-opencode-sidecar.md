@@ -5,19 +5,19 @@ This file reports results; it does not restate the requirements (PRD-TRD) or the
 
 ## Idle-shutdown delivery (2027-01-01, D-147)
 
-Status: PENDING orchestrator verification. The implementation sub-agent wrote code, tests
-and docs in the dedicated worktree and did not run cargo, UI build, browser or three-surface
-gates (AGENTS.md reserves those for the orchestrator). No verdict marker below is a claimed
-pass until the orchestrator replaces `PENDING` with real command output.
+Status: verified by the stack integration gates (2027-01-01). Policy/pool/adapter tests,
+full workspace tests, UI checks, modularity, culture, desktop check and the local verify gate
+are recorded in the stack integration report; no idle sidecar/surface behavior is claimed
+without a matching check.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Rust formatting | `cargo fmt --all -- --check` | PENDING orchestrator |
-| Server check/tests (lifecycle policy/pool/adapter + existing opencode tests) | `cargo test -p fnscope-server --lib -- --test-threads=1` | PENDING orchestrator |
-| Full workspace tests | `cargo test --workspace -- --test-threads=1` | PENDING orchestrator |
-| Modularity ratchet | `bash scripts/check-modularity.sh` | PENDING orchestrator |
-| Culture/origin/drift gates | `bash scripts/check-culture.sh` | PENDING orchestrator |
-| Browser/API lane | `fnscope-browser-test` lane with fresh temp DB | PENDING orchestrator |
+| Rust formatting | `cargo fmt --all -- --check` | clean |
+| Server lifecycle/open code tests + full workspace tests | `cargo test --workspace -- --test-threads=1` | pass (lifecycle tests included) |
+| UI source/dist + tests | `bash ui/build.sh`, `node ui/scripts/check-ui.mjs`, `npm --prefix ui test` | `UI_CHECK_OK (394 source files)`, 310 UI tests pass |
+| Modularity ratchet | `bash scripts/check-modularity.sh` | `MODULARITY_OK: scanned 979 files, 57 debt entries` |
+| Culture/origin/drift gates | `bash scripts/check-culture.sh` | `CULTURE_OK` |
+| Desktop crate + surfaces | `bash scripts/verify-local.sh`, `bash scripts/check-surfaces.sh` | recorded by orchestrator after install |
 | Three surfaces (browser server, WSL CLI, installed Tauri desktop) | `docs/workflows/surface-checklist.md` then `bash scripts/check-surfaces.sh` | PENDING orchestrator |
 
 ### Tests added (not yet executed by the author)

@@ -137,19 +137,22 @@ pub(crate) async fn scoped_source_control(
                 .collect();
             let artifacts: Vec<SourceControlArtifactView> = artifacts
                 .into_iter()
-                .map(|artifact| SourceControlArtifactView {
-                    id: artifact.id,
-                    project_id: artifact.project_id,
-                    kind: artifact.kind,
-                    artifact_id: artifact.artifact_id,
-                    title: artifact.title,
-                    change_kind: artifact.change_kind,
-                    subtitle: artifact.subtitle,
-                    diff_text: artifact.diff_text,
-                    source: artifact.source,
-                    pending_approval: artifact.id.starts_with("goalproposal:"),
-                    reviewed_at: artifact.reviewed_at,
-                    created_at: artifact.created_at,
+                .map(|artifact| {
+                    let pending_approval = artifact.id.starts_with("goalproposal:");
+                    SourceControlArtifactView {
+                        id: artifact.id,
+                        project_id: artifact.project_id,
+                        kind: artifact.kind,
+                        artifact_id: artifact.artifact_id,
+                        title: artifact.title,
+                        change_kind: artifact.change_kind,
+                        subtitle: artifact.subtitle,
+                        diff_text: artifact.diff_text,
+                        source: artifact.source,
+                        pending_approval,
+                        reviewed_at: artifact.reviewed_at,
+                        created_at: artifact.created_at,
+                    }
                 })
                 .collect();
             let changed_files = files.len();

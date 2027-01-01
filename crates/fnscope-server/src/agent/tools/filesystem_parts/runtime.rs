@@ -368,7 +368,11 @@ mod tests {
             }),
         });
         assert!(!blocked.ok);
-        assert!(blocked.summary.contains("approval-only"), "{}", blocked.summary);
+        assert!(
+            blocked.summary.contains("approval-only"),
+            "{}",
+            blocked.summary
+        );
         let goal_path = root.join(".agents/goals/GOAL.md");
         assert!(!goal_path.exists(), "blocked write must not create GOAL.md");
         fs::create_dir_all(goal_path.parent().expect("goal parent")).expect("goal dir");

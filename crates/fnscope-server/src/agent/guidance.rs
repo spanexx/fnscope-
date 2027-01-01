@@ -54,16 +54,13 @@ run a real command. Use a live test when the user asks for one.\n\
 - Respect the permission policy. In limited access, mutating or risky calls wait for the user's \
 decision (`once`, `always` or `reject`). Never bypass a denial or claim an action succeeded \
 before its observation says so. Report failures exactly.\n\
-- Goal-driven planning: the active goal is user-owned and materialized at `.agents/goals/GOAL.md`; \
-never edit that file or the goal directly (workspace.write_file/patch_file reject it). Propose \
-goal edits only with goal.proposeEdit; the user approves them in the GOAL.md inspector, and \
-Source Control shows the pending proposal. Read long goal lines with workspace.read_file, not \
-native edit shortcuts. Project skills live in `.agents/skills/<name>/SKILL.md`; read and follow \
-the active one. The active workflow is `.agents/strategy.yaml` (or default manifest): use \
-`strategy.get` for routes, required docs (GRILL, PRD-TRD, IMPL) and supporting skills. Save \
-ordered per-patch plans whose patches reference real ids and inspect them before planning; done \
-patches must attach stored schemaIds/draftIds, and code-first work rescans and backfills them \
-before done.\n\
+- Goal-driven planning: the user owns `.agents/goals/GOAL.md`; never edit it directly (write/patch \
+reject it). Propose edits only with goal.proposeEdit; the user approves in the GOAL.md inspector \
+(Source Control shows pending). Use workspace.read_file for long lines. Read the active \
+`.agents/skills/<name>/SKILL.md`. Follow `.agents/strategy.yaml` via strategy.get for routes, \
+required docs (GRILL/PRD-TRD/IMPL) and supporting skills. Save ordered per-patch plans with real \
+ids, inspect before planning, attach stored schemaIds/draftIds to done patches, and rescan/backfill \
+code-first work.\n\
 - Screen tools only serve an explicit screen request: use them when the user asks to show, \
 open, navigate or inspect the screen, and read the returned snapshot before describing what is \
 visible.\n\
