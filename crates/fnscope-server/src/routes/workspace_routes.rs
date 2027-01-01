@@ -210,9 +210,11 @@ pub(crate) async fn open_workspace(
 pub(crate) struct CreateWorkspaceRequest {
     /// Folder to create: an existing directory or a missing leaf inside an existing parent.
     pub(crate) path: String,
-    /// Human-readable project name.
+    /// Optional human-readable project name; derived from the folder when blank.
+    #[serde(default)]
     pub(crate) name: String,
-    /// Intended implementation language, freeform and never validated against a list.
+    /// Optional intended implementation language; freeform blueprint metadata.
+    #[serde(default)]
     pub(crate) language: String,
     /// Optional framework choice.
     #[serde(default)]
@@ -281,8 +283,28 @@ pub(crate) async fn create_workspace(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CreateWorkspaceRequest>,
 ) -> Response {
+    let requested = request.path.trim().to_owned();
+    if requested.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "path is required".to_owned());
+    }
+    let target = match resolve_create_target(&requested) {
+        Ok(target) => target,
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+    };
+    let derived_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .unwrap_or("project")
+        .to_owned();
+    let name = if request.name.trim().is_empty() {
+        derived_name
+    } else {
+        request.name.trim().to_owned()
+    };
     let blueprint = ProjectBlueprint {
-        name: request.name,
+        name,
         language: request.language,
         framework: request.framework,
         database: request.database,
@@ -296,15 +318,6 @@ pub(crate) async fn create_workspace(
     if let Err(message) = validate_single_component(&blueprint.name, "name") {
         return error_response(StatusCode::BAD_REQUEST, message);
     }
-
-    let requested = request.path.trim().to_owned();
-    if requested.is_empty() {
-        return error_response(StatusCode::BAD_REQUEST, "path is required".to_owned());
-    }
-    let target = match resolve_create_target(&requested) {
-        Ok(target) => target,
-        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
-    };
 
     let Some(store) = state.registry.store() else {
         return error_response(
@@ -338,6 +351,7 @@ pub(crate) async fn create_workspace(
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
     }
 
+    let (folder_name, folder_root) = workspace::project_names(&summary);
     let scope_id = state
         .registry
         .scopes()
@@ -349,6 +363,7 @@ pub(crate) async fn create_workspace(
         "ok": true,
         "scopeId": scope_id,
         "project": blueprint,
+        "folder": { "name": folder_name, "rootDir": folder_root },
     }))
     .into_response()
 }

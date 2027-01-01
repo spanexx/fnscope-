@@ -637,7 +637,7 @@ impl ProjectBlueprint {
         }
     }
 
-    /// Requires a non-empty, single-component name and a non-empty language.
+    /// Requires a non-empty, single-component name; language is optional metadata.
     /// The name is never checked against a fixed list, only against path rules.
     pub fn validate(&self) -> Result<(), String> {
         let name = self.name.trim();
@@ -649,9 +649,6 @@ impl ProjectBlueprint {
         }
         if name.contains('/') || name.contains('\\') || name.contains('\0') {
             return Err("name must be a single path component".to_owned());
-        }
-        if self.language.trim().is_empty() {
-            return Err("language must not be empty".to_owned());
         }
         Ok(())
     }
@@ -2523,7 +2520,7 @@ mod tests {
     }
 
     #[test]
-    fn blueprint_rejects_blank_name_or_language() {
+    fn blueprint_rejects_blank_name_and_allows_optional_language() {
         let blank_name = ProjectBlueprint {
             name: "  ".to_owned(),
             language: "Go".to_owned(),
@@ -2540,7 +2537,10 @@ mod tests {
             database: None,
             notes: None,
         };
-        assert!(blank_language.validate().is_err());
+        assert!(
+            blank_language.validate().is_ok(),
+            "language is optional blueprint metadata"
+        );
 
         let freeform = ProjectBlueprint {
             name: "demo".to_owned(),

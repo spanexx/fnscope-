@@ -1,8 +1,8 @@
 import type { CreateProjectPayload } from '../types/index';
 
 /**
- * Pure helpers for the New project flow. Stack values are freeform: a preset only
- * fills the inputs, and only blank required fields are ever rejected.
+ * Pure helpers for the folder-first New project flow. The folder is the
+ * workspace; stack values are optional SQLite blueprint metadata.
  */
 
 export interface ProjectPreset {
@@ -58,7 +58,15 @@ export type BlueprintField = 'path' | 'name' | 'language';
 
 export type BlueprintErrors = Partial<Record<BlueprintField, string>>;
 
-/** Copies a preset's stack into the draft; path, name and notes are left as typed. */
+/** Last folder component for a typed path; blank for roots or dot segments. */
+export function folderNameFromPath(path: string): string {
+  const clean = path.trim().replace(/[\\/]+$/, '');
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  const last = parts[parts.length - 1] || '';
+  return last === '.' || last === '..' ? '' : last;
+}
+
+/** Copies a preset's stack into the draft; path, name and notes stay as typed. */
 export function applyPreset(draft: BlueprintDraft, preset: ProjectPreset): BlueprintDraft {
   return {
     ...draft,
@@ -68,11 +76,12 @@ export function applyPreset(draft: BlueprintDraft, preset: ProjectPreset): Bluep
   };
 }
 
-/** Trims every value and removes optional fields that are blank. */
+/** Trims every value, derives the name from the folder and drops blank options. */
 export function normalizeBlueprintDraft(draft: BlueprintDraft): BlueprintDraft {
+  const path = draft.path.trim();
   const normalized: BlueprintDraft = {
-    path: draft.path.trim(),
-    name: draft.name.trim(),
+    path,
+    name: draft.name.trim() || folderNameFromPath(path),
     language: draft.language.trim(),
   };
   const framework = draft.framework?.trim();
@@ -96,20 +105,15 @@ export function isSafeProjectName(name: string): boolean {
   return !/[\\/]/.test(trimmed);
 }
 
-/** Returns one message per invalid required field; an empty object means the draft may be sent. */
+/** Folder path is the only required field; name is derived and stack metadata is optional. */
 export function validateBlueprintDraft(draft: BlueprintDraft): BlueprintErrors {
   const errors: BlueprintErrors = {};
   if (!draft.path.trim()) {
     errors.path = 'Choose a folder or type its path.';
   }
-  const name = draft.name.trim();
-  if (!name) {
-    errors.name = 'Give the project a name.';
-  } else if (!isSafeProjectName(name)) {
+  const name = draft.name.trim() || folderNameFromPath(draft.path);
+  if (name && !isSafeProjectName(name)) {
     errors.name = 'Use one folder name: no slashes, "." or "..".';
-  }
-  if (!draft.language.trim()) {
-    errors.language = 'Name the language, for example TypeScript.';
   }
   return errors;
 }

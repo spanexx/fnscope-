@@ -74,6 +74,55 @@ async fn create_workspace_registers_an_empty_scope_and_returns_its_blueprint() {
 }
 
 #[tokio::test]
+async fn create_workspace_derives_folder_name_and_makes_stack_optional() {
+    let dir = std::env::temp_dir().join(format!(
+        "fnscope-create-folder-{}-{}",
+        std::process::id(),
+        stamp()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+
+    let app = workspace::workspace_router(store_workspace_config(&dir));
+    let target = dir.join("notes-only");
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/workspace/create")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "path": target.to_string_lossy() }).to_string(),
+        ))
+        .expect("valid create request");
+
+    let response = call(app.clone(), request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["project"]["name"], "notes-only");
+    assert_eq!(body["project"]["language"], "");
+    assert_eq!(body["folder"]["name"], "notes-only");
+    assert_eq!(body["folder"]["rootDir"], "notes-only");
+    assert!(body["project"].get("framework").is_none());
+    assert!(target.is_dir(), "the project directory must be created");
+
+    let scope_id = body["scopeId"].as_str().expect("scopeId").to_owned();
+    let listed = body_json(
+        call(
+            app,
+            Request::builder()
+                .uri(format!("/api/scopes/{scope_id}/files"))
+                .body(Body::empty())
+                .expect("valid files request"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listed["ok"], true);
+    assert_eq!(listed["files"].as_array().map(Vec::len), Some(0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn create_workspace_rejects_an_unsafe_name() {
     let dir = std::env::temp_dir().join(format!(
         "fnscope-create-bad-{}-{}",

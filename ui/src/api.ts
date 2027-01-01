@@ -185,7 +185,7 @@ function normalizeBlueprint(value: unknown): ProjectBlueprint | undefined {
   if (!isRecord(value)) return undefined;
   const name = asString(value.name).trim();
   const language = asString(value.language).trim();
-  if (!name || !language) return undefined;
+  if (!name) return undefined;
 
   const blueprint: ProjectBlueprint = { name, language };
   const framework = asString(value.framework).trim();

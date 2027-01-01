@@ -862,7 +862,8 @@ function WorkspaceApp() {
       setSelectedId(null);
       setTrail([]);
       setSidebarOpen(true);
-      setSchemaSelectedId(null); setSchemaSelectedIds([]); setDraftSelectedIds([]);
+      setSchemaEditor(null); setSchemaSelectedId(null); setSchemaSelectedIds([]);
+      setDraftEditor(null); setDraftSelectedIds([]);
       push('Project folder ready. Files appear in the explorer.', 'info');
       requestReload();
     },

@@ -13,7 +13,7 @@ use crate::*;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    builtin_skill, builtin_skills, default_skill, is_builtin_skill_id, skill_folder_slug,
+    builtin_skill, builtin_skills, is_builtin_skill_id, skill_folder_slug,
     skill_slug, Annotation, AnnotationAnchor, AnnotationCounts, AnnotationDetail, AnnotationReply,
     BlueprintSnapshot, CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch, DraftFnInput,
     DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord,
@@ -181,7 +181,6 @@ impl Store {
         let root_path = Path::new(&root);
         let _ = self.adopt_goal_file(root_path)?;
         let _ = self.adopt_skill_files(root_path)?;
-        write_skill_file(root_path, &default_skill())?;
 
         Ok(summary)
     }

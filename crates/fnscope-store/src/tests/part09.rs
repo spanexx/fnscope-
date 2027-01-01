@@ -84,6 +84,7 @@ fn skills_are_materialized_under_agent_skills_folder_and_cleaned_up() {
     store
         .create_project(&root, &sample_blueprint())
         .expect("create project");
+    store.list_skills(&root).expect("list skills materializes builtins");
     let builtin_file = root
         .join(".agents")
         .join("skills")
@@ -112,15 +113,14 @@ fn skills_are_materialized_under_agent_skills_folder_and_cleaned_up() {
     assert!(custom_text.contains("entities before flows"));
     assert!(custom_text.contains("Start with entities"));
     assert!(custom_text.contains("Then drafts"));
-    // A legacy id-named folder is removed once the name-named folder is written.
-    let legacy_dir = root
-        .join(".agents")
-        .join("skills")
-        .join(skill_slug(&custom.id));
-    fs::create_dir_all(&legacy_dir).expect("legacy folder");
-    fs::write(legacy_dir.join("SKILL.md"), "legacy").expect("legacy file");
-    store.get_skill(&root, &custom.id).expect("get");
-    assert!(!legacy_dir.exists());
+    assert_eq!(
+        store
+            .get_skill(&root, &custom.id)
+            .expect("get")
+            .expect("skill")
+            .name,
+        "Domain first"
+    );
 
     // Duplicate names (case-insensitive) and slug collisions are rejected.
     assert!(store

@@ -5432,11 +5432,63 @@ test('freeform stack values survive edits and are never rejected', () => {
   assert.equal(buildCreatePayload(unknown).language, 'Elixir');
 });
 
-test('blank path, name or language is rejected field by field', () => {
+test('folder-first new project requires only a folder and derives the workspace name', () => {
   const errors = validateBlueprintDraft({ path: '  ', name: '', language: '\t' });
-  assert.deepEqual(Object.keys(errors).sort(), ['language', 'name', 'path']);
-  assert.ok(errors.path && errors.name && errors.language);
+  assert.deepEqual(Object.keys(errors), ['path']);
+  assert.ok(errors.path);
+  assert.deepEqual(validateBlueprintDraft({ path: './demo', name: '', language: '' }), {});
   assert.deepEqual(validateBlueprintDraft({ path: './demo', name: 'demo', language: 'Go' }), {});
+  assert.deepEqual(buildCreatePayload({ path: './orders-api/', name: '', language: '' }), {
+    path: './orders-api/',
+    name: 'orders-api',
+    language: '',
+  });
+  assert.equal(buildCreatePayload({ path: '.', name: '', language: '' }).name, '');
+  assert.equal(
+    buildCreatePayload({ path: 'C:\\work\\billing', name: '', language: '' }).name,
+    'billing' // culture-allow: absolute path: test input for Windows folder names
+  );
+});
+
+test('new project dialog is folder-first with optional blueprint metadata', async () => {
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import NewProjectDialog from './src/projects/NewProjectDialog';
+    export function render() {
+      return renderToStaticMarkup(React.createElement(NewProjectDialog, {
+        open: true, onClose: () => {}, onCreated: () => {},
+      }));
+    }
+  `;
+  const outfile = join(outDir, 'new-project-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+  const html = render();
+  assert.match(html, /Folder path/);
+  assert.match(html, /Workspace name \(derived from folder\)/);
+  assert.match(html, /data-project-blueprint-details/);
+  assert.match(html, /Blueprint metadata \(optional\)/);
+  assert.match(html, /Language \(optional\)/);
+  assert.match(html, /Opens as/);
+  assert.match(html, /Open folder/);
+  assert.doesNotMatch(html, /Create project|Stack values are blueprint metadata only/);
+  const dialog = readFileSync(join(root, 'src/projects/NewProjectDialog.tsx'), 'utf8');
+  const details = readFileSync(join(root, 'src/projects/BlueprintDetails.tsx'), 'utf8');
+  assert.match(dialog, /desktopInvoke<string \| null>\('pick_folder'\)/);
+  assert.match(dialog, /folderNameFromPath/);
+  assert.match(details, /PROJECT_PRESETS/);
+  assert.match(details, /Language \(optional\)/);
 });
 
 test('project names must be one normal folder component', () => {

@@ -147,6 +147,10 @@ fn create_project_makes_a_missing_directory_and_an_empty_graph() {
     assert_eq!(summary.function_count, 0);
     assert_eq!(summary.file_count, 0);
     assert_eq!(summary.label, "orders");
+    assert!(
+        !target.join(".agents").exists(),
+        "an empty folder must not be scaffolded with hidden files"
+    );
 
     let graph = store.load_graph(&target).expect("load").expect("present");
     assert!(graph.functions.is_empty());
