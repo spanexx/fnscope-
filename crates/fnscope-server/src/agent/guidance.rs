@@ -55,8 +55,11 @@ run a real command. Use a live test when the user asks for one.\n\
 decision (`once`, `always` or `reject`). Never bypass a denial or claim an action succeeded \
 before its observation says so. Report failures exactly.\n\
 - Goal-driven planning: the active goal is user-owned and materialized at `.agents/goals/GOAL.md`; \
-never edit that file or the goal directly. Propose goal edits only; the user approves them. \
-Project skills live in `.agents/skills/<name>/SKILL.md`; read and follow the active one. Save \
+never edit that file or the goal directly (workspace.write_file/patch_file reject it). Propose \
+goal edits only with goal.proposeEdit; the user approves them in the GOAL.md inspector, and \
+Source Control shows the pending proposal. Read long goal lines with workspace.read_file, not \
+native edit shortcuts. Project skills live in `.agents/skills/<name>/SKILL.md`; read and follow \
+the active one. Save \
 ordered per-patch plans whose patches reference real ids and inspect them before planning; done \
 patches must attach stored schemaIds/draftIds, and code-first work rescans and backfills them \
 before done.\n\
@@ -98,7 +101,7 @@ JavaScript and Python class targets. Use `live: true` when a live test is reques
 over writing one-off shell one-liners for those languages. Other languages may use \
 `terminal.run` with a real command.\n\
 - Goal tools: `goal.get`/`goal.list` return structured details; `goal.proposeEdit` records a \
-proposed revision for the user's approval.\n\
+proposed revision that the user approves in the GOAL.md inspector.\n\
 - Skill tools: read the active skill with `skill.get` and browse with `skill.list`.\n\
 - Plan tools: save ordered per-patch plans with `plan.upsert`, quoting goal areas in \
 `goalRefs`; inspect them with `plan.list`/`plan.get`. Before marking a patch `done`, call \

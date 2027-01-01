@@ -146,6 +146,13 @@ receive context through `answer_in_scope`; MCP tools come from the same registry
   render as buttons with accessible labels/titles; clicking calls `onOpenType` which uses the
   existing schema/draft inspector navigation.
 - API client helpers in `ui/src/api.ts` typed through `ui/src/lib/goals.ts` and `lib/types.ts`.
+- Filesystem-first replacement: goals and skills are project files edited in the Inspector file
+  editor. Opening `.agents/goals/GOAL.md` shows `GoalInspector`: active goal title/revision,
+  pending agent revisions with Approve/Reject controls, note, author and rendered Markdown
+  preview. Approving writes GOAL.md, updates SQLite and records a Source Control artifact
+  change; pending proposals appear in Source Control (`pendingApproval: true`) until approved or
+  rejected. Assistant `workspace.write_file`/`patch_file` reject GOAL.md so only
+  `goal.proposeEdit` plus human approval can change the goal.
 
 ## 8. Non-goals
 

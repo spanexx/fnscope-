@@ -1,5 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import FileEditor, { type FileChangeSignal } from '../components/FileEditor';
+import GoalInspector from '../goals/GoalInspector';
+import { isGoalFilePath } from '../goals/goalReview';
 import { normalizePath } from '../explorer';
 import { functionLineRange, type EditorReveal } from './editorReveal';
 import type {
@@ -65,6 +67,9 @@ export default function FileEditorSurface({
   onDirtyChange,
   sourceControl,
 }: FileEditorSurfaceProps) {
+  const [goalReload, setGoalReload] = useState(0);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const goalFile = isGoalFilePath(openFile);
   const hasFunctions = Boolean(
     graph?.functions.some((fn) => normalizePath(fn.filePath) === normalizePath(openFile))
   );
@@ -95,9 +100,13 @@ export default function FileEditorSurface({
       ? { onReview: () => sourceControl.reviewFile(fileSummary.pendingFunctionIds) }
       : {}),
   };
+  const handleDirtyChange = (dirty: boolean) => {
+    setEditorDirty(dirty);
+    onDirtyChange(dirty);
+  };
   const editor = (
     <FileEditor
-      key={`${scope.id}:${openFile}`}
+      key={`${scope.id}:${openFile}${goalFile ? `:${goalReload}` : ''}`}
       scopeId={scope.id}
       path={openFile}
       hasFunctions={hasFunctions}
@@ -109,13 +118,25 @@ export default function FileEditorSurface({
       onToggleDetach={canDetach ? onToggleDetach : undefined}
       onClose={onClose}
       onFocusNode={() => onFocusNode('file', openFile)}
-      onDirtyChange={onDirtyChange}
+      onDirtyChange={handleDirtyChange}
       onRenameSuggested={
         onRenameFile ? (nextPath) => onRenameFile(openFile, nextPath) : undefined
       }
     />
   );
-  if (!detached) return editor;
+  const surface = goalFile ? (
+    <div className="flex h-full min-h-0 flex-col">
+      <GoalInspector
+        scope={scope}
+        dirty={editorDirty}
+        onChanged={() => setGoalReload((value) => value + 1)}
+      />
+      <div className="min-h-0 flex-1 overflow-hidden">{editor}</div>
+    </div>
+  ) : (
+    editor
+  );
+  if (!detached) return surface;
   return (
     <FileWorkspacePanel
       scope={scope}
@@ -133,7 +154,7 @@ export default function FileEditorSurface({
       onRenameFile={onRenameFile}
       onDeleteFile={onDeleteFile}
     >
-      {editor}
+      {surface}
     </FileWorkspacePanel>
   );
 }

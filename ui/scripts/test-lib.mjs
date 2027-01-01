@@ -39,6 +39,11 @@ const {
   plainSummary,
   goalMarkdownBody,
 } = await bundle('src/goals/goals.ts', 'goals');
+const {
+  isGoalFilePath,
+  pendingGoalRevisions,
+  goalRevisionMarkdown,
+} = await bundle('src/goals/goalReview.ts', 'goal-review');
 const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
   'src/types/typeLinks.ts',
   'type-links'
@@ -8732,6 +8737,40 @@ test('goal, skill and plan payloads normalize plan-by-patch data', () => {
   assert.equal(goalMarkdownBody('Book rooms\n\nLet guests reserve a room.', 'Book rooms'), 'Let guests reserve a room.');
   assert.equal(goalMarkdownBody('Let guests reserve a room.', 'Book rooms'), 'Let guests reserve a room.');
   assert.equal(goalMarkdownBody('## Other heading\nBody', 'Book rooms'), '## Other heading\nBody');
+});
+
+test('goal review helpers locate GOAL.md and build pending revision previews', () => {
+  assert.equal(isGoalFilePath('.agents/goals/GOAL.md'), true);
+  assert.equal(isGoalFilePath(['.agents', 'goals', 'GOAL.md'].join(String.fromCharCode(92))), true);
+  assert.equal(isGoalFilePath('./.agents/goals/GOAL.md'), true);
+  assert.equal(isGoalFilePath('src/goal.md'), false);
+  const revisions = [
+    { id: 'rev_1', goalId: 'goal_1', revision: 1, title: 'Book rooms', intent: 'Let guests reserve rooms', constraints: [], status: 'approved', author: 'user', note: '', createdAt: '' },
+    { id: 'rev_2', goalId: 'goal_1', revision: 2, title: 'Book rooms', intent: '## Scope\nLet guests reserve and pay', constraints: ['No overbooking'], status: 'proposed', author: 'agent', note: 'reformat', createdAt: '' },
+    { id: 'rev_3', goalId: 'goal_1', revision: 3, title: 'Book rooms', intent: 'Rejected', constraints: [], status: 'rejected', author: 'agent', note: '', createdAt: '' },
+  ];
+  const pending = pendingGoalRevisions(revisions);
+  assert.deepEqual(pending.map((row) => row.revision), [2]);
+  const markdown = goalRevisionMarkdown(pending[0]);
+  assert.match(markdown, /^# Book rooms\n/);
+  assert.match(markdown, /## Scope/);
+  assert.match(markdown, /## Constraints\n- No overbooking/);
+});
+
+test('GOAL.md inspector surfaces pending revision approval and reject controls', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const inspector = read('src/goals/GoalInspector.tsx');
+  const surface = read('src/files/FileEditorSurface.tsx');
+  assert.match(inspector, /data-goal-inspector/);
+  assert.match(inspector, /data-goal-approve=/);
+  assert.match(inspector, /data-goal-reject=/);
+  assert.match(inspector, /approveGoalRevision/);
+  assert.match(inspector, /rejectGoalRevision/);
+  assert.match(inspector, /pendingGoalRevisions/);
+  assert.match(inspector, /goalRevisionMarkdown/);
+  assert.match(inspector, /dirty/);
+  assert.match(surface, /GoalInspector/);
+  assert.match(surface, /isGoalFilePath\(openFile\)/);
 });
 
 test('type labels resolve to schemas or drafts through wrappers and unions', () => {

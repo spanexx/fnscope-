@@ -2706,7 +2706,8 @@ Model types (`fnscope-model`) and constants:
   or plain text where the first non-empty line is the title and the rest is the intent.
 
 Store API (`fnscope_store::Store`): `list_goals`, `get_goal`, `create_goal`, `update_goal`,
-`propose_goal_edit`, `approve_goal_edit`, `reject_goal_edit`, `goal_revisions`, `delete_goal`,
+`propose_goal_edit`, `approve_goal_edit`, `reject_goal_edit`, `pending_goal_proposal_changes`,
+`goal_revisions`, `delete_goal`,
 `list_skills`, `get_skill`, `create_skill`, `update_skill`, `delete_skill`,
 `goal_state`, `set_goal_state`, `sync_goal_file`, `adopt_goal_file`, `reconcile_goal_file`,
 `adopt_skill_files`, `reconcile_skill_files`,
@@ -2745,7 +2746,10 @@ HTTP routes (same scope resolution as schemas; JSON error `{ error }`, 400 inval
 Agent tools (catalog + unified registry for builtin, OpenCode and external engines; read tools
 allowed in `plan` mode, mutations denied): `goal.list`, `goal.get`, `goal.proposeEdit`,
 `skill.list`, `skill.get`, `plan.list`, `plan.get`, `plan.upsert`, `plan.delete`.
-`goal.proposeEdit` is the only agent write to goals and always produces a proposed revision.
+`goal.proposeEdit` is the only agent write to goals and always produces a proposed revision;
+`workspace.write_file` and `workspace.patch_file` reject `.agents/goals/GOAL.md` as approval-only.
+`GET /api/scopes/{id}/source-control` includes pending proposed goal revisions as artifact rows
+with `pendingApproval: true`, and approval records a normal goal artifact change.
 `answer_in_scope` appends a compact `Goal workspace (project-scoped):` pointer to the shared turn
 context: the `.agents/goals/GOAL.md` path with approved goal title/revision (or a prompt to add
 one), active skill name/id and `.agents/skills/<slug>/SKILL.md` path, latest plan id and patch
@@ -2758,7 +2762,12 @@ CLI: `fnscope goal list|import|show|approve|reject`, `fnscope skill list|import`
 `fnscope plan list` accept `--path` and optional `--db`/`--json`; `--file` on imports accepts JSON
 or plain text.
 
-UI: the top-bar Goal button appears only while an active stored project is selected; with no
+UI: in the filesystem-first workspace, opening `.agents/goals/GOAL.md` in the Inspector shows a
+structured Goal inspector with the active title/revision, pending proposed revisions, rendered
+Markdown preview and Approve/Reject buttons; approval rewrites the file and Source Control
+shows pending and applied goal changes. The goal file remains human-owned and agent file tools
+cannot edit it directly. (Earlier Goal workspace notes below describe the pre-filesystem layout;
+the Inspector panel now carries revision approval.) The top-bar Goal button appears only while an active stored project is selected; with no
 projects it is absent and removing the last project closes the workspace. Every Goal workspace
 names its active project and states that goals/skills/plans live inside that project while the
 assistant and operator stay global. The Goal tab is a folded list showing each goal's title and
