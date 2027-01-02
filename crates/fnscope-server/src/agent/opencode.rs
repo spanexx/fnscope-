@@ -4464,9 +4464,11 @@ mod tests {
         ));
     }
     fn rule_effect<'a>(config: &'a Value, action: &str) -> Option<&'a str> {
-        config
-            .get("permissions")?
-            .as_array()?
+        let rules = config
+            .get("permissions")
+            .and_then(Value::as_array)
+            .or_else(|| config.as_array())?;
+        rules
             .iter()
             .rev()
             .find(|rule| rule.get("action").and_then(Value::as_str) == Some(action))

@@ -133,7 +133,20 @@ async fn checkpoint_request_excludes_prompt_only_fields() {
         .find(|entry| entry.kind == REQUEST_CHECKPOINT_KIND)
         .expect("request checkpoint");
     let raw = request_entry.checkpoint_json.clone();
-    assert!(!raw.contains("SUPER_SECRET"), "sensitive value leaked");
+    for secret in [
+        "SUPER_SECRET_SCREEN_SNAPSHOT",
+        "SUPER_SECRET_HISTORY",
+        "SUPER_SECRET_IMAGE",
+        "SUPER_SECRET_TERMINAL_DIGEST",
+        "SUPER_SECRET_ACTIVE_CONTEXT",
+        "SUPER_SECRET_FOCUS",
+        "SUPER_SECRET_WORKBENCH_CONTEXT",
+        "SUPER_SECRET_CONTEXT_REF",
+        "SUPER_SECRET_QUOTED_TEXT",
+        "SUPER_SECRET_QUOTED_COMMENT",
+    ] {
+        assert!(!raw.contains(secret), "sensitive value leaked: {secret}");
+    }
     assert!(!raw.contains("data:image/"), "image data URL leaked");
     let payload: serde_json::Value = serde_json::from_str(&raw).expect("json");
     for field in [

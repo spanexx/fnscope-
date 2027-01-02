@@ -33,7 +33,7 @@ const PLAN_INTRO: &str = "Code Mode (plan): `[mut]` blocked; reads/`[ui]`; ONE s
 const CALL_RULES: &str = "- try/catch risky calls; `err`: kind/hint/message.\n\
 - Index = arg truth; `describe` if unclear/invalid.\n\
 - Recipes/gotchas: `await fnscope.skill.get({skillId:'fnscope-code'})` once; skip simple reads.\n\
-- QuickJS: no fs/net/process/imports.\n\
+- QuickJS: no fs/net/process.\n\
 - SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call`; `fnscope.list()`->`[{name,mutating}]`.";
 
 /// Renders the complete `code.run` description: terse usage rules plus the

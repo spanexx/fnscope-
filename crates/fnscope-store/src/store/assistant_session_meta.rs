@@ -42,6 +42,10 @@ impl Store {
         if changed == 0 {
             bail!("unknown assistant session: {session_id}");
         }
+        super::orchestrator_threads::delete_repl_snapshots_for_session_on(
+            &transaction,
+            session_id,
+        )?;
         let session = transaction
             .query_row(
                 "SELECT id, scope_id, owner_key, culture_notes, compaction_mode, token_ceiling,

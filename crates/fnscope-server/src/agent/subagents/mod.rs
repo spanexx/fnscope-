@@ -171,8 +171,8 @@ impl Tool for SubagentTool {
             ),
             "agent.wait" => ToolSpec {
                 name: self.name.to_owned(),
-                description: "Wait up to a bounded timeout for a durable sub-agent to finish its \
-                    queued work and return its latest reply."
+                description: "Wait up to a bounded timeout for a sub-agent to finish its queued \
+                    work and return its latest reply."
                     .to_owned(),
                 parameters: json!({
                     "type": "object",

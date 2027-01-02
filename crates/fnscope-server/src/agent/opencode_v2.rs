@@ -24,11 +24,13 @@ pub(super) enum ApiVersion {
 /// Extracts the version token from `opencode v2.7.0` or `/api/info` `version`.
 pub(super) fn normalize_version(raw: &str) -> String {
     let trimmed = raw.trim();
-    let token = trimmed
+    let Some(token) = trimmed
         .split_whitespace()
         .rev()
         .find(|part| part.chars().any(|ch| ch.is_ascii_digit()))
-        .unwrap_or(trimmed);
+    else {
+        return String::new();
+    };
     let token = token
         .strip_prefix('v')
         .or_else(|| token.strip_prefix('V'))
