@@ -125,6 +125,7 @@ pub(super) fn schedule_wait(state: Arc<AppState>, wait: SessionWaitRecord) {
             requested_timeout(&predicate, MAX_WAIT_LIFETIME)
         };
         let outcome = tokio::select! {
+            biased;
             _ = wait_cancelled(&mut cancel_rx) => None,
             timed = tokio::time::timeout(budget, super::run_wait(&wait, &predicate)) => {
                 match timed {
