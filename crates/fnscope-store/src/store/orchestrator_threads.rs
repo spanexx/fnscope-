@@ -55,6 +55,9 @@ pub struct SubagentMessageRecord {
     pub delivered_at: Option<String>,
 }
 
+/// Maximum stored REPL snapshot size; larger snapshots are skipped.
+pub const MAX_REPL_SNAPSHOT_BYTES: usize = 512 * 1024;
+
 /// Persisted Code Mode REPL state for one session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplSnapshotRecord {
@@ -64,6 +67,21 @@ pub struct ReplSnapshotRecord {
     pub snapshot_json: String,
     pub bytes: i64,
     pub updated_at: String,
+}
+
+/// Deletes one assistant session's builtin and engine-prefixed snapshot rows.
+pub(crate) fn delete_repl_snapshots_for_session_on(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+) -> Result<usize> {
+    Ok(connection.execute(
+        "DELETE FROM repl_snapshots
+         WHERE session_id = ?1
+            OR (length(session_id) > length(?1)
+                AND substr(session_id, length(session_id) - length(?1) + 1) = ?1
+                AND substr(session_id, length(session_id) - length(?1), 1) = ':')",
+        [session_id],
+    )?)
 }
 
 fn map_wait(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionWaitRecord> {
@@ -273,7 +291,7 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// Stores or replaces one session's Code Mode REPL snapshot.
+    /// Stores or replaces one session's Code Mode REPL snapshot within the size cap.
     pub fn put_repl_snapshot(
         &self,
         session_id: &str,
@@ -281,6 +299,12 @@ impl Store {
         engine_id: &str,
         snapshot_json: &str,
     ) -> Result<()> {
+        if snapshot_json.len() > MAX_REPL_SNAPSHOT_BYTES {
+            bail!(
+                "REPL snapshot is {} bytes; the limit is {MAX_REPL_SNAPSHOT_BYTES}",
+                snapshot_json.len()
+            );
+        }
         let now = Utc::now().to_rfc3339();
         let connection = self.lock();
         connection.execute(
@@ -327,7 +351,7 @@ impl Store {
             .optional()?)
     }
 
-    /// Deletes one session's REPL snapshot (used when a session is closed/reset).
+    /// Deletes one exact snapshot row key (used for the builtin session key).
     pub fn delete_repl_snapshot(&self, session_id: &str) -> Result<()> {
         let connection = self.lock();
         connection.execute(
@@ -335,6 +359,12 @@ impl Store {
             [session_id],
         )?;
         Ok(())
+    }
+
+    /// Deletes every engine snapshot row belonging to one assistant session.
+    pub fn delete_repl_snapshots_for_session(&self, session_id: &str) -> Result<usize> {
+        let connection = self.lock();
+        delete_repl_snapshots_for_session_on(&connection, session_id)
     }
 }
 

@@ -166,6 +166,22 @@ for `workspace.invokeFn` in `runner/node.rs`).
 - The code-mode prompt in `model.rs` omits the capability directory and `Callable now`, and
   stays under 2,500 chars (test).
 
+### Correction (2027-01-02): bounded warm REPL pool
+
+- `code_repl.rs` now delegates its worker map to `code_repl/pool.rs`: at most 4 warm
+  workers, a 10-minute idle TTL enforced by `recv_timeout`, and LRU eviction (idle first,
+  dropping the sender so the worker thread and QuickJS runtime exit). `shutdown_all`,
+  `evict_session`, and `evict_project` are called from `EngineRegistry::shutdown_all`,
+  session reset, watcher reset, and project removal.
+- `put_repl_snapshot` rejects snapshots above `MAX_REPL_SNAPSHOT_BYTES` (512 KiB); the
+  worker skips oversized snapshots with a `code.repl_snapshot` trace and restore skips
+  legacy oversized rows. `reset_assistant_focus`,
+  `delete_assistant_session_for_owner`, and `forget` delete all engine snapshots for the
+  affected assistant session; `delete_repl_snapshots_for_session` is the public helper.
+- Tests: pool bound/idle/LRU/shutdown/eviction unit tests, REPL oversized-snapshot warm
+  test, store cap/reset/delete/forget tests, and server lifecycle tests for session reset,
+  watcher reset, and project removal.
+
 ### Deviations from the planned file layout
 
 - **Phase 1 runtime is folded into `code_mode.rs`, not `agent/runtime.rs`.** There is no

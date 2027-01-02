@@ -311,6 +311,20 @@ the prior Node runtime and stay labelled as such.
 Decision records: A-CM21..A-CM24 in `.reports/native-code-mode/decisions.md`; limits in
 D-68.
 
+## Correction (2027-01-02): bounded REPL workers and snapshot cleanup
+
+The persistent Code Mode REPL now matches the "bounded warm interpreter" intent:
+`code_repl` keeps at most 4 warm QuickJS workers in a process-wide pool with a 10-minute
+idle TTL and LRU eviction of the oldest idle worker (in-flight entries are evicted only
+when no idle slot exists). `shutdown_all` drains the pool on server shutdown;
+`evict_session` runs on assistant session reset/delete and watcher reset; `evict_project`
+runs on project removal. REPL snapshots are capped at 512 KiB: the store rejects larger
+writes, workers skip them with a `code.repl_snapshot` trace, and restore skips oversized
+legacy rows. Session reset, session delete, and project forget remove every engine's
+snapshot row for that session (builtin plus `engine:session` keys). Warm-session restore
+semantics are unchanged. See `docs/decisions/0019-code-mode-repl-bounds.md` and drift
+D-161.
+
 ## Non-Goals
 
 - Making Code Mode the default before the A/B rerun passes.

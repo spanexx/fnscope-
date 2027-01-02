@@ -217,3 +217,114 @@ fn wait_question_subagent_and_repl_rows_round_trip() {
     store.delete_repl_snapshot("as_main").expect("delete");
     assert!(store.get_repl_snapshot("as_main").expect("get").is_none());
 }
+
+#[test]
+fn repl_snapshot_size_cap_rejects_oversized_rows_without_overwriting() {
+    let dir = TestDir::new("repl-snapshot-cap");
+    let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+    store
+        .put_repl_snapshot("as_cap", "/projects/cap", "builtin", "{\"x\":1}")
+        .expect("small snapshot");
+    let oversized = format!("{{\"big\":\"{}\"}}", "a".repeat(MAX_REPL_SNAPSHOT_BYTES));
+    let error = store
+        .put_repl_snapshot("as_cap", "/projects/cap", "builtin", &oversized)
+        .expect_err("oversized snapshot must be rejected");
+    assert!(error.to_string().contains("limit"), "{error}");
+    let stored = store
+        .get_repl_snapshot("as_cap")
+        .expect("get")
+        .expect("previous row");
+    assert_eq!(stored.snapshot_json, "{\"x\":1}");
+}
+
+#[test]
+fn session_reset_and_delete_remove_repl_snapshots_for_every_engine() {
+    let dir = TestDir::new("repl-snapshot-session-cleanup");
+    let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+    let session = store
+        .get_or_create_assistant_session("/projects/cleanup")
+        .expect("session");
+    let other = store
+        .get_or_create_assistant_session("/projects/keep")
+        .expect("other session");
+    store
+        .put_repl_snapshot(&session.id, "/projects/cleanup", "builtin", "{\"a\":1}")
+        .expect("builtin snapshot");
+    store
+        .put_repl_snapshot(
+            &format!("mcp:{}", session.id),
+            "/projects/cleanup",
+            "mcp",
+            "{\"b\":2}",
+        )
+        .expect("mcp snapshot");
+    store
+        .put_repl_snapshot(&other.id, "/projects/keep", "builtin", "{\"c\":3}")
+        .expect("other snapshot");
+
+    store
+        .reset_assistant_focus(&session.id)
+        .expect("reset focus");
+    assert!(store.get_repl_snapshot(&session.id).expect("get").is_none());
+    assert!(store
+        .get_repl_snapshot(&format!("mcp:{}", session.id))
+        .expect("get")
+        .is_none());
+    assert!(store.get_repl_snapshot(&other.id).expect("get").is_some());
+
+    store
+        .put_repl_snapshot(&session.id, "/projects/cleanup", "builtin", "{\"a\":2}")
+        .expect("builtin snapshot again");
+    store
+        .put_repl_snapshot(
+            &format!("opencode:{}", session.id),
+            "/projects/cleanup",
+            "opencode",
+            "{\"b\":3}",
+        )
+        .expect("opencode snapshot");
+    assert!(store
+        .delete_assistant_session_for_owner("/projects/cleanup", "main")
+        .expect("delete session"));
+    assert!(store.get_repl_snapshot(&session.id).expect("get").is_none());
+    assert!(store
+        .get_repl_snapshot(&format!("opencode:{}", session.id))
+        .expect("get")
+        .is_none());
+    assert!(store.get_repl_snapshot(&other.id).expect("get").is_some());
+}
+
+#[test]
+fn forget_removes_repl_snapshots_for_project_sessions() {
+    let (_dir, store, root) = project_with_store("repl-snapshot-forget");
+    let key = canonical_root(&root).expect("canonical root");
+    let scope_id = scope_id_for_root(&key);
+    let session = store
+        .get_or_create_assistant_session(&key)
+        .expect("session");
+    store
+        .put_repl_snapshot(&session.id, "/projects/elsewhere", "builtin", "{\"a\":1}")
+        .expect("session-only snapshot");
+    store
+        .put_repl_snapshot(
+            &format!("mcp:{}", session.id),
+            &scope_id,
+            "mcp",
+            "{\"b\":2}",
+        )
+        .expect("scope snapshot");
+    let other = store
+        .get_or_create_assistant_session("/projects/other")
+        .expect("other session");
+    store
+        .put_repl_snapshot(&other.id, "/projects/other", "builtin", "{\"c\":3}")
+        .expect("other snapshot");
+
+    assert!(store.forget(&root).expect("forget"));
+    assert!(store.get_repl_snapshot(&session.id).expect("get").is_none());
+    assert!(store
+        .get_repl_snapshot(&format!("mcp:{}", session.id))
+        .expect("get")
+        .is_none());
+    assert!(store.get_repl_snapshot(&other.id).expect("get").is_some());
+}

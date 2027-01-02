@@ -40,7 +40,9 @@ Public store helpers:
 - `create_ask_user_question`, `list_ask_user_questions`, `get_ask_user_question`,
   `answer_ask_user_question`.
 - `enqueue_subagent_message`, `list_subagent_messages`, `deliver_subagent_message`.
-- `put_repl_snapshot`, `get_repl_snapshot`, `delete_repl_snapshot`.
+- `put_repl_snapshot` (rejects rows over `MAX_REPL_SNAPSHOT_BYTES` = 512 KiB),
+  `get_repl_snapshot`, `delete_repl_snapshot` (exact key), and
+  `delete_repl_snapshots_for_session` (builtin plus engine-prefixed keys).
 
 ## Turn coordinator
 
@@ -94,10 +96,13 @@ and uses this layout for legacy and native messages.
 
 ## Code Mode REPL
 
-- `repl_snapshots` stores session REPL JSON. The Code Mode runtime keeps a bounded warm
-  interpreter per session and snapshots helper bindings across `code.run` calls; restore failure
-  falls back to a fresh REPL and emits a reset notice in the next tool result. Zero ambient I/O
-  remains (`__fnscope_call`, `__fnscope_log` only).
+- `repl_snapshots` stores session REPL JSON. The Code Mode runtime keeps a process-wide
+  bounded warm pool (max 4 workers, 10-minute idle TTL, LRU eviction of the oldest idle
+  worker) and snapshots helper bindings across `code.run` calls; snapshots above 512 KiB
+  are skipped, restore failure falls back to a fresh REPL and emits a reset notice in the
+  next tool result. Session reset/delete, watcher reset, and project removal evict the
+  session/project workers and delete their snapshot rows; server shutdown drains the pool.
+  Zero ambient I/O remains (`__fnscope_call`, `__fnscope_log` only).
 
 ## UI
 

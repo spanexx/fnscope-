@@ -51,7 +51,9 @@ pub(crate) async fn session_response(
                 &compaction_mode,
             )?;
             let session = if reset {
-                store.reset_assistant_focus(&session.id)?
+                let session = store.reset_assistant_focus(&session.id)?;
+                crate::agent::code_repl::evict_session(&session.id);
+                session
             } else {
                 session
             };

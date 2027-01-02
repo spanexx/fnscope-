@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use fnscope_store::Store;
+use fnscope_store::{Store, MAX_REPL_SNAPSHOT_BYTES};
 use rquickjs::Ctx;
 use serde_json::{json, Value};
 
@@ -88,6 +88,19 @@ pub(super) fn restore_snapshot(
     engine_id: &str,
     snapshot_json: &str,
 ) {
+    if snapshot_json.len() > MAX_REPL_SNAPSHOT_BYTES {
+        trace(
+            store,
+            session_id,
+            scope_id,
+            format!(
+                "snapshot was {} bytes and skipped (limit {MAX_REPL_SNAPSHOT_BYTES})",
+                snapshot_json.len()
+            ),
+            json!({ "engine": engine_id }),
+        );
+        return;
+    }
     if serde_json::from_str::<Value>(snapshot_json).is_err() {
         trace(
             store,
