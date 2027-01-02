@@ -223,7 +223,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("schema version");
-        assert_eq!(version, "40");
+        assert_eq!(version, "41");
         let session = store
             .get_or_create_assistant_session("/projects/demo")
             .expect("session");

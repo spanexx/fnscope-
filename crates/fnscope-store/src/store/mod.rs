@@ -64,6 +64,8 @@ pub(crate) mod watcher_claim_types;
 pub mod watcher_claims;
 mod watcher_helpers;
 mod watcher_store;
+pub(crate) mod worker_leases;
+pub(crate) mod worker_profiles;
 
 pub(crate) use agent_file_ownership::*;
 pub(crate) use agent_session_helpers::*;

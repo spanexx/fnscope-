@@ -27,10 +27,14 @@ mod global_skill_routes;
 mod helpers;
 #[path = "goals_parts/strategy_routes.rs"]
 mod strategy_routes;
+#[path = "goals_parts/worker_routes.rs"]
+mod worker_routes;
 
-/// Router fragment for strategy manifest and archived-skill routes.
+/// Router fragment for strategy, skills and worker registry routes.
 pub(crate) fn strategy_router() -> axum::Router<std::sync::Arc<AppState>> {
-    strategy_routes::router().merge(global_skill_routes::router())
+    strategy_routes::router()
+        .merge(global_skill_routes::router())
+        .merge(worker_routes::router())
 }
 pub(crate) use core::approve_goal;
 use core::bad_request;

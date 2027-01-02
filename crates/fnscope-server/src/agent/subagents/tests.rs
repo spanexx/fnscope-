@@ -118,6 +118,106 @@ fn spawn_send_inspect_compact_and_close_keep_one_durable_session() {
 }
 
 #[test]
+fn spawn_resolves_profile_skill_mix_and_enforces_concurrency_lease() {
+    let (root, ctx) = fixture();
+    let stored = ctx
+        .store
+        .create_global_skill("Review Safety", "Global review", "Check every boundary.")
+        .expect("global skill");
+    let profile = ctx
+        .store
+        .create_worker_profile(&fnscope_store::WorkerProfile {
+            id: String::new(),
+            name: "Solo Reviewer".to_owned(),
+            description: "Single slot reviewer".to_owned(),
+            instructions: "Be concise and precise.".to_owned(),
+            subagent_type: "explore".to_owned(),
+            model: "review-model".to_owned(),
+            thinking: "high".to_owned(),
+            skills: vec!["review-safety".to_owned()],
+            allowed_tools: vec!["workspace.read_file".to_owned()],
+            max_concurrent: 1,
+            builtin: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .expect("profile");
+    let spawn = SubagentTool {
+        name: "agent.spawn",
+        ctx: ctx.clone(),
+    };
+    let first = spawn.execute(&call(
+        "agent.spawn",
+        json!({
+            "description": "Boundary check",
+            "prompt": "Review the boundary layers",
+            "profile": profile.id,
+        }),
+    ));
+    assert!(first.ok, "{}", first.summary);
+    assert_eq!(first.data["profileId"], profile.id);
+    assert_eq!(first.data["kind"], "subagent");
+    assert_eq!(first.data["interactionMode"], "read_only");
+    assert_eq!(first.data["model"], "review-model");
+    assert_eq!(first.data["thinking"], "high");
+    assert_eq!(first.data["skills"][0]["id"], stored.id);
+    assert_eq!(first.data["skills"][0]["source"], "global");
+    assert_eq!(first.data["maxConcurrent"], 1);
+    let first_id = first.data["sessionId"].as_str().expect("id").to_owned();
+    let assignment = ctx
+        .store
+        .get_worker_assignment(&first_id)
+        .expect("assignment")
+        .expect("row");
+    assert_eq!(assignment.profile_id, profile.id);
+    assert_eq!(assignment.skills.len(), 1);
+    assert_eq!(
+        assignment.allowed_tools,
+        vec!["workspace.read_file".to_owned()]
+    );
+    assert_eq!(assignment.instructions, "Be concise and precise.");
+
+    let second = spawn.execute(&call(
+        "agent.spawn",
+        json!({
+            "description": "Second slot",
+            "prompt": "Should be capped",
+            "profile": profile.id,
+        }),
+    ));
+    assert!(!second.ok, "second worker must hit the concurrency cap");
+    assert!(
+        second.summary.contains("concurrency limit"),
+        "{}",
+        second.summary
+    );
+    assert_eq!(ctx.store.count_active_worker_leases().expect("leases"), 1);
+
+    let paused = SubagentTool {
+        name: "agent.pause",
+        ctx: ctx.clone(),
+    }
+    .execute(&call("agent.pause", json!({ "sessionId": first_id })));
+    assert!(paused.ok, "{}", paused.summary);
+    assert!(ctx.store.worker_is_paused(&first_id).expect("paused"));
+    let resumed = SubagentTool {
+        name: "agent.resume",
+        ctx: ctx.clone(),
+    }
+    .execute(&call("agent.resume", json!({ "sessionId": first_id })));
+    assert!(resumed.ok, "{}", resumed.summary);
+    assert!(!ctx.store.worker_is_paused(&first_id).expect("resumed"));
+    let closed = SubagentTool {
+        name: "agent.close",
+        ctx: ctx.clone(),
+    }
+    .execute(&call("agent.close", json!({ "sessionId": first_id })));
+    assert!(closed.ok, "{}", closed.summary);
+    assert_eq!(ctx.store.count_active_worker_leases().expect("leases"), 0);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn dangling_subagent_rows_park_as_suspended_on_recovery() {
     let (root, ctx) = fixture();
     let spawn = SubagentTool {
