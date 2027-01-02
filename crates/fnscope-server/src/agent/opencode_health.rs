@@ -340,3 +340,51 @@ mod tests {
         );
     }
 }
+
+impl super::OpencodeManager {
+    /// Records the version reported by `/api/info` for the active binary.
+    pub(super) fn record_version(&self, version: &str) {
+        let normalized = normalize_version(version);
+        if normalized.is_empty() {
+            return;
+        }
+        *self
+            .binary_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((self.settings.opencode_bin.clone(), normalized));
+    }
+
+    /// Returns the cached system binary version, starting one background `--version`
+    /// probe on first use so health and status requests never block on the executable.
+    pub fn detected_version(&self) -> Option<String> {
+        if !self.settings.available {
+            return None;
+        }
+        if let Some((path, version)) = self
+            .binary_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            if path == &self.settings.opencode_bin {
+                return Some(version.clone());
+            }
+        }
+        if !self
+            .version_probe_started
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let binary = self.settings.opencode_bin.clone();
+            let cache = std::sync::Arc::clone(&self.binary_version);
+            thread::spawn(move || {
+                if let Some(version) = binary_version(&binary) {
+                    *cache
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((binary, version));
+                }
+            });
+        }
+        None
+    }
+}

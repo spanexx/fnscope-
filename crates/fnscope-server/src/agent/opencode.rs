@@ -434,7 +434,9 @@ pub struct OpencodeManager {
     lifecycle: SidecarPool<Sidecar>,
     active_traces: Mutex<HashMap<String, Arc<Tracer>>>,
     /// Detected system binary version, keyed by binary path.
-    binary_version: Mutex<Option<(PathBuf, String)>>,
+    binary_version: Arc<Mutex<Option<(PathBuf, String)>>>,
+    /// Set once the background `--version` probe has been started.
+    version_probe_started: Arc<AtomicBool>,
     /// Last `/provider` catalog fetched from a live sidecar (models + variants).
     provider_catalog: Mutex<Option<Value>>,
     /// Cached `opencode models --verbose` catalog and the instant it was fetched.
@@ -450,7 +452,8 @@ impl OpencodeManager {
             tool_mode: Mutex::new(crate::ai_settings::DEFAULT_TOOL_MODE.to_owned()),
             lifecycle: SidecarPool::from_env(),
             active_traces: Mutex::new(HashMap::new()),
-            binary_version: Mutex::new(None),
+            binary_version: Arc::new(Mutex::new(None)),
+            version_probe_started: Arc::new(AtomicBool::new(false)),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         }
@@ -483,43 +486,6 @@ impl OpencodeManager {
         anyhow::bail!(
             "OpenCode binary was not found on PATH; install OpenCode with your package manager or set {OPENCODE_BIN_ENV}"
         )
-    }
-
-    /// Records the version reported by `/api/info` for the active binary.
-    fn record_version(&self, version: &str) {
-        let normalized = normalize_version(version);
-        if normalized.is_empty() {
-            return;
-        }
-        *self
-            .binary_version
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((self.settings.opencode_bin.clone(), normalized));
-    }
-
-    /// Returns the system binary's version, probing `--version` once and caching it.
-    pub fn detected_version(&self) -> Option<String> {
-        if !self.settings.available {
-            return None;
-        }
-        if let Some((path, version)) = self
-            .binary_version
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-        {
-            if path == &self.settings.opencode_bin {
-                return Some(version.clone());
-            }
-        }
-        let version = health::binary_version(&self.settings.opencode_bin)?;
-        *self
-            .binary_version
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((self.settings.opencode_bin.clone(), version.clone()));
-        Some(version)
     }
 
     /// Returns the tracer of the live OpenCode turn for one project scope, if any.
@@ -5273,7 +5239,8 @@ mod tests {
             tool_mode: Mutex::new("mcp".to_owned()),
             lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
-            binary_version: Mutex::new(None),
+            binary_version: Arc::new(Mutex::new(None)),
+            version_probe_started: Arc::new(AtomicBool::new(false)),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         };
@@ -5294,7 +5261,8 @@ mod tests {
             tool_mode: Mutex::new("mcp".to_owned()),
             lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
-            binary_version: Mutex::new(None),
+            binary_version: Arc::new(Mutex::new(None)),
+            version_probe_started: Arc::new(AtomicBool::new(false)),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         };
@@ -5321,7 +5289,8 @@ mod tests {
             tool_mode: Mutex::new("mcp".to_owned()),
             lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
-            binary_version: Mutex::new(None),
+            binary_version: Arc::new(Mutex::new(None)),
+            version_probe_started: Arc::new(AtomicBool::new(false)),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         };
@@ -5820,7 +5789,8 @@ mod tests {
             tool_mode: Mutex::new("mcp".to_owned()),
             lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
-            binary_version: Mutex::new(None),
+            binary_version: Arc::new(Mutex::new(None)),
+            version_probe_started: Arc::new(AtomicBool::new(false)),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         };
