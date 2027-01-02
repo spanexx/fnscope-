@@ -313,6 +313,21 @@ fn process_tree_kill_reaches_children_in_the_pty_group() {
 }
 
 #[test]
+fn remove_for_scope_kills_only_terminals_owned_by_that_scope() {
+    let registry = SessionRegistry::new();
+    let mut alpha = command_request("echo alpha");
+    alpha.scope_id = Some("alpha".to_owned());
+    let alpha = registry.create(alpha).expect("alpha session");
+    let mut beta = command_request("echo beta");
+    beta.scope_id = Some("beta".to_owned());
+    let beta = registry.create(beta).expect("beta session");
+    assert_eq!(registry.remove_for_scope("alpha"), 1);
+    assert!(registry.get(&alpha.id).is_none());
+    assert!(registry.get(&beta.id).is_some());
+    assert!(registry.remove(&beta.id));
+}
+
+#[test]
 fn status_and_owner_labels_are_stable() {
     assert_eq!(status_label(SessionStatus::AwaitingInput), "awaiting_input");
     assert_eq!(owner_label(Owner::Agent), "agent");

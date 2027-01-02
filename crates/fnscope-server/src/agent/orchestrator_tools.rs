@@ -214,10 +214,13 @@ impl OrchestratorTool {
             .store
             .finish_session_wait(&wait.id, "cancelled", None)
         {
-            Ok(true) => ToolResult::done(
-                format!("Cancelled wait {}", wait.id),
-                json!({ "waitId": wait.id, "status": "cancelled" }),
-            ),
+            Ok(true) => {
+                crate::agent::waits::cancel_wait_task(&wait.id);
+                ToolResult::done(
+                    format!("Cancelled wait {}", wait.id),
+                    json!({ "waitId": wait.id, "status": "cancelled" }),
+                )
+            }
             Ok(false) => ToolResult::failed(format!("wait {} is no longer active", wait.id)),
             Err(error) => ToolResult::failed(format!("could not cancel wait: {error}")),
         }

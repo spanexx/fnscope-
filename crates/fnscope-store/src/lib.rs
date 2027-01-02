@@ -55,6 +55,8 @@ pub use store::models_schema::*;
 pub use store::models_sessions::*;
 pub use store::orchestrator_threads::*;
 pub use store::paths::*;
+pub use store::reclaim::{DatabaseSpace, DEFAULT_COMPACT_MIN_FREE_BYTES};
+pub use store::retention::{RetentionPolicy, RetentionReport};
 pub use store::skill_promotions::SkillPromotion;
 pub use store::source_control::{
     GraphChangeEvent, GraphChangeSummary, GraphFunctionChange, SourceControlArtifactChange,
@@ -100,6 +102,7 @@ impl Store {
         let connection =
             Connection::open(&path).with_context(|| format!("opening store {}", path.display()))?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        store::reclaim::initialize_auto_vacuum(&connection)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
@@ -109,6 +112,7 @@ impl Store {
         };
         store.migrate()?;
         store.seed_builtin_worker_profiles()?;
+        let _ = store.apply_retention();
         store.prune_durability_journal()?;
         Ok(store)
     }

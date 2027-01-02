@@ -129,6 +129,7 @@ pub(crate) async fn cancel_wait(
     }
     match store.finish_session_wait(&wait_id, "cancelled", None) {
         Ok(true) => {
+            crate::agent::waits::cancel_wait_task(&wait_id);
             Json(json!({ "ok": true, "waitId": wait_id, "status": "cancelled" })).into_response()
         }
         Ok(false) => {

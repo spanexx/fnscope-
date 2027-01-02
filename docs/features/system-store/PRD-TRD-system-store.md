@@ -30,6 +30,28 @@ request is one local store for the whole machine.
    - macOS `~/Library/Application Support/fnscope/fnscope.db`
    - Linux `$XDG_DATA_HOME/fnscope/fnscope.db` or `~/.local/share/fnscope/fnscope.db`
 9. The enrichment cache lives in `enrich_cache`, keyed by `astHash`.
+10. Derived/hidden ledgers are automatically bounded by age and count: `work_receipts`,
+    terminal `watcher_claims`, terminal `session_waits`/`ask_user_questions`, delivered
+    `subagent_messages`, closed `agent_sessions`, terminal `worker_assignments`, released
+    `worker_leases`, `host_capability_audit`, stale unreferenced `enrich_cache` rows, and
+    old `agent_traces`/`agent_events` (including bounded old payloads). User-visible
+    assistant conversation tables (`assistant_sessions`, `assistant_messages`) are never
+    pruned by default.
+11. `Store::forget` also clears watcher claims, worker assignments/leases, skill promotions,
+    API workbench endpoints/scenarios/auth profiles, session bindings/permission rules and
+    both canonical-root and derived `project-<hash>` scope aliases. Server removal clears
+    rescan scan/channel maps, terminal sessions owned by the scope, wait tasks, subagent
+    workers, REPL workers and watcher wake slots.
+12. Deleting one assistant session (watcher reset) cleans every derived row keyed by that
+    session/owner tree: messages/bindings/compactions/inbox/scopes, waits/questions, turns
+    and journal rows, subagent messages/assignments/leases, REPL snapshots, owner/child work
+    receipts, and descendant agent sessions. Main-session rows stay intact.
+13. New databases use `PRAGMA auto_vacuum = INCREMENTAL`; `reclaim_pages`/`reclaim_all_pages`
+    run bounded incremental vacuum, and `compact_database`/`compact_if_needed` provide a
+    one-time safe VACUUM for existing non-incremental databases while preserving rows.
+14. Persistent wait tasks are cancellable by wait id, session id, owner or project scope;
+    command waits have a bounded timeout and bounded stdout/stderr, and event/file waits
+    expire at a bounded lifetime instead of leaking tasks or filesystem watchers.
 
 ## Store schema (v1)
 
@@ -50,13 +72,20 @@ stamp. Foreign keys are on; WAL and a 5-second busy timeout are enabled.
 ## Non-goals
 
 - Cross-project call resolution.
-- Scan history, pruning policy or a migration UI.
+- User-visible conversation history retention (requires an explicit separate setting).
+- A migration UI.
 - A shared database between Windows and WSL; each environment uses its own data directory unless
   `FNSCOPE_DB` points both at the same file.
 
 ## Tests
 
 - Store round-trip through normalized tables; revision increments; cache upsert; forget isolation.
+- Retention bounds every derived ledger by age/count and keeps assistant history; stale
+  enrich cache and old diagnostic payloads are pruned/truncated; caps hold for recent rows.
+- Forget clears every listed table and scope alias; watcher-session deletion clears derived
+  work and descendant agent sessions while leaving main history intact.
+- New DBs use incremental auto-vacuum and reclaim deleted pages; existing DBs compact once
+  via `compact_if_needed`/`compact_database` with rows preserved.
 - Server store-backed scope serves and invalidates by revision; file-backed tests remain.
 - CLI scan writes no project files, `--out` still writes a manifest, workspace scans all scopes
   into the store, and `projects`/`forget` operate on the store.

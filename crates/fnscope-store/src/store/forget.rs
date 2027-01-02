@@ -77,37 +77,35 @@ impl Store {
                 [project_id],
             )?;
         }
-        transaction.execute(
-            "DELETE FROM agent_events
-             WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
-            [&key],
-        )?;
-        transaction.execute(
-            "DELETE FROM agent_traces
-             WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
-            [&key],
-        )?;
-        transaction.execute(
-            "DELETE FROM agent_scopes
-             WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
-            [&key],
-        )?;
-        let session_ids: Vec<String> = {
-            let mut statement =
-                transaction.prepare("SELECT id FROM assistant_sessions WHERE scope_id = ?1")?;
-            let rows = statement.query_map([&key], |row| row.get(0))?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()?
-        };
-        for session_id in &session_ids {
-            super::orchestrator_threads::delete_repl_snapshots_for_session_on(
-                &transaction,
-                session_id,
+        for table in [
+            "skill_promotions",
+            "api_endpoints",
+            "api_scenarios",
+            "api_auth_profiles",
+        ] {
+            transaction.execute(
+                &format!("DELETE FROM {table} WHERE project_root = ?1 OR project_root = ?2"),
+                params![&key, &scope_id],
+            )?;
+        }
+        for table in ["agent_events", "agent_traces", "agent_scopes"] {
+            transaction.execute(
+                &format!(
+                    "DELETE FROM {table}
+                     WHERE session_id IN (
+                         SELECT id FROM assistant_sessions WHERE scope_id IN (?1, ?2)
+                     )"
+                ),
+                params![&key, &scope_id],
             )?;
         }
         for table in [
             "agent_sessions",
             "watcher_scope_state",
+            "watcher_claims",
             "open_findings",
+            "worker_assignments",
+            "worker_leases",
             "turns",
             "durability_journal",
             "session_waits",
@@ -123,28 +121,66 @@ impl Store {
                 params![&key, &scope_id],
             )?;
         }
+        let session_ids: Vec<String> = {
+            let mut statement = transaction.prepare(
+                "SELECT id FROM assistant_sessions WHERE scope_id = ?1 OR scope_id = ?2",
+            )?;
+            let rows = statement.query_map(params![&key, &scope_id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        for session_id in &session_ids {
+            super::orchestrator_threads::delete_repl_snapshots_for_session_on(
+                &transaction,
+                session_id,
+            )?;
+        }
         transaction.execute(
             "DELETE FROM cadence_counters WHERE scope_key = ?1 OR scope_key = ?2",
             params![&key, &scope_id],
         )?;
-        transaction.execute(
-            "DELETE FROM assistant_compactions
-             WHERE assistant_session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
-            [&key],
-        )?;
-        transaction.execute(
-            "DELETE FROM session_inbox
-             WHERE assistant_session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
-            [&key],
-        )?;
+        for table in ["assistant_compactions", "session_inbox"] {
+            transaction.execute(
+                &format!(
+                    "DELETE FROM {table}
+                     WHERE assistant_session_id IN (
+                         SELECT id FROM assistant_sessions WHERE scope_id IN (?1, ?2)
+                     )"
+                ),
+                params![&key, &scope_id],
+            )?;
+        }
         transaction.execute(
             "DELETE FROM assistant_messages
-             WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
-            [&key],
+             WHERE session_id IN (
+                 SELECT id FROM assistant_sessions WHERE scope_id IN (?1, ?2)
+             )",
+            params![&key, &scope_id],
         )?;
-        transaction.execute("DELETE FROM assistant_sessions WHERE scope_id = ?1", [&key])?;
+        transaction.execute(
+            "DELETE FROM agent_permission_rules WHERE session_id IN (
+                 SELECT id FROM assistant_sessions WHERE scope_id IN (?1, ?2)
+             )",
+            params![&key, &scope_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM opencode_sessions WHERE assistant_session_id IN (
+                 SELECT id FROM assistant_sessions WHERE scope_id IN (?1, ?2)
+             )",
+            params![&key, &scope_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM engine_sessions WHERE assistant_session_id IN (
+                 SELECT id FROM assistant_sessions WHERE scope_id IN (?1, ?2)
+             )",
+            params![&key, &scope_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM assistant_sessions WHERE scope_id = ?1 OR scope_id = ?2",
+            params![&key, &scope_id],
+        )?;
         transaction.execute("DELETE FROM projects WHERE id = ?1", [project_id])?;
         transaction.commit()?;
+        let _ = crate::store::reclaim::reclaim_pages_in(&connection, Some(1024));
         Ok(true)
     }
 }

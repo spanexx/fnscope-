@@ -875,3 +875,15 @@ CREATE TABLE IF NOT EXISTS cadence_counters (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (scope_key, counter_key)
 );
+CREATE INDEX IF NOT EXISTS session_waits_project_status
+    ON session_waits(project_scope_id, status, updated_at);
+CREATE INDEX IF NOT EXISTS ask_user_questions_project_status
+    ON ask_user_questions(project_scope_id, status, answered_at);
+CREATE INDEX IF NOT EXISTS worker_assignments_project_status
+    ON worker_assignments(project_scope_id, status, updated_at);
+CREATE INDEX IF NOT EXISTS worker_leases_project
+    ON worker_leases(project_scope_id, released_at);
+CREATE INDEX IF NOT EXISTS host_capability_audit_created
+    ON host_capability_audit(created_at DESC);
+CREATE INDEX IF NOT EXISTS host_capability_audit_id_created
+    ON host_capability_audit(id, created_at DESC);

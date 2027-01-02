@@ -10,6 +10,15 @@ use tokio::sync::broadcast;
 
 use crate::AppState;
 
+#[path = "wait_command.rs"]
+mod wait_command;
+#[path = "wait_tasks.rs"]
+mod wait_tasks;
+pub use wait_tasks::{
+    cancel_wait_task, cancel_wait_tasks_for_owner, cancel_wait_tasks_for_project,
+    cancel_wait_tasks_for_session,
+};
+
 static WAIT_CREATED: OnceLock<broadcast::Sender<String>> = OnceLock::new();
 static WAIT_EVENTS: OnceLock<broadcast::Sender<(String, Value)>> = OnceLock::new();
 
@@ -50,7 +59,7 @@ pub fn spawn_engine(state: std::sync::Arc<AppState>) {
                             })),
                         );
                     } else {
-                        schedule_wait(std::sync::Arc::clone(&state), wait);
+                        wait_tasks::schedule_wait(std::sync::Arc::clone(&state), wait);
                     }
                 }
             }
@@ -62,7 +71,7 @@ pub fn spawn_engine(state: std::sync::Arc<AppState>) {
                     if let Some(store) = state.registry.store() {
                         if let Ok(Some(wait)) = store.get_session_wait(&id) {
                             if wait.status == "waiting" {
-                                schedule_wait(std::sync::Arc::clone(&state), wait);
+                                wait_tasks::schedule_wait(std::sync::Arc::clone(&state), wait);
                             }
                         }
                     }
@@ -75,29 +84,14 @@ pub fn spawn_engine(state: std::sync::Arc<AppState>) {
     });
 }
 
-fn schedule_wait(state: std::sync::Arc<AppState>, wait: SessionWaitRecord) {
-    let predicate: Value = serde_json::from_str(&wait.predicate_json).unwrap_or(Value::Null);
-    tokio::spawn(async move {
-        let fired = match wait.wait_kind.as_str() {
-            "timer" => wait_timer(&predicate).await,
-            "event" => wait_event(&predicate).await,
-            "file" => wait_file(&wait, &predicate).await,
-            "command" => wait_command(&wait, &predicate).await,
-            other => Some(json!({ "error": format!("unknown wait kind: {other}") })),
-        };
-        let Some(payload) = fired else {
-            return;
-        };
-        let Some(store) = state.registry.store() else {
-            return;
-        };
-        let fired_ok = store
-            .finish_session_wait(&wait.id, "fired", Some(&payload))
-            .unwrap_or(false);
-        if fired_ok {
-            wake_session(&state, &wait, &payload).await;
-        }
-    });
+async fn run_wait(wait: &SessionWaitRecord, predicate: &Value) -> Option<Value> {
+    match wait.wait_kind.as_str() {
+        "timer" => wait_timer(predicate).await,
+        "event" => wait_event(predicate).await,
+        "file" => wait_file(wait, predicate).await,
+        "command" => wait_command::wait_command(wait, predicate).await,
+        other => Some(json!({ "error": format!("unknown wait kind: {other}") })),
+    }
 }
 
 async fn wait_timer(predicate: &Value) -> Option<Value> {
@@ -186,33 +180,6 @@ async fn wait_file(wait: &SessionWaitRecord, predicate: &Value) -> Option<Value>
             }));
         }
     }
-}
-
-async fn wait_command(_wait: &SessionWaitRecord, predicate: &Value) -> Option<Value> {
-    let command = predicate.get("command").and_then(Value::as_str)?.trim();
-    if command.is_empty() {
-        return None;
-    }
-    let cwd = predicate.get("cwd").and_then(Value::as_str);
-    let mut process = if cfg!(windows) {
-        let mut cmd = tokio::process::Command::new("cmd");
-        cmd.args(["/C", command]);
-        cmd
-    } else {
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.args(["-lc", command]);
-        cmd
-    };
-    if let Some(cwd) = cwd {
-        process.current_dir(cwd);
-    }
-    let output = process.output().await.ok()?;
-    Some(json!({
-        "kind": "command",
-        "exitCode": output.status.code(),
-        "stdout": String::from_utf8_lossy(&output.stdout).chars().take(2000).collect::<String>(),
-        "stderr": String::from_utf8_lossy(&output.stderr).chars().take(2000).collect::<String>(),
-    }))
 }
 
 #[cfg(test)]

@@ -313,6 +313,18 @@ impl RescanCoordinator {
         Ok(())
     }
 
+    /// Drops one scope's scan state and event channel after project removal.
+    pub(crate) fn forget_scope(&self, scope_id: &str) {
+        self.scopes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(scope_id);
+        self.channels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(scope_id);
+    }
+
     /// Rescans every stored scope, used by the manual refresh route.
     pub(crate) fn rescan_all(&self, source: &str) -> Result<usize, String> {
         let mut count = 0;
@@ -324,6 +336,48 @@ impl RescanCoordinator {
             count += 1;
         }
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WorkspaceConfig;
+
+    #[test]
+    fn forgetting_a_scope_clears_scan_state_and_channels() {
+        let registry = Arc::new(ScopeRegistry::new(WorkspaceConfig {
+            scopes: Vec::new(),
+            default_scope: "default".to_owned(),
+            bind: "127.0.0.1:0".parse().expect("bind"),
+            invoke_mode: fnscope_model::InvokeMode::Simulate,
+            watch: false,
+            db_path: None,
+        }));
+        let coordinator = RescanCoordinator::new(None, registry);
+        let _receiver = coordinator.subscribe("alpha");
+        let _state = coordinator.scope_state("alpha");
+        assert!(coordinator
+            .channels
+            .lock()
+            .expect("channels")
+            .contains_key("alpha"));
+        assert!(coordinator
+            .scopes
+            .lock()
+            .expect("scopes")
+            .contains_key("alpha"));
+        coordinator.forget_scope("alpha");
+        assert!(!coordinator
+            .channels
+            .lock()
+            .expect("channels")
+            .contains_key("alpha"));
+        assert!(!coordinator
+            .scopes
+            .lock()
+            .expect("scopes")
+            .contains_key("alpha"));
     }
 }
 

@@ -5053,3 +5053,49 @@ fields documented as never archived are not persisted.
   orphan journal rows (no `turns` row) are deleted, legacy payloads are redacted, terminal turns
   are compacted to one bounded summary, and terminal summaries older than the retention window
   are removed.
+## 75. Storage retention, complete cleanup, cancellable waits and page reclaim (issue #186)
+
+Additive store/server behaviour; schema stays 42 with additive indexes only.
+
+- `Store::apply_retention()` / `apply_retention_at(now)` / `apply_retention_with(policy, now)`
+  (aliases `prune_storage`, `run_retention`) return `RetentionReport` (camelCase JSON) and bound
+  `work_receipts`, terminal `watcher_claims`, terminal `session_waits`/`ask_user_questions`,
+  delivered `subagent_messages`, closed `agent_sessions`, terminal `worker_assignments`, released
+  `worker_leases`, `host_capability_audit`, stale unreferenced `enrich_cache` rows and old
+  `agent_traces`/`agent_events`; oversized old event/trace payloads are replaced with a
+  `{"truncated":true,...}` marker. `RetentionPolicy` exposes every age/count limit with bounded
+  defaults (30 days/500 receipts per scope, 7 days/100 terminal claims and waits, 30 days/200
+  terminal questions, 7 days/200 delivered messages per child, 30 days/200 closed sessions and
+  terminal assignments, 30 days/1000 audit rows, 7 days/500 traces, 14 days/2000 events,
+  1 day/8192-byte payload cap, 4096-page reclaim budget). `assistant_sessions` and
+  `assistant_messages` are never pruned. `Store::open` runs a best-effort sweep after migration.
+- `Store::forget` removes every listed project table including `watcher_claims`,
+  `worker_assignments`, `worker_leases`, `skill_promotions`, `api_endpoints`, `api_scenarios`,
+  `api_auth_profiles`, session bindings/permission rules and both canonical-root and derived
+  `project-<hash>` aliases, then reclaims free pages. `DELETE /api/scopes/{id}` also clears
+  `RescanCoordinator` scan/channel entries, terminal sessions owned by the scope, wait tasks,
+  subagent workers, REPL workers and watcher wake slots.
+- `Store::delete_assistant_session_for_owner(scope_id, owner_key)` (watcher reset) deletes all
+  derived rows for that session/owner tree: assistant messages/compactions/scopes/events/traces/
+  inbox/bindings/permission rules, waits/questions, turns/journal, subagent messages, worker
+  assignments/leases, REPL snapshots (`session` or `engine:session` keys), owner/child receipts
+  and descendant `agent_sessions`; the server cancels session waits/workers and evicts REPL
+  workers. Main-session rows are untouched. Helpers: `assistant_session_ids_for_scope`,
+  `repl_snapshot_keys_for_project`.
+- Persistent waits: `agent::waits::{notify_wait_created, publish_event, spawn_engine}` keep their
+  names; new `{cancel_wait_task, cancel_wait_tasks_for_project, cancel_wait_tasks_for_session,
+  cancel_wait_tasks_for_owner}` cancel running wait tasks. Wait route/tool cancellation calls
+  `cancel_wait_task`; project removal and watcher reset cancel matching tasks. Command waits
+  default to 60s timeout (predicate `timeoutSeconds`/`timeoutMilliseconds` clamped to 10ms..300s)
+  and 16 KiB bounded stdout/stderr with 2000-char previews, returning `timedOut`/`*Truncated`
+  fields; event/file/timer waits accept a bounded predicate timeout and default to 7 days. Timed
+  out waits finish as `expired`, invalid predicates fail closed.
+- SQLite pages: new databases set `PRAGMA auto_vacuum=INCREMENTAL` before schema creation.
+  `DatabaseSpace` (`pageSize`, `pageCount`, `freelistCount`, `autoVacuum`, `liveBytes`,
+  `freeBytes`) is exposed by `Store::database_space()`/`storage_stats()`. `reclaim_pages(max)`
+  and `reclaim_all_pages()` run incremental vacuum; `compact_database()`/`reclaim_database()` run
+  an explicit one-time `auto_vacuum=INCREMENTAL` + `VACUUM`; `compact_if_needed(min_free_bytes)`
+  compacts a legacy non-incremental DB only when free bytes meet the threshold and at least half
+  the pages are free. `DEFAULT_COMPACT_MIN_FREE_BYTES = 64 MiB`; startup preflight invokes the
+  guarded compaction and the server maintenance loop runs retention + bounded reclaim at startup
+  and every 6 hours.
