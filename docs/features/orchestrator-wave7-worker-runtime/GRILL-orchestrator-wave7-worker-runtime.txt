@@ -1,0 +1,51 @@
+Status: Locked
+Date: 2027-01-02
+Decisions by: agent (delegated by user, 2027-01-02)
+Pack: orchestrator-wave7-worker-runtime
+Scope: Wave 7 independent worker runtime — durable worker-owned transcript history, per-worker
+model/thinking backend retargeting and bounded reactive parent wait tool (no schema change).
+
+SOURCE
+User prompt: "Start 7". docs/orchestrator-master-spec.md:44,333,339 lists the post-Wave-4 worker
+gaps: workers reuse the parent transcript/history, model/thinking are recorded but not applied,
+and the parent can only poll via agent.inspect.
+
+DECISIONS
+
+[agent decision] D1. Workers own their transcript history from their durable subagent_messages
+queue instead of inheriting an empty parent history.
+A: each worker turn reconstructs history from delivered messages before the current prompt:
+sender `parent` -> user message, sender `subagent` -> assistant message; queued messages and the
+current prompt are excluded. History length is not capped by the parent conductor thread.
+WHY: worker follow-ups must continue the worker's own conversation and must not borrow or leak
+the parent conductor transcript; durable messages already survive restarts.
+SOURCE: docs/orchestrator-master-spec.md:181,333,339.
+
+[agent decision] D2. Enforce per-worker model/thinking overrides through an additive backend
+retarget seam; unsupported providers fall back to the shared backend.
+A: add `AssistantBackend::worker_backend(model, thinking) -> Option<Arc<dyn AssistantBackend>>`
+(default `None`). `OpenAiAssistant` implements it with an isolated copy that applies the
+normalized model/thinking override and a fresh session id plus its own usage slot; the worker
+loop calls it with the session's stored model/thinking and falls back to the parent backend when
+`None`. No schema change: model/thinking were already snapshotted on sessions/assignments.
+WHY: built-in workers should honor specialized review/implement/research model choices without
+sharing usage accounting with the parent turn; fake/external backends without model routing keep
+working unchanged and the limitation stays honest.
+SOURCE: docs/orchestrator-master-spec.md:44,180,333,339; Wave 4 remaining worker work.
+
+[agent decision] D3. Add bounded reactive `agent.wait` for parents and expose it in the sub-agent
+control tool set.
+A: `agent.wait { sessionId, timeoutSeconds? }` polls until the worker leaves `running` and its
+worker thread is inactive, or until the timeout (default 30s, clamped 0..300s). It performs no
+model call, no queue mutation and writes no durable wait row; it returns
+`{ sessionId, session, status, timedOut, active, latestReply, replyCount }`.
+WHY: the parent can react to completion in the same turn without sleeping indefinitely or
+manually polling `agent.inspect` across turns; durable cross-turn parent wake remains separate.
+SOURCE: docs/orchestrator-master-spec.md:184,333,339.
+
+NON-GOALS (Wave 7)
+- No git worktree/branch locking or automatic worktree creation (deferred to a later wave).
+- No durable worker wait rows or cross-turn wake routing; `agent.wait` is bounded in-turn polling.
+- No actual `agent.compact` transcript compaction change, no schema bump (stays 42), no UI change.
+- Non-builtin/OpenCode workers and external adapters are not added here; `worker_backend` falls
+  back when the backend cannot retarget.

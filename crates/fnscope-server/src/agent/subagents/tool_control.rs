@@ -1,5 +1,7 @@
 ﻿//! Worker control tool methods split from the sub-agent module to stay under the cap.
 
+use std::time::{Duration, Instant};
+
 use fnscope_agent::{ToolCall, ToolResult};
 use serde_json::{json, Value};
 
@@ -81,6 +83,79 @@ impl SubagentTool {
                 "messages": rows,
                 "active": worker::is_active(&session.id),
                 "assignment": self.ctx.store.get_worker_assignment(&session.id).ok().flatten(),
+            }),
+        )
+    }
+
+    pub(super) fn wait(&self, call: &ToolCall) -> ToolResult {
+        let Some(session_id) = text_arg(call, "sessionId") else {
+            return ToolResult::failed("agent.wait requires sessionId");
+        };
+        let Some(mut session) = self.session(&session_id) else {
+            return ToolResult::failed(format!("unknown sub-agent session: {session_id}"));
+        };
+        if session.session_kind != "subagent" {
+            return ToolResult::failed(format!("session {session_id} is not a sub-agent"));
+        }
+        let timeout_seconds = call
+            .args
+            .get("timeoutSeconds")
+            .and_then(Value::as_f64)
+            .unwrap_or(30.0)
+            .clamp(0.0, 300.0);
+        let deadline = Instant::now() + Duration::from_secs_f64(timeout_seconds);
+        let mut timed_out = false;
+        loop {
+            if session.status != "running" && !worker::is_active(&session.id) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                timed_out = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            let Some(next) = self.session(&session_id) else {
+                return ToolResult::failed(format!("unknown sub-agent session: {session_id}"));
+            };
+            session = next;
+        }
+        let messages = self
+            .ctx
+            .store
+            .list_subagent_messages(&session.id)
+            .unwrap_or_default();
+        let replies: Vec<&str> = messages
+            .iter()
+            .filter(|message| message.sender == "subagent")
+            .map(|message| message.text.as_str())
+            .collect();
+        let latest_reply = replies.last().map(|text| (*text).to_owned());
+        let summary = if timed_out {
+            format!(
+                "Waited {:.2}s for sub-agent {}; still {}.",
+                timeout_seconds, session.label, session.status
+            )
+        } else {
+            format!(
+                "Sub-agent {} finished with status {}{}.",
+                session.label,
+                session.status,
+                latest_reply
+                    .as_deref()
+                    .map(|reply| format!(": {reply}"))
+                    .unwrap_or_default()
+            )
+        };
+        ToolResult::done(
+            summary,
+            json!({
+                "sessionId": session.id,
+                "session": session_view(&session),
+                "status": session.status,
+                "timedOut": timed_out,
+                "active": worker::is_active(&session.id),
+                "latestReply": latest_reply,
+                "replyCount": replies.len(),
             }),
         )
     }

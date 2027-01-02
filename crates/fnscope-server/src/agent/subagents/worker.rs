@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use fnscope_agent::CancelToken;
-use fnscope_store::Store;
+use fnscope_store::{Store, SubagentMessageRecord};
 
 use super::{active_workers, workers, SubagentRuntime};
+use crate::assistant::AssistantMessage;
 
 static SCOPE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -53,6 +54,36 @@ pub fn suspend_dangling_sessions(store: &Store, project_scope_id: &str) -> usize
         }
     }
     changed
+}
+
+/// Builds this worker's own prior-turn history from its durable message queue.
+///
+/// Prior parent prompts become user turns and prior worker replies become
+/// assistant turns; the current prompt and still-queued messages are excluded so
+/// a worker never borrows the parent conductor transcript.
+pub(super) fn worker_history(
+    messages: &[SubagentMessageRecord],
+    current_id: &str,
+) -> Vec<AssistantMessage> {
+    messages
+        .iter()
+        .filter(|message| message.id != current_id && message.status == "delivered")
+        .filter_map(|message| {
+            let role = match message.sender.as_str() {
+                "parent" => "user",
+                "subagent" => "assistant",
+                _ => return None,
+            };
+            let content = message.text.trim();
+            if content.is_empty() {
+                return None;
+            }
+            Some(AssistantMessage {
+                role: role.to_owned(),
+                content: content.to_owned(),
+            })
+        })
+        .collect()
 }
 
 pub(super) fn is_active(session_id: &str) -> bool {
@@ -136,8 +167,9 @@ fn run_worker(
             .list_subagent_messages(&child_session_id)
             .unwrap_or_default();
         let Some(next) = messages
-            .into_iter()
+            .iter()
             .find(|message| message.status == "queued")
+            .cloned()
         else {
             if !store.worker_is_paused(&child_session_id).unwrap_or(false) {
                 let _ = store.update_agent_session(
@@ -152,6 +184,7 @@ fn run_worker(
             }
             break;
         };
+        let history = worker_history(&messages, &next.id);
         let _ = store.deliver_subagent_message(&next.id);
         let scope_id = next_scope_id(runtime.parent_seq);
         let parent_scope = format!("s{}", runtime.parent_seq);
@@ -195,6 +228,10 @@ fn run_worker(
              sub-agent session's transcript. Report concrete results back to the parent.{}",
             runtime.context, session.label, role_context
         );
+        let backend = runtime
+            .backend
+            .worker_backend(session.model.as_deref(), session.thinking.as_deref())
+            .unwrap_or_else(|| Arc::clone(&runtime.backend));
         let _ = store.begin_worker_turn(&child_session_id);
         let outcome = crate::agent::run::execute_scope_with_ui(
             &scope_id,
@@ -208,9 +245,9 @@ fn run_worker(
             &runtime.root,
             &runtime.terminal,
             &store,
-            Arc::clone(&runtime.backend),
+            backend,
             runtime.system.clone(),
-            Vec::new(),
+            history,
             context,
             None,
             None,

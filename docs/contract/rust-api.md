@@ -4864,3 +4864,26 @@ Policy/audit seam only; OS host execution remains `NOT PRESENT`.
   policy), `GET/PUT /api/host/capabilities/policy`, `POST /api/host/capabilities/authorize`
   `{ appId, capability }`, `GET /api/host/capabilities/audit?limit=`. No OS capture, input
   injection or accessibility tool/route executes host actions.
+
+## 74. Independent worker runtime and bounded wait (Wave 7)
+
+Additive worker execution and tool surface; schema stays 42.
+
+- Worker transcript history: each worker turn rebuilds its `history` from prior delivered
+  `subagent_messages` rows (excluding the current prompt and queued messages): sender `parent`
+  becomes a user `AssistantMessage`, sender `subagent` becomes an assistant `AssistantMessage`.
+  Workers no longer start with an empty history or borrow the parent conductor transcript.
+- `AssistantBackend::worker_backend(model: Option<&str>, thinking: Option<&str>) ->
+  Option<Arc<dyn AssistantBackend>>` defaults to `None`. `OpenAiAssistant` implements an isolated
+  retargeted copy applying normalized model/thinking overrides, a fresh session id and its own
+  usage slot (preserving base URL/key/agent config); the worker loop calls it with the stored
+  session `model`/`thinking` and falls back to `Arc::clone(runtime.backend)` when `None`.
+  Non-retargeting/fake/external backends therefore keep sharing the parent backend and the
+  override remains recorded on the session/assignment only.
+- New sub-agent control tool `agent.wait { sessionId, timeoutSeconds? }` (registered beside
+  `agent.spawn/send/inspect/compact/pause/resume/close`): polls until the worker session has left
+  `running` and its worker thread is inactive, or until the timeout (default `30` seconds,
+  clamped `0..=300`). It performs no model call, does not mutate the queue and writes no durable
+  wait row. Payload: `{ sessionId, session, status, timedOut, active, latestReply, replyCount }`.
+- Not present in Wave 7: git worktree/branch locks or automatic worktrees, durable worker wait
+  rows, and cross-turn parent wake routing.

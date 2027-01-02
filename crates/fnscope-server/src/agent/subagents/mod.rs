@@ -10,6 +10,9 @@ mod tests;
 mod tool_control;
 mod view;
 mod worker;
+#[cfg(test)]
+#[path = "worker_runtime_tests.rs"]
+mod worker_runtime_tests;
 use view::session_view;
 pub use worker::{suspend_all, suspend_dangling_sessions};
 
@@ -75,6 +78,7 @@ pub fn register(
         "agent.spawn",
         "agent.send",
         "agent.inspect",
+        "agent.wait",
         "agent.compact",
         "agent.pause",
         "agent.resume",
@@ -125,6 +129,21 @@ impl Tool for SubagentTool {
                 "Inspect one sub-agent session, its durable messages, scorecard and current state.",
                 &[("sessionId", "string", true)],
             ),
+            "agent.wait" => ToolSpec {
+                name: self.name.to_owned(),
+                description: "Wait up to a bounded timeout for a durable sub-agent to finish its \
+                    queued work and return its latest reply."
+                    .to_owned(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "sessionId": { "type": "string" },
+                        "timeoutSeconds": { "type": "number" }
+                    },
+                    "required": ["sessionId"],
+                    "additionalProperties": false
+                }),
+            },
             "agent.compact" => ToolSpec::object(
                 self.name,
                 "Record a compaction checkpoint for a sub-agent session.",
@@ -153,6 +172,7 @@ impl Tool for SubagentTool {
             "agent.spawn" => self.spawn(call),
             "agent.send" => self.send(call),
             "agent.inspect" => self.inspect(call),
+            "agent.wait" => self.wait(call),
             "agent.compact" => self.compact(call),
             "agent.pause" => self.pause(call),
             "agent.resume" => self.resume(call),
