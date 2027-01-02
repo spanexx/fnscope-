@@ -76,7 +76,7 @@ fn seed_turn(
             crate::agent::recovery::REQUEST_CHECKPOINT_KIND,
             "running",
             &serde_json::json!({
-                "request": serde_json::to_value(&request).expect("request json"),
+                "request": crate::agent::recovery::RecoveryCheckpoint::from_request(&request),
                 "origin": origin,
             }),
         )
@@ -314,13 +314,16 @@ async fn resumed_turn_sidecar_failure_retries_then_completes() {
         .expect("assistant");
     assert_eq!(assistant.status, "complete");
     let journal = store.list_durability_journal(&turn_id).expect("journal");
-    assert_eq!(
-        journal
-            .iter()
-            .filter(|entry| entry.kind == crate::agent::recovery::RESUME_JOURNAL_KIND)
-            .count(),
-        2
+    assert!(
+        journal.len() <= 1,
+        "completed turn must prune retry and request checkpoint rows"
     );
+    assert!(journal
+        .iter()
+        .all(|entry| entry.kind != crate::agent::recovery::REQUEST_CHECKPOINT_KIND));
+    assert!(journal
+        .iter()
+        .all(|entry| entry.kind != crate::agent::recovery::RESUME_JOURNAL_KIND));
     let _ = std::fs::remove_dir_all(dir);
 }
 

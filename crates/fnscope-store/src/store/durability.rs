@@ -1,5 +1,9 @@
 //! Crash-safe turn journal, recovery helpers and suspended-turn listing.
 
+use super::durability_journal::{
+    bound_terminal_payload, delete_turn_journal, is_terminal_journal_step, redact_journal_value,
+    write_terminal_turn_summary,
+};
 use crate::*;
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -41,7 +45,7 @@ fn map_journal(row: &rusqlite::Row<'_>) -> rusqlite::Result<DurabilityJournalEnt
 }
 
 impl Store {
-    /// Appends one durable turn checkpoint; callers never rewrite earlier steps.
+    /// Appends one redacted durable turn checkpoint and compacts terminal steps.
     pub fn append_durability_journal(
         &self,
         project_scope_id: &str,
@@ -56,9 +60,15 @@ impl Store {
         }
         let id = new_assistant_id("jrn");
         let now = Utc::now().to_rfc3339();
-        let payload = checkpoint.to_string();
-        let connection = self.lock();
-        connection.execute(
+        let mut safe_checkpoint = checkpoint.clone();
+        redact_journal_value(&mut safe_checkpoint);
+        if is_terminal_journal_step(kind, status) {
+            bound_terminal_payload(&mut safe_checkpoint, status);
+        }
+        let payload = safe_checkpoint.to_string();
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute(
             "INSERT INTO durability_journal
                  (id, project_scope_id, assistant_session_id, turn_id, kind, status,
                   checkpoint_json, created_at)
@@ -74,6 +84,13 @@ impl Store {
                 &now
             ],
         )?;
+        if is_terminal_journal_step(kind, status) {
+            transaction.execute(
+                "DELETE FROM durability_journal WHERE turn_id = ?1 AND id != ?2",
+                params![turn_id, &id],
+            )?;
+        }
+        transaction.commit()?;
         Ok(DurabilityJournalEntry {
             id,
             project_scope_id: project_scope_id.to_owned(),
@@ -230,6 +247,8 @@ impl Store {
                 None => bail!("unknown turn: {id}"),
             }
         }
+        delete_turn_journal(&connection, id)?;
+        write_terminal_turn_summary(&connection, id, "cancelled", Some(reason))?;
         Ok(())
     }
 

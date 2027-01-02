@@ -39,6 +39,10 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
 - 2026-12-30 (slice 1): schema 35 tables + `durability_journal` recovery; `suspend_dangling_turns`
   replaces auto-interrupt startup; engine-keyed `agent_sessions`; turn policy fields; prompt
   assembler wired into `FenceModel`; recovery/question routes scaffolded.
+- 2027-01-02 (privacy follow-up, issue #185): `RecoveryCheckpoint` safe projection in
+  `agent/recovery.rs`; store-boundary redaction/pruning in `store/durability_journal.rs`;
+  terminal turns compact to one bounded summary row and `Store::open` prunes old/orphan rows
+  (pack `durability-journal-privacy`, contract §75, D-161, decision 0019).
 - 2026-12-31 (slice 2): new `agent/waits.rs` persistent wait engine (timer/event/file/command,
   startup re-arms non-command waits and fails command waits closed), `agent/orchestrator_tools.rs`
   registering `wait.for`/`wait.list`/`wait.cancel`/`question.ask` as core tools, routes

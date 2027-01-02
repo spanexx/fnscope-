@@ -5026,3 +5026,30 @@ section 60.
   `fnscope-go-cache` are pruned at startup and after Go/Rust invocations: files older than 7 days
   are removed and oldest remaining files are evicted until the combined cache fits 512 MiB
   (`runner::RUNNER_CACHE_CAP_BYTES`).
+## 75. Durability journal redaction and terminal pruning (2027-01-02, additive)
+
+No schema change (stays 42). The durability journal is explicit-recovery data only; prompt-only
+fields documented as never archived are not persisted.
+
+- Public `fnscope_server::agent::recovery::RecoveryCheckpoint` is the safe request projection:
+  `question`, `fnId`, `mode`, `access`, `agentLoop`, `targetSessionId`, `origin`, `replyToSeq`,
+  `replySnippet` (bounded 400 chars), `command`, and bounded `include` ids (max 64, 240 chars
+  each; other metadata strings bounded 240). It exposes `RecoveryCheckpoint::from_request`.
+  `image`, `activeContext`, `terminalDigest`, `screenSnapshot`, `workbenchContext`,
+  `quotedRanges`, `contextRefs`, `focus` and full `history` have no representation.
+- `checkpoint_request` writes `{ "schemaVersion": 1, "request": RecoveryCheckpoint,
+  "origin": origin }` on the turn lease. `turn_recovery_summary` continues to derive a summary
+  from the checkpoint question/origin for active/suspended turns.
+- `Store::append_durability_journal` defensively strips prompt-only keys (camelCase and
+  snake_case) recursively and replaces strings containing `data:image/` with
+  `[redacted-image]`; terminal lifecycle rows are bounded (`DURABILITY_TERMINAL_SUMMARY_CHARS =
+  400`, max 16 array items), gain a `summary`, and replace earlier rows for that turn.
+- `Store::update_turn_status` and `Store::discard_turn` on terminal statuses (`completed`,
+  `failed`, `cancelled`, `interrupted`) delete prior journal rows and write one bounded `status`
+  summary row. `suspended` retains its redacted recovery checkpoint.
+- Additive store API: `DURABILITY_TERMINAL_SUMMARY_CHARS`,
+  `DURABILITY_TERMINAL_RETENTION_HOURS = 24`, `Store::prune_durability_journal()` and
+  `Store::prune_durability_journal_before(cutoff_rfc3339)`. `Store::open` runs automatic pruning:
+  orphan journal rows (no `turns` row) are deleted, legacy payloads are redacted, terminal turns
+  are compacted to one bounded summary, and terminal summaries older than the retention window
+  are removed.

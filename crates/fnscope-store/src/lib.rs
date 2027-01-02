@@ -44,6 +44,7 @@ pub use api_workbench_types::*;
 pub use store::api_workbench::*;
 pub use store::clock::*;
 pub use store::durability::*;
+pub use store::durability_journal::*;
 pub use store::global_skills::{EffectiveSkill, EffectiveSkills, SkillConflict};
 pub use store::host_capabilities::{
     HostCapabilityAudit, HostCapabilityAuthorization, HostCapabilityPolicy,
@@ -108,6 +109,7 @@ impl Store {
         };
         store.migrate()?;
         store.seed_builtin_worker_profiles()?;
+        store.prune_durability_journal()?;
         Ok(store)
     }
 
