@@ -63,7 +63,7 @@ fn existing_database_compacts_once_and_preserves_rows() {
                  INSERT INTO legacy_blob (body) VALUES (zeroblob(1048576));",
             )
             .expect("seed legacy");
-        for _ in 0..24 {
+        for _ in 0..64 {
             connection
                 .execute(
                     "INSERT INTO legacy_blob (body) VALUES (zeroblob(65536))",
