@@ -13,25 +13,21 @@ use crate::*;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    builtin_skill, builtin_skills, default_skill, is_builtin_skill_id, skill_folder_slug,
-    skill_slug, Annotation, AnnotationAnchor, AnnotationCounts, AnnotationDetail, AnnotationReply,
-    BlueprintSnapshot, CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch, DraftFnInput,
-    DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord,
-    FnSchemaEdge, FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter,
-    PlanPatch, PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge,
-    SchemaField, SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb,
-    TypeDefinition, DEFAULT_SKILL_ID, GOAL_FILE_PATH,
+    builtin_skill, default_skill, is_builtin_skill_id, skill_folder_slug, skill_slug, Annotation,
+    AnnotationAnchor, AnnotationCounts, AnnotationDetail, AnnotationReply, BlueprintSnapshot,
+    CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch, DraftFnInput, DraftFnRecord,
+    DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge,
+    FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch,
+    PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField,
+    SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, TypeDefinition,
+    DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 impl Store {
-    /// Lists builtin skills followed by project custom skills, adopting disk edits first.
+    /// Lists builtin then project/global skills read-only; builtins stay in memory.
     pub fn list_skills(&self, root: &Path) -> Result<Vec<SkillRecord>> {
         let _ = self.reconcile_skill_files(root)?;
-        let project_root = PathBuf::from(canonical_root(root)?);
-        for skill in builtin_skills() {
-            let _ = write_skill_file(&project_root, &skill);
-        }
         Ok(self
             .effective_skills(root)?
             .skills
@@ -45,11 +41,9 @@ impl Store {
         archived_skills_for(self, root)
     }
 
-    /// Reads one skill by id or folder slug, reconciling custom skills with disk first.
+    /// Reads one skill by id or slug; builtins resolve from code without disk writes.
     pub fn get_skill(&self, root: &Path, skill_id: &str) -> Result<Option<SkillRecord>> {
-        let project_root = PathBuf::from(canonical_root(root)?);
         if let Some(skill) = builtin_skill(skill_id) {
-            let _ = write_skill_file(&project_root, &skill);
             return Ok(Some(skill));
         }
         let _ = self.reconcile_skill_files(root)?;

@@ -43,8 +43,10 @@ reference: agent-notify (+ references), caveman, cline-one, drift, execute-pack,
 feature-pipeline-review, grill-with-docs (+ FORMAT files), handoff, opensrc,
 plain-english-first (+ quick reference), say, situation-awareness, speechspark and tdd
 (+ guides). Missing external references (`interconnected-simulation`, `git-flow`,
-`typecheck`, `update-backlog`) are not invented. Builtin materialization writes each
-skill's `.agents/skills/<slug>/SKILL.md` and companion files; builtins stay read-only.
+`typecheck`, `update-backlog`) are not invented. Builtins resolve in memory and are never
+materialized by `list_skills`/`get_skill`; explicit `materialize_skill` writes only the
+selected skill's `.agents/skills/<slug>/SKILL.md` and companion files; builtins stay
+read-only.
 
 ## Plan routing and archive lifecycle
 

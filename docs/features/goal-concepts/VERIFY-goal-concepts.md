@@ -42,13 +42,14 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    `approve_goal_edit` rewrite it, agent proposals leave it unchanged, multiple goals keep the
    active one on disk, switching active goal rewrites it, clearing active removes it, and
    deleting the active goal falls back to the next goal or deletes the file.
-3. **Skills materialized for agent discovery.**
-   `skills_are_materialized_under_agent_skills_folder_and_cleaned_up` proves project creation
-   writes `.agents/skills/builtin-default/SKILL.md` with frontmatter, custom skill import writes
-   the custom folder, listing repairs a missing builtin file, update rewrites it, and delete
-   removes the managed folder. Live check after v19→v20 migration:
-   `.agents/skills/builtin-default/SKILL.md` exists with `name: builtin-default`, description and
-   the goal-planning workflow; `/api/scopes/{id}/skills` returns `activeSkillId: builtin-default`
+3. **Custom skills materialized; builtins read-only in memory.**
+   `skills_are_materialized_under_agent_skills_folder_and_cleaned_up` proves project creation and
+   listing write no builtin files, custom skill import writes the custom folder, update rewrites
+   it, and delete removes the managed folder. `list_and_get_skills_leave_filesystem_untouched_for_builtins`
+   proves list/get/effective read builtins in memory without creating `.agents`;
+   `explicit_materialization_writes_only_the_selected_builtin_skill` and
+   `cleanup_preserves_user_edited_builtin_files_and_folders` cover explicit selected-skill writes
+   and owned-only cleanup. `/api/scopes/{id}/skills` returns `activeSkillId: builtin-default`
    and the existing plan kept its `skillId`.
 4. **HTTP routes.** `goal_skill_plan_routes_round_trip_and_map_errors` round-trips goals, user
    edits, proposal approve/reject, skills (builtin protected), goal-state, plans with schema

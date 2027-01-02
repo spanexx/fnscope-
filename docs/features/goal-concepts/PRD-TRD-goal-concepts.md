@@ -39,11 +39,13 @@ Model types (`fnscope-model`): `GoalRecord`, `GoalRevision`, `SkillRecord`, `Goa
 - `approve_goal_edit`: flips `proposed` to `approved`, updates current goal fields/revision.
 - `reject_goal_edit`: flips `proposed` to `rejected`, leaves goal unchanged.
 - `delete_goal`: removes goal, revisions, its plans/patches and clears active state when needed.
-- `list_skills`: built-in first, then custom by creation order, and materializes every skill as
+- `list_skills`: built-in first, then custom by creation order, keeping built-ins in memory
+  without writing `.agents/skills`; custom skills are materialized as
   `.agents/skills/<slug>/SKILL.md` (frontmatter `name`/`description` + instructions) so coding
   agents discover project skills automatically. `create_skill`, `update_skill`, `delete_skill`
-  (built-in is immutable) write or remove the managed skill folder; `create_project` writes the
-  builtin skill immediately. Deleting the active skill resets active skill to built-in.
+  (built-in is immutable) write or remove the managed custom skill folder; `create_project`
+  writes no agent files; explicit `materialize_skill` writes only the selected skill. Deleting
+  the active skill resets active skill to built-in.
   Hand-authored `.agents/skills/<slug>/SKILL.md` files are adopted into custom skills on
   `create_project`, `list_skills` and `create_skill`; builtin/`fnscope-` folder slugs are skipped
   and existing files are preserved. fnscope-written skill/goal files carry a hidden
@@ -184,8 +186,8 @@ The additive contract lives in `docs/contract/rust-api.md` §64 and the pack
   built-in default routes while invalid files surface a validation error.
 - Bundled built-in skills now include the local `feature-pipeline` (plus
   `PRD-TRD-FORMAT.md` / `IMPL-FORMAT.md`) and `surgical-change` bodies verbatim and the 14
-  local dependent skills they reference; materialization writes each skill's `SKILL.md`
-  and its companion files.
+  local dependent skills they reference; they resolve in memory on list/read, and explicit
+  materialization writes only the selected skill's `SKILL.md` and companion files.
 - `SkillRecord.archived` plus the hidden `.fnscope-archived` folder marker preserve custom
   skills displaced by replacement/detach; they are hidden from active listing/routing/plan
   validation, inspectable via archived listings/get, and explicitly deletable. Builtins stay

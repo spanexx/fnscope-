@@ -56,6 +56,7 @@ mod session_cleanup;
 mod skill_adoption;
 mod skill_helpers;
 mod skill_lookup;
+mod skill_materialization;
 pub(crate) mod skill_promotions;
 mod skills;
 pub(crate) mod source_control;

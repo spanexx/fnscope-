@@ -138,6 +138,9 @@ fi
 BASE="http://127.0.0.1:${PORT}"
 
 SIM_TMP="$(mktemp -d)"
+FIXTURE_COPY="$SIM_TMP/sample_app"
+cp -R "$REPO_ROOT/tests/fixtures/sample_app" "$FIXTURE_COPY"
+FIXTURE_DIR="$FIXTURE_COPY/src"
 PIDFILE="$SIM_TMP/server.pid"
 SERVER_LOG="$SIM_TMP/server.log"
 MANIFEST="$SIM_TMP/fn-graph.json"

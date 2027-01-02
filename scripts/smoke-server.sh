@@ -17,9 +17,8 @@ cd "$REPO_ROOT"
 
 # Track generated .fnscope directories so cleanup never deletes a pre-existing one.
 FNSCOPE_AT_ROOT=0
-FNSCOPE_AT_FIXTURE=0
 if [[ -e "$REPO_ROOT/.fnscope" ]]; then FNSCOPE_AT_ROOT=1; fi
-if [[ -e "$REPO_ROOT/tests/fixtures/sample_app/.fnscope" ]]; then FNSCOPE_AT_FIXTURE=1; fi
+FIXTURE_COPY="$TMP_DIR/sample_app"
 
 terminate_tree() {
   local parent="$1" depth="$2" child
@@ -54,16 +53,15 @@ stop_server() {
   if [[ "$FNSCOPE_AT_ROOT" -eq 0 ]]; then
     rm -rf "$REPO_ROOT/.fnscope"
   fi
-  if [[ "$FNSCOPE_AT_FIXTURE" -eq 0 ]]; then
-    rm -rf "$REPO_ROOT/tests/fixtures/sample_app/.fnscope"
-  fi
 }
 
 mkdir -p "$TMP_DIR"
+# Open a scratch copy so the tracked fixture never gains .agents or .fnscope files.
+cp -R "$REPO_ROOT/tests/fixtures/sample_app" "$FIXTURE_COPY"
 trap stop_server EXIT
 
 echo "[smoke-server] starting fnscope open on $BASE (log: $LOGFILE)"
-cargo run --quiet -p fnscope -- open "$REPO_ROOT/tests/fixtures/sample_app" \
+cargo run --quiet -p fnscope -- open "$FIXTURE_COPY" \
   --port "$PORT" --host 127.0.0.1 --no-watch --invoke simulate \
   --db "$TMP_DIR/fnscope.db" \
   >"$LOGFILE" 2>&1 &

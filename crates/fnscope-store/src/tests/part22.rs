@@ -74,19 +74,22 @@ fn strategy_manifest_auto_activates_explicit_selection_wins_and_detach_falls_bac
         "team-flow"
     );
 
-    // Bundled built-in skills materialize with their anchor bodies and companions.
-    store.list_skills(&root).expect("materialize builtins");
+    // Listing builtin skills keeps them in memory and writes nothing to disk.
+    store.list_skills(&root).expect("list builtins");
     for skill in fnscope_model::builtin_skills() {
         let slug = fnscope_model::skill_folder_slug(&skill);
         assert!(
-            root.join(".agents")
-                .join("skills")
-                .join(&slug)
-                .join("SKILL.md")
-                .is_file(),
-            "builtin {slug} should materialize SKILL.md"
+            !root.join(".agents").join("skills").join(&slug).exists(),
+            "builtin {slug} must not materialize on list/read"
         );
     }
+
+    // Explicit materialization writes only the selected bundled skill and companions.
+    let materialized = store
+        .materialize_skill(&root, "feature-pipeline")
+        .expect("materialize selected")
+        .expect("feature-pipeline builtin");
+    assert_eq!(materialized.id, "feature-pipeline");
     let pipeline_file = root.join(".agents/skills/feature-pipeline/SKILL.md");
     assert_eq!(
         fs::read(&pipeline_file).expect("pipeline skill file"),
@@ -99,13 +102,8 @@ fn strategy_manifest_auto_activates_explicit_selection_wins_and_detach_falls_bac
     assert!(root
         .join(".agents/skills/feature-pipeline/IMPL-FORMAT.md")
         .is_file());
-    assert!(root.join(".agents/skills/tdd/tests.md").is_file());
-    assert!(root
-        .join(".agents/skills/grill-with-docs/CONTEXT-FORMAT.md")
-        .is_file());
-    assert!(root
-        .join(".agents/skills/agent-notify/references/delivery-poke-format.md")
-        .is_file());
+    assert!(!root.join(".agents/skills/tdd").exists());
+    assert!(!root.join(".agents/skills/builtin-default").exists());
 
     // Explicit selection of another strategy wins over manifest auto-activation.
     let explicit = store

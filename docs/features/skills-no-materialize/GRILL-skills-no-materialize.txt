@@ -1,0 +1,41 @@
+Status: Locked
+Pack: skills-no-materialize
+Date: 2027-01-02
+
+# GRILL - skills list/read must not materialize builtins
+
+Source: GitHub issue #187 (spanexx/fnscope-), correction 7 of the isolated
+surgical cleanup stack.
+
+[agent decision] Listing or reading skills is read-only for built-in skills:
+`list_skills` and `get_skill` never create `.agents/skills`, never write
+`SKILL.md`/companion files and never write `.fnscope-owner` markers. Built-ins
+resolve in memory through `builtin_skill`, `builtin_skills` and
+`effective_skills` for UI and agent callers.
+WHY: Opening the skill list or reading a cookbook dirtied every user project
+with 20 built-in skill folders (52 files, ~131 KB) and polluted the tracked
+`tests/fixtures/sample_app` fixture; read operations must not mutate user
+repositories.
+SOURCE: `crates/fnscope-store/src/store/skills.rs::list_skills/get_skill`
+materialized every builtin on read; issue #187 observed untracked
+`tests/fixtures/sample_app/.agents/skills/`.
+
+[agent decision] Explicit materialization is retained only as a selected-skill
+action (`Store::materialize_skill`) and writes just that skill plus its bundled
+companion files, never all built-ins. Cleanup of already-materialized builtin
+folders is explicit (`Store::cleanup_materialized_builtin_skills`) and removes
+only files whose `.fnscope-owner` digest proves fnscope ownership, preserving
+user-edited or unowned files and user-added companions.
+WHY: Some workflows may still intentionally hand a chosen skill to external
+coding agents, and earlier fnscope versions left owned built-in copies behind;
+cleaning them must never destroy user edits.
+SOURCE: `crates/fnscope-store/src/store/agent_file_ownership.rs`,
+`skill_helpers.rs`, `docs/contract/rust-api.md` skill materialization section.
+
+[agent decision] Browser and test lanes open a scratch copy of
+`tests/fixtures/sample_app`; the tracked fixture must remain clean after
+runs. Contract, feature docs and drift log are updated with the new behavior.
+WHY: Automated verification must not leave generated agent artifacts in
+tracked fixtures.
+SOURCE: `scripts/smoke-server.sh`, `docs/features/*/simulate.sh`,
+`.agents/skills/fnscope-browser-test/SKILL.md`.

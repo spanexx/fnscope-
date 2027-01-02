@@ -66,14 +66,18 @@ Use the worktree path as `<worktree>` and a temp directory outside the repo as
 
    ```bash
    # server-run.sh
+   cp -R <worktree>/tests/fixtures/sample_app <tmp>/sample_app
    cd <worktree>
    echo $$ > <tmp>/server.pid
    export FNSCOPE_NO_OPEN=1
    export FNSCOPE_AI_CONFIG=<tmp>/ai.json
-   exec ./target/debug/fnscope open tests/fixtures/sample_app \
+   exec ./target/debug/fnscope open <tmp>/sample_app \
      --db <tmp>/test.db --host 0.0.0.0 --port 4315 --no-watch \
      > <tmp>/server.log 2>&1
    ```
+
+   Always open a scratch copy of the fixture, never the tracked
+   `tests/fixtures/sample_app`, so test runs leave the fixture tree clean.
 
 4. Start each detached, then verify ports separately (bounded waits, no
    server-and-test in one command):

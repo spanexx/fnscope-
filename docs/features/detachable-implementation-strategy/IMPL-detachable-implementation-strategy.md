@@ -137,8 +137,10 @@ No new UI dependencies.
 ## Rollout
 
 Additive schema 38 migrations; existing projects keep working with the zero-file default
-manifest and builtin/legacy ids. Bundled skills materialize on next list/get; existing
-custom skills untouched until a manifest replacement/detach archives displaced ones.
+manifest and builtin/legacy ids. Bundled skills resolve in memory on list/get without
+disk writes; explicit `materialize_skill` writes only a selected skill and cleanup removes
+only fnscope-owned builtin files; existing custom skills untouched until a manifest
+replacement/detach archives displaced ones.
 Rollback is safe: dropping the manifest or new tables/columns leaves existing data.
 
 ## Risk Notes

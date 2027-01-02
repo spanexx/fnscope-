@@ -63,7 +63,7 @@ fn create_project_adopts_existing_goal_and_skills_without_overwriting_them() {
         fs::read_to_string(root.join(".agents/skills/builtin-default/SKILL.md"))
             .expect("user builtin folder"),
         builtin_owned,
-        "the builtin writer must not overwrite a user-owned folder"
+        "reading builtins must not overwrite a user-owned folder"
     );
 }
 

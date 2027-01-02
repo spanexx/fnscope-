@@ -108,8 +108,8 @@ Status: Implemented (W1-W5); native multi-OS CI matrix remains the release gate
   `ProjectBlueprint::validate` requires only the safe name;
   `POST /api/workspace/create` returns `folder: {name, rootDir}` and creates
   empty folders without `.agents` scaffolding (store creation no longer writes
-  `.agents/skills/builtin-default/SKILL.md`; builtins materialize on skill
-  listing).
+  `.agents/skills/builtin-default/SKILL.md`; builtins resolve in memory and
+  list/read never materialize them).
 - **Goals/skills:** `goal_adoption.rs` / `skill_adoption.rs` reconcile disk on
   reads; mutations write/remove canonical files before SQLite cache updates.
   Builtin code-owned skills remain read-only catalog entries; custom skills and
