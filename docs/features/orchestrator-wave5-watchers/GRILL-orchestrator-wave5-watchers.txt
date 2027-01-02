@@ -1,0 +1,41 @@
+Status: Locked
+Date: 2027-01-02
+Decisions by: agent (delegated by user, 2027-01-02)
+Pack: orchestrator-wave5-watchers
+Scope: Wave 5 watcher cadence and budget enforcement over the Wave 1 work-receipt/cadence ledger.
+
+SOURCE
+User prompt: "wave 5 and 6 go do not stop stack delivery". docs/orchestrator-master-spec.md:83,
+302-332,336 lists the remaining watcher gap: every enabled watcher can trigger a bounded model call
+after each clean final seal until Wave 5 enforces the budget ledger; countdowns remain in-memory
+presence and cadence/token budgets are not tracked globally.
+
+DECISIONS
+
+[agent decision] D1. Enforce a rolling-hour project and global watcher budget plus per-watcher
+cadence before any automatic model turn.
+A: add `watchers/budget.rs` with `WatcherBudgetPolicy` (defaults 20 automatic wakes/project/hour,
+60 global/hour, 30s minimum interval; env overrides `FNSCOPE_WATCHER_MAX_RUNS_PER_HOUR`,
+`FNSCOPE_WATCHER_MIN_INTERVAL_SECS`, `FNSCOPE_WATCHER_GLOBAL_MAX_RUNS_PER_HOUR`, clamped) and
+`check_watcher_budget`. It counts Wave 1 `last_watcher_nudge` work receipts in the last rolling
+hour per project root and globally and checks each watcher's latest receipt age; denial returns
+`watcher-budget` with the exact exceeded limit. `run_watcher_wake` enforces it before acquiring a
+turn lease for automatic wakes; manual "Run check now" and human chat bypass the cap but still
+count as runs.
+WHY: automatic watchers should be bounded by real persisted work, not an in-memory counter; the
+Wave 1 receipt ledger already records nudge/continue wakes per canonical project root.
+SOURCE: docs/orchestrator-master-spec.md:83,302-332; clock_hooks::record_watcher_nudge.
+
+[agent decision] D2. Persist cadence counters and fail closed on budget denial.
+A: allowed wakes increment `watcher.runs` for the project root and global scope; blocked wakes
+increment `watcher.blocked` for both; denied wakes call existing `record_blocked_wake` with key
+`watcher-budget` (visible halt finding, no model turn, no lease). Manual wakes count as allowed
+runs; human chat is not an automatic wake and is not counted.
+WHY: operators can observe watcher spend/denies through the Wave 1 clock snapshot/counter API,
+and a budget deny must produce an explicit visible finding rather than silently skipping.
+SOURCE: docs/orchestrator-master-spec.md:302-314,330-336; store clock cadence counters.
+
+NON-GOALS (Wave 5)
+- No daemon-owned durable countdown table; in-memory presence timers remain.
+- No automatic provider cost accounting beyond watcher run counts; no global token pricing.
+- No new watcher event predicates beyond final seal/manual/chat.

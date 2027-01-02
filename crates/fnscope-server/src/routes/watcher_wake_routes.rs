@@ -211,6 +211,50 @@ pub(crate) async fn run_watcher_wake(
         return Err("the system store is unavailable".to_owned());
     };
     let manual = matches!(&trigger, watchers::WatcherTrigger::Manual);
+    let budget_key = scope
+        .project_root
+        .clone()
+        .unwrap_or_else(|| scope.id.clone());
+    if manual {
+        let _ = watchers::record_watcher_budget(&store, &budget_key, true);
+    } else {
+        let policy = state
+            .watcher_budget
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        match watchers::check_watcher_budget(
+            &store,
+            &budget_key,
+            &profile.id,
+            &policy,
+            chrono::Utc::now(),
+        ) {
+            Ok(watchers::WatcherBudgetDecision::Allowed) => {
+                let _ = watchers::record_watcher_budget(&store, &budget_key, true);
+            }
+            Ok(watchers::WatcherBudgetDecision::Denied {
+                key,
+                title,
+                rationale,
+            }) => {
+                let _ = watchers::record_watcher_budget(&store, &budget_key, false);
+                return record_blocked_watcher_wake(
+                    store,
+                    scope.clone(),
+                    profile.clone(),
+                    key,
+                    title,
+                    rationale,
+                    manual,
+                )
+                .await;
+            }
+            Err(error) => {
+                return Err(format!("watcher budget check failed: {error}"));
+            }
+        }
+    }
     let conversation_owner = watchers::session_owner(&profile.id);
     let lease = match state
         .turns
