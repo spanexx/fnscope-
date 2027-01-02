@@ -28,3 +28,6 @@ Status: verified by Wave 6 implementation gates (2027-01-02).
 - OS screen capture, input injection and accessibility automation are **NOT PRESENT**; this wave
   only delivers the default-deny policy, per-app allow/deny rules, kill switch, audit and HTTP seam.
 - No UI/desktop consent modal or global kill-switch hotkey.
+- CI reliability: reordered `FakeSidecar::shutdown_idle` cleanup before its shutdown counter
+  increment so `production_pool_reaps_after_short_timeout` no longer races directory removal under
+  CI load (observed failing on the first Wave 6 CI run and passing standalone).
