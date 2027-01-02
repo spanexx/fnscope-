@@ -9700,7 +9700,7 @@ test('AI header subtitle and runtime descriptions stay dynamic', () => {
   );
   assert.equal(runtimeHelp('builtin'), "Uses fnscope's local agent loop.");
   assert.match(runtimeHelp('auto'), /Picks OpenCode when it is installed/);
-  assert.match(runtimeHelp('opencode'), /managed OpenCode sidecar/);
+  assert.match(runtimeHelp('opencode'), /system-installed OpenCode sidecar/);
   assert.match(runtimeHelp('custom', 'My Engine'), /My Engine/);
 });
 

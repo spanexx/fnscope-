@@ -12,10 +12,15 @@ and the in-process Tauri desktop app).
 - Saved AI setting `agentRuntime` is `auto` (default), `opencode` or `builtin`.
 - `FNSCOPE_AGENT_RUNTIME=opencode|sidecar` forces OpenCode; `builtin|rust|legacy|off`
   forces the Rust controller; unset defers to the saved preference.
-- `auto` uses OpenCode when an OpenCode binary is discovered, otherwise built-in.
-- Binary discovery order: explicit `FNSCOPE_OPENCODE_BIN`; on Unix
-  `~/.opencode/bin/opencode` then PATH; on Windows `%APPDATA%/npm/opencode.exe` or
-  `opencode.cmd` then PATH. On Unix the Windows npm shim is skipped deliberately.
+- `auto` uses OpenCode when the single system OpenCode binary is discovered, otherwise
+  built-in.
+- Binary discovery order: explicit `FNSCOPE_OPENCODE_BIN`; system `opencode` (or
+  `opencode.exe`/`opencode.cmd` on Windows) on PATH; then standard system locations
+  (`~/.opencode/bin`, `~/.local/bin`, `/usr/local/bin`, `/usr/bin` on Unix;
+  `%APPDATA%/npm` and `%LOCALAPPDATA%/Programs/opencode/bin` on Windows). fnscope never
+  downloads or prefers a managed pinned copy; legacy manager-owned
+  `<engines_dir>/opencode` directories are removed at startup. There is no one-click
+  install route or UI install action.
 - Optional prompt overrides: `FNSCOPE_OPENCODE_MODEL=provider/model` and
   `FNSCOPE_OPENCODE_AGENT` (default `build`).
 
@@ -36,15 +41,33 @@ and the in-process Tauri desktop app).
 - One sidecar process is spawned lazily per project scope (and per watcher key
   `watcher_scope_key(project_scope_id, watcher_id)` = `{project}#watcher:{watcher}`) and
   reused while healthy and its config/turn-env snapshot matches. Its working directory is
-  the project root and its generated `OPENCODE_CONFIG` registers a remote MCP server named
-  `fnscope` pointing at the live fnscope server's scope MCP URL.
-- Startup health requires the OpenCode 1.x `GET /global/health` JSON
-  `{"healthy":true}`. A 200 HTML response (OpenCode v2 SPA fallback) or a 401
-  `UnauthorizedError` fails fast as an incompatible binary instead of polling until the
-  20 s timeout; the error names the pinned version (`1.19.5`), AI Settings install and
-  `FNSCOPE_OPENCODE_BIN`. Startup failures and incompatible-binary exits terminate the
-  process tree (Windows `.cmd` shim descendants included) and use `lastProbe` in the
-  user-facing message when stderr is empty.
+  the project root and its generated v2 `OPENCODE_CONFIG` registers the remote MCP server
+  under `mcp.servers.fnscope` pointing at the live fnscope server's scope MCP URL; CLI
+  mode omits `mcp` entirely.
+- Spawn uses OpenCode's supported embedding mode: `opencode serve --stdio` with a random
+  per-sidecar `OPENCODE_PASSWORD`, stdin kept open for lifetime, and stdout parsed for
+  `{"url":"http://127.0.0.1:<port>"}`. All v2 requests use HTTP Basic auth (username
+  `opencode`). Closing/releasing the sidecar closes stdin for a clean exit, then bounds the
+  wait and kills the process tree (Windows `.cmd` shim descendants included); any startup
+  failure removes the entire per-scope temp directory (config, log, trace).
+- API detection probes `GET /api/info` with Basic auth: a 200 JSON `ServerInfo` selects v2
+  and records its actual `version`; otherwise legacy v1 is accepted via
+  `GET /global/health` `{"healthy":true}`. Unsupported/misconfigured servers (including
+  401/HTML-only responses) fail fast with an actionable compatibility message naming
+  `FNSCOPE_OPENCODE_BIN`, with `lastProbe` used when stderr is empty.
+- Generated config v2 schema sets `automations: false`, a `permissions` ruleset array
+  (`*: allow`, `question: deny`, canonical `shell`/`edit`/`webfetch`/`subagent` rules and one
+  `ask` per mutating fnscope catalog tool; watchers are deny-by-default), `mcp.servers`, and
+  `providers.fnscope` (`package: aisdk:@ai-sdk/openai-compatible`,
+  `settings.{baseURL,apiKey}` with env substitution, model map). v2 sessions configure
+  agent/model via `/api/session/{id}/agent|model`; prompts use `/api/session/{id}/prompt`
+  (`{text}` with fnscope shared guidance prepended because v2 has no `system` field).
+- v2 adapter endpoints: `/api/session` create/get/prompt/message/active/interrupt,
+  `/api/event` SSE, `/api/model` + `/api/provider` catalogs, and
+  `/api/session/{id}/permission/{requestID}/reply` (`{decision,message?}`). v2 messages
+  (structured `content` arrays and tool states) and `{type,data}` events are normalized into
+  the existing `TurnState` translator; legacy v1 `/session/...`, `/event`,
+  `/global/health` and `/permission/{id}/reply` paths remain as fallback.
 - Idle shutdown: every OpenCode turn holds an RAII lease on its sidecar for the whole turn.
   When the last lease is released, the sidecar is shut down after
   `FNSCOPE_OPENCODE_IDLE_SHUTDOWN_SECS` (default `120` seconds; `0` disables idle shutdown;
@@ -65,9 +88,10 @@ and the in-process Tauri desktop app).
   and directory with cascade delete from `assistant_sessions` (schema version 16, which also
   adds the `agent_traces` table).
 - Each OpenCode assistant turn opens the scope, sends project context + request, polls
-  `/session/{id}/message`, `/session/{id}/todo` and `/session/status`, and translates
-  snapshots into existing `AgentEvent` rows (steps, thoughts, tools, observations,
-  interim prose, tasks, final reply, seal).
+  messages/active state (v2 `/api/session/{id}/message`, `/api/session/active`; legacy
+  `/session/{id}/message|todo|status`) and translates snapshots/events into existing
+  `AgentEvent` rows (steps, thoughts, tools, observations, interim prose, tasks, final
+  reply, seal).
 - Cancel checks the shared `CancelToken`, aborts the OpenCode session and seals as
   `cancelled`. Timeout/transport failures seal as `error` with a message.
 - Image attachments are rejected in the OpenCode path for this integration. OpenCode
@@ -92,13 +116,17 @@ and the in-process Tauri desktop app).
 ## UI integration
 
 - `/api/health` returns `assistant.configured` true when either a built-in backend or the
-  OpenCode runtime can answer, plus `assistant.agentRuntime` and `assistant.opencodeAvailable`.
+  OpenCode runtime can answer, plus `assistant.agentRuntime`, `assistant.opencodeAvailable`
+  and `assistant.opencodeVersion`.
 - `/api/ai/settings` returns `agentRuntime` (effective), `agentRuntimePreference`,
   `opencodeAvailable`, `opencodeBinary` and `opencodeReason`; PUT/DELETE save/reset the
-  preference and reload the manager live without restarting the server.
+  preference and reload the manager live without restarting the server. Engine descriptors
+  expose the detected system binary path and actual version (`EngineDescriptor.version`).
 - AI Settings dialog includes an Assistant runtime selector (Auto / OpenCode / Built-in)
-  and an availability/active-runtime line; its Save sends the preference.
-- The assistant panel header shows an `OpenCode` or `Built-in` pill from health.
+  and an availability/active-runtime line showing the detected system binary path and actual
+  OpenCode version; there is no pinned-engine install action. Its Save sends the preference.
+- The assistant panel header shows an `OpenCode` or `Built-in` pill from health and the
+  engine version label.
 
 ## Verification
 

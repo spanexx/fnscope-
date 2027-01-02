@@ -1,24 +1,14 @@
 import React from 'react';
-import { AlertCircle, Bot, CheckCircle2, Loader2, PlugZap } from 'lucide-react';
-import Button from '../components/Button';
+import { AlertCircle, Bot, CheckCircle2 } from 'lucide-react';
 import type { CuratedAgentEngine } from '../types/index';
 
 export interface AgentsTabProps {
   entries: readonly CuratedAgentEngine[];
   opencodeMissing: boolean;
-  busy: boolean;
-  installing: boolean;
-  onInstallOpencode: () => void;
 }
 
-/** Agents tab: installed/curated engine catalog and the one-click OpenCode installer. */
-export default function AgentsTab({
-  entries,
-  opencodeMissing,
-  busy,
-  installing,
-  onInstallOpencode,
-}: AgentsTabProps) {
+/** Agents tab: installed/curated engine catalog without a managed OpenCode installer. */
+export default function AgentsTab({ entries, opencodeMissing }: AgentsTabProps) {
   return (
     <div className="space-y-3">
       {opencodeMissing ? (
@@ -26,26 +16,13 @@ export default function AgentsTab({
           <div className="flex items-start gap-2.5">
             <Bot className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
             <div>
-              <p className="text-[12.5px] font-medium text-ink">OpenCode is not installed</p>
+              <p className="text-[12.5px] font-medium text-ink">System OpenCode is not on PATH</p>
               <p className="mt-0.5 text-[11.5px] text-muted">
-                Install the managed OpenCode sidecar for native streaming, approvals and UI tools.
+                Install OpenCode with your package manager or set FNSCOPE_OPENCODE_BIN to the
+                existing system binary. fnscope does not download a managed OpenCode copy.
               </p>
             </div>
           </div>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={busy}
-            onClick={onInstallOpencode}
-          >
-            {installing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            {installing ? 'Installing…' : 'Install OpenCode'}
-          </Button>
         </div>
       ) : null}
 

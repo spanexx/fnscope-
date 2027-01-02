@@ -205,6 +205,9 @@ pub(super) fn step_finish_error(reason: &str, part: &Value) -> Option<String> {
         "length" => {
             Some("OpenCode stopped the response at the token limit (truncated output).".to_owned())
         }
+        "content-filter" => {
+            Some("OpenCode stopped the response due to a content filter.".to_owned())
+        }
         "unknown" => Some("OpenCode ended the step for an unknown reason.".to_owned()),
         other => Some(format!(
             "OpenCode ended the step with unexpected reason `{other}`."

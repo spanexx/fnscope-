@@ -220,53 +220,6 @@ pub(crate) async fn agent_ab(
     }
 }
 
-/// Optional body for the one-click engine installer.
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AgentEngineInstallRequest {
-    /// Engine id to install; currently only `opencode`.
-    #[serde(default)]
-    pub(crate) engine: Option<String>,
-}
-
-/// POST /api/agent/engines/opencode/install - provision the pinned OpenCode binary.
-pub(crate) async fn agent_engine_install(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<AgentEngineInstallRequest>,
-) -> Response {
-    if let Some(engine) = request
-        .engine
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        if engine != "opencode" {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                format!("unknown installable engine: {engine}"),
-            );
-        }
-    }
-    let engines_dir = state.engines.engines_dir().to_path_buf();
-    let installed =
-        tokio::task::spawn_blocking(move || agent::opencode::install_opencode(&engines_dir)).await;
-    match installed {
-        Ok(Ok(path)) => {
-            state.opencode.register_binary(path);
-            state.engines.refresh_manifests();
-            Json(state.engines.list()).into_response()
-        }
-        Ok(Err(error)) => error_response(
-            StatusCode::BAD_GATEWAY,
-            format!("could not install OpenCode: {error}"),
-        ),
-        Err(error) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("OpenCode install task failed: {error}"),
-        ),
-    }
-}
-
 /// GET /api/scopes/{id}/assistant/engine - active engine + mapped external session ids.
 pub(crate) async fn scoped_assistant_engine(
     State(state): State<Arc<AppState>>,

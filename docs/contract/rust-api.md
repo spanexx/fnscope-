@@ -4887,3 +4887,49 @@ Additive worker execution and tool surface; schema stays 42.
   wait row. Payload: `{ sessionId, session, status, timedOut, active, latestReply, replyCount }`.
 - Not present in Wave 7: git worktree/branch locks or automatic worktrees, durable worker wait
   rows, and cross-turn parent wake routing.
+
+## 75. System OpenCode and v2 API adapter (2027-01-02, additive)
+
+The OpenCode runtime uses one system-installed `opencode` binary and detects its API instead
+of pinning a version. `FnGraph`, `InvokeRequest`, `InvokeResponse`, `Assistant*` HTTP schemas
+and existing OpenCode `engine_sessions` keys are unchanged.
+
+- Binary discovery order: `FNSCOPE_OPENCODE_BIN`; `opencode` (or `opencode.exe` /
+  `opencode.cmd` on Windows) on `PATH`; then standard system locations (`~/.opencode/bin`,
+  `~/.local/bin`, `/usr/local/bin`, `/usr/bin` on Unix; `%APPDATA%/npm` and
+  `%LOCALAPPDATA%/Programs/opencode/bin` on Windows). No fnscope-managed pinned copy is
+  downloaded, preferred or registered; `cleanup_manager_owned_engines(engines_dir)` removes
+  only the legacy manager-owned `<engines_dir>/opencode` subtree. The routes
+  `POST /api/agent/engines/opencode/install` and installer functions are removed.
+- Spawn: every sidecar uses `opencode serve --stdio` with `OPENCODE_PASSWORD` set to a
+  random per-sidecar password and stdin kept open. The server prints
+  `{"url":"http://127.0.0.1:<port>"}` on stdout; the process tree is terminated on release
+  or startup failure (closing stdin first for a clean exit, then bounded wait + tree kill)
+  and the entire per-scope temp directory is removed on any spawn/health failure.
+- Auth/API detection: `/api/info` is probed with HTTP Basic auth (username `opencode`,
+  password from `OPENCODE_PASSWORD`). A 200 JSON `ServerInfo` selects v2 and records its
+  actual `version`; `ApiVersion::V1` remains a legacy fallback via `/global/health`.
+  Unsupported responses fail with an actionable compatibility message naming
+  `FNSCOPE_OPENCODE_BIN`. `OpencodeStatus` gains `version: Option<String>`; engine
+  descriptors expose that version and `/api/health` adds additive
+  `assistant.opencodeVersion`.
+- v2 endpoints: `POST/GET /api/session`, `GET /api/session/{id}`,
+  `POST /api/session/{id}/agent|model`, `POST /api/session/{id}/prompt`,
+  `GET /api/session/{id}/message` (cursor-paged), `GET /api/session/active`,
+  `POST /api/session/{id}/interrupt`, `POST /api/session/{id}/permission/{requestID}/reply`
+  (`{decision,message?}`), `GET /api/event`, `GET /api/provider` and `GET /api/model`.
+  v2 `{info,parts}`-less messages and `{type,data}` events are normalized into the existing
+  `TurnState` translator input; `prompt` has no `system` field so fnscope prepends its shared
+  guidance to the text. Legacy v1 `/global/health`, `/session/...`, `/event` and
+  `/permission/{id}/reply` paths remain supported as fallback.
+- Generated config v2 schema: `automations: false`, `permissions` ruleset array
+  (`{action,resource,effect}` with canonical actions `shell`/`edit`/`webfetch`/`subagent` and
+  one `ask` rule per mutating catalog tool), `mcp.servers.fnscope` remote server (omitted in
+  `cli` mode), and `providers.fnscope` with
+  `package: "aisdk:@ai-sdk/openai-compatible"`, `settings.{baseURL,apiKey}` (env
+  substitution) and `model: "fnscope/<model>"`.
+- UI/status: AI Settings shows the detected system binary path and actual version (from the
+  engine descriptor/`opencodeVersion`) and has no pinned-engine install action; the Agent
+  catalog marks OpenCode `installKind: "system"`.
+- Origin/drift: feature pack `docs/features/opencode-sidecar` updated; drift entry D-161
+  records the resolution.

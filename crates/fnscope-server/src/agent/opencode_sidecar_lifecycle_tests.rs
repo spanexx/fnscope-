@@ -1,3 +1,4 @@
+use super::opencode_v2::ApiVersion;
 use super::*;
 use std::sync::atomic::AtomicUsize;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,6 +46,9 @@ fn sidecar_for(dir: PathBuf, child: Child) -> Sidecar {
         directory: dir,
         config_json: "{}".to_owned(),
         turn_env: String::new(),
+        api_version: ApiVersion::V1,
+        auth_header: None,
+        server_version: None,
         dir_cleanup: AtomicBool::new(true),
     }
 }

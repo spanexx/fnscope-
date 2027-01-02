@@ -104,7 +104,7 @@ export function runtimeHelp(runtimeId: string | null | undefined, engineName?: s
   const id = (runtimeId ?? '').trim();
   if (id === 'builtin') return "Uses fnscope's local agent loop.";
   if (id === 'opencode') {
-    return 'Uses the managed OpenCode sidecar for native streaming, approvals and UI tools.';
+    return 'Uses the system-installed OpenCode sidecar for native streaming, approvals and UI tools.';
   }
   if (id === '' || id === 'auto') {
     return 'Picks OpenCode when it is installed and available, otherwise Built-in.';

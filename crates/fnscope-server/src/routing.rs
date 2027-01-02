@@ -19,10 +19,6 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/agent/engines", get(agent_engines))
         .route("/api/agent/catalog", get(agent_catalog))
         .route("/api/agent/ab", post(agent_ab))
-        .route(
-            "/api/agent/engines/opencode/install",
-            post(agent_engine_install),
-        )
         .route("/api/workspace/refresh", post(refresh_workspace))
         .route("/api/workspace/open", post(open_workspace))
         .route("/api/workspace/create", post(create_workspace))

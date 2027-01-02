@@ -39,8 +39,9 @@ grep -q '"/api/scopes/{id}/assistant/engine"' crates/fnscope-server/src/lib.rs
 grep -q 'fn shutdown_all' crates/fnscope-server/src/agent/opencode.rs
 grep -q 'fn prune_stale' crates/fnscope-server/src/agent/opencode.rs
 grep -q 'fn cleanup_project' crates/fnscope-server/src/agent/engine.rs
-grep -q 'fn install_opencode' crates/fnscope-server/src/agent/opencode.rs
-grep -q '/api/agent/engines/opencode/install' crates/fnscope-server/src/lib.rs
+grep -q 'fn cleanup_manager_owned_engines' crates/fnscope-server/src/agent/opencode.rs
+grep -q 'serve --stdio' crates/fnscope-server/src/agent/opencode_health.rs
+! grep -q '/api/agent/engines/opencode/install' crates/fnscope-server/src/routing.rs
 printf 'SURFACE_WIRING_OK\n'
 
 step "8. Culture gate"

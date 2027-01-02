@@ -31,7 +31,7 @@ pub struct CuratedEngine {
     /// Optional npm package hint for external CLIs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
-    /// `pinned-tarball` (managed one-click) or `external-adapter` (requires wrapper).
+    /// `system` (system-installed binary) or `external-adapter` (requires wrapper).
     pub install_kind: String,
     /// Human installation/setup guidance.
     pub install_hint: String,
@@ -112,12 +112,12 @@ pub(super) const CURATED: [CatalogSpec; 4] = [
     CatalogSpec {
         id: "opencode",
         name: "OpenCode",
-        description: "Detachable coding agent sidecar managed by fnscope, with SSE streaming, approvals and UI tools.",
+        description: "System-installed OpenCode sidecar with v2 API streaming, approvals and UI tools.",
         source: "opencode",
         command: "opencode",
         package: None,
-        install_kind: "pinned-tarball",
-        install_hint: "One-click install provisions the pinned OpenCode 1.19.5 binary.",
+        install_kind: "system",
+        install_hint: "Install OpenCode with your package manager and ensure `opencode` is on PATH, or set FNSCOPE_OPENCODE_BIN.",
     },
     CatalogSpec {
         id: "codex",

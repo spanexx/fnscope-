@@ -34,10 +34,10 @@ attribute child events without a second event type.
 SOURCE: contract §29-§30 StreamEvent shape.
 
 [agent decision] Child sessions are discovered from the task tool, not a children API
-WHY: The pinned OpenCode binary is 1.19.5 and its child-session endpoint differs
-between 1.x and v2. The `task` tool part carries state.metadata.sessionId when the
-child starts, and every child event already arrives on the same sidecar /event stream.
-The adapter registers that id, forwards matching frames tagged as subagent, and
+WHY: The system OpenCode v2 child-session endpoint differs from legacy v1 (v2 events
+carry sessionID on /api/event). The `task` tool part carries state.metadata.sessionId
+when the child starts, and every child event already arrives on the same sidecar event
+stream. The adapter registers that id, forwards matching frames tagged as subagent, and
 reconciles its messages through the same message route as the main session.
 SOURCE: grounding (opencode.rs task part parsing; DB session.parent_id).
 

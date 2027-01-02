@@ -5,6 +5,11 @@
 //! It reuses the existing `AgentEvent` store/broadcast stream so the browser drawer
 //! and exports keep working unchanged.
 
+use self::opencode_config::{opencode_config_json, opencode_watcher_config_json, v2_prompt_body};
+use self::opencode_v2::{
+    basic_auth_header, generate_sidecar_password, normalize_version, ApiVersion,
+};
+use self::opencode_v2_events::V2EventNormalizer;
 use super::opencode_errors::{
     message_error_message, resolve_turn_outcome, session_error_message, sidecar_exited_error,
     step_finish_error, step_reason_is_terminal, timeout_error,
@@ -30,8 +35,8 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,8 +54,6 @@ pub const OPENCODE_MODEL_ENV: &str = "FNSCOPE_OPENCODE_MODEL";
 pub const OPENCODE_AGENT_ENV: &str = "FNSCOPE_OPENCODE_AGENT";
 /// Optional override for the tool interface (`mcp`, `cli`, `both` or `code`).
 pub const OPENCODE_TOOL_MODE_ENV: &str = "FNSCOPE_OPENCODE_TOOL_MODE";
-/// Pinned OpenCode release provisioned by one-click install and bundled discovery.
-pub const OPENCODE_PINNED_VERSION: &str = "1.19.5";
 /// Temp root holding per-scope OpenCode sidecar configs, logs and traces.
 const SIDECAR_TEMP_DIR: &str = "fnscope-opencode";
 /// Upper bound for one OpenCode turn.
@@ -141,11 +144,11 @@ impl OpencodeSettings {
     }
 }
 
-/// Finds an OpenCode binary suitable for the current host.
+/// Finds the single system-installed OpenCode binary for the current host.
 ///
-/// Order: a previously installed/registered binary; a sibling binary bundled
-/// next to the fnscope executable; `FNSCOPE_OPENCODE_BIN`; the user's native
-/// `~/.opencode/bin`; then PATH (Windows npm shim skipped on Unix).
+/// Order: `FNSCOPE_OPENCODE_BIN`; system `opencode` on PATH; then standard
+/// per-user/system install locations. fnscope never downloads or prefers its
+/// own managed copy.
 fn resolve_opencode_binary() -> Option<PathBuf> {
     let explicit = env::var(OPENCODE_BIN_ENV)
         .ok()
@@ -155,33 +158,48 @@ fn resolve_opencode_binary() -> Option<PathBuf> {
     if explicit.is_some() {
         return explicit;
     }
-    if let Some(sibling) = bundled_sibling_binary() {
-        return Some(sibling);
+    let path_names: &[&str] = if cfg!(windows) {
+        &["opencode.exe", "opencode.cmd", "opencode"]
+    } else {
+        &["opencode"]
+    };
+    for name in path_names {
+        if let Some(found) = find_in_path(name) {
+            return Some(found);
+        }
     }
     if cfg!(unix) {
-        if let Ok(home) = env::var("HOME") {
-            let native = PathBuf::from(home).join(".opencode/bin/opencode");
-            if native.is_file() {
-                return Some(native);
+        let home = env::var("HOME").ok().map(PathBuf::from);
+        let candidates = [
+            home.as_ref()
+                .map(|home| home.join(".opencode/bin/opencode")),
+            home.as_ref().map(|home| home.join(".local/bin/opencode")),
+            Some(PathBuf::from("/usr/local/bin/opencode")),
+            Some(PathBuf::from("/usr/bin/opencode")),
+        ];
+        for candidate in candidates.into_iter().flatten() {
+            if candidate.is_file() {
+                return Some(candidate);
             }
-        }
-        if let Some(found) = find_in_path("opencode") {
-            return Some(found);
         }
         return None;
     }
+    let mut candidates = Vec::new();
     if let Ok(appdata) = env::var("APPDATA") {
-        for candidate in ["opencode.exe", "opencode.cmd"] {
-            let path = PathBuf::from(&appdata).join("npm").join(candidate);
-            if path.is_file() {
-                return Some(path);
-            }
+        for name in ["opencode.cmd", "opencode.exe"] {
+            candidates.push(PathBuf::from(&appdata).join("npm").join(name));
         }
     }
-    if let Some(found) = find_in_path("opencode.exe").or_else(|| find_in_path("opencode.cmd")) {
-        return Some(found);
+    if let Ok(local) = env::var("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(&local)
+                .join("Programs")
+                .join("opencode")
+                .join("bin")
+                .join("opencode.exe"),
+        );
     }
-    None
+    candidates.into_iter().find(|path| path.is_file())
 }
 
 /// Resolves the fnscope executable CLI mode runs: a sibling of this executable
@@ -214,15 +232,6 @@ pub fn fnscope_cli_status() -> (bool, String, Option<String>) {
     }
 }
 
-/// Executable name for an OpenCode binary on this platform.
-fn opencode_exe_name() -> &'static str {
-    if cfg!(windows) {
-        "opencode.exe"
-    } else {
-        "opencode"
-    }
-}
-
 /// Joins one directory ahead of an existing PATH-style value.
 fn prepend_path(existing: Option<&std::ffi::OsStr>, dir: &Path) -> Option<std::ffi::OsString> {
     let existing = existing.unwrap_or_default();
@@ -234,22 +243,16 @@ fn prepend_to_path(dir: &Path) -> Option<std::ffi::OsString> {
     prepend_path(env::var_os("PATH").as_deref(), dir)
 }
 
-/// Finds an OpenCode binary shipped next to the running fnscope executable.
-fn bundled_sibling_binary() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let candidate = dir.join(opencode_exe_name());
-    candidate.is_file().then_some(candidate)
-}
-
-/// Per-user engine install directory for the pinned OpenCode version.
-pub fn opencode_install_dir(engines_dir: &Path) -> PathBuf {
-    engines_dir.join("opencode").join(OPENCODE_PINNED_VERSION)
-}
-
-/// Path of the one-click-installed OpenCode executable inside `engines_dir`.
-pub fn installed_opencode_path(engines_dir: &Path) -> PathBuf {
-    opencode_install_dir(engines_dir).join(opencode_exe_name())
+/// Removes the legacy fnscope-managed pinned engine directory under `engines_dir`.
+///
+/// Only the manager-owned `engines/opencode` subtree is touched; user binaries
+/// elsewhere on the machine and external adapter manifests beside it stay intact.
+pub fn cleanup_manager_owned_engines(engines_dir: &Path) -> bool {
+    let owned = engines_dir.join("opencode");
+    if !owned.is_dir() {
+        return false;
+    }
+    fs::remove_dir_all(owned).is_ok()
 }
 
 /// Searches PATH for one executable file.
@@ -290,8 +293,30 @@ impl OpencodeProvider {
     }
 }
 
+/// Closes the child's stdin and waits briefly for a clean embedded-server exit.
+fn close_stdin_and_wait(child: &mut Child) {
+    let had_stdin = child.stdin.is_some();
+    if let Some(stdin) = child.stdin.take() {
+        drop(stdin);
+    }
+    if !had_stdin {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => return,
+        }
+    }
+}
+
 /// Kills a child process and its whole tree (Windows cmd shims spawn grandchildren).
 fn kill_process_tree(child: &mut Child) {
+    if let Some(stdin) = child.stdin.take() {
+        drop(stdin);
+    }
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
@@ -322,6 +347,12 @@ struct Sidecar {
     /// Tool/agent environment snapshot; a plan or access change respawns so the
     /// CLI shell never reads a stale turn policy.
     turn_env: String,
+    /// Detected sidecar API surface (`/api/info` v2 or legacy v1).
+    api_version: ApiVersion,
+    /// Basic auth header for v2 requests; `None` for legacy v1.
+    auth_header: Option<String>,
+    /// Version reported by `/api/info` for v2 sidecars.
+    server_version: Option<String>,
     /// False once a replacement sidecar owns the shared temp directory path.
     dir_cleanup: AtomicBool,
 }
@@ -335,9 +366,10 @@ impl Sidecar {
             .unwrap_or(false)
     }
 
-    /// Stops the sidecar process tree without touching its temp directory.
+    /// Stops the sidecar cleanly (closes stdin) then kills its tree if still alive.
     fn terminate(&self) {
         if let Ok(mut child) = self.child.lock() {
+            close_stdin_and_wait(&mut child);
             kill_process_tree(&mut child);
         }
     }
@@ -373,123 +405,6 @@ impl Drop for Sidecar {
     }
 }
 
-/// Returns the npm platform package name for the running host.
-fn opencode_npm_package() -> Option<String> {
-    let package = match (env::consts::OS, env::consts::ARCH) {
-        ("windows", "x86_64") => "opencode-windows-x64",
-        ("windows", "aarch64") => "opencode-windows-arm64",
-        ("linux", "x86_64") => "opencode-linux-x64",
-        ("linux", "aarch64") => "opencode-linux-arm64",
-        ("macos", "aarch64") => "opencode-darwin-arm64",
-        ("macos", "x86_64") => "opencode-darwin-x64",
-        _ => return None,
-    };
-    Some(package.to_owned())
-}
-
-/// One-click provisioning source: pinned npm tarball, or `FNSCOPE_OPENCODE_TARBALL` override.
-fn opencode_tarball_source(version: &str) -> anyhow::Result<String> {
-    if let Ok(override_source) = env::var("FNSCOPE_OPENCODE_TARBALL") {
-        let trimmed = override_source.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_owned());
-        }
-    }
-    let package = opencode_npm_package()
-        .ok_or_else(|| anyhow::anyhow!("no pinned OpenCode package for this platform"))?;
-    Ok(format!(
-        "https://registry.npmjs.org/{package}/-/{package}-{version}.tgz"
-    ))
-}
-
-/// Extracts the OpenCode executable bytes from a gzipped npm tarball.
-fn extract_opencode_from_tar_gz(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
-    use flate2::read::GzDecoder;
-    let mut tar = Vec::new();
-    GzDecoder::new(bytes).read_to_end(&mut tar)?;
-    let mut offset = 0usize;
-    while offset + 512 <= tar.len() {
-        let header = &tar[offset..offset + 512];
-        if header.iter().all(|byte| *byte == 0) {
-            break;
-        }
-        let name = String::from_utf8_lossy(&header[..100])
-            .trim_matches(|ch| ch == '\0' || ch == ' ')
-            .to_owned();
-        let prefix = String::from_utf8_lossy(&header[345..500])
-            .trim_matches(|ch| ch == '\0' || ch == ' ')
-            .to_owned();
-        let full_name = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let size_text = String::from_utf8_lossy(&header[124..136])
-            .trim_matches(|ch| ch == '\0' || ch == ' ')
-            .to_owned();
-        let size = usize::from_str_radix(size_text.trim_start_matches('0'), 8).unwrap_or(0);
-        let type_flag = header[156];
-        let data_start = offset + 512;
-        let data_end = data_start.saturating_add(size).min(tar.len());
-        let is_binary =
-            full_name.ends_with("bin/opencode") || full_name.ends_with("bin/opencode.exe");
-        if (type_flag == b'0' || type_flag == 0) && is_binary && data_end > data_start {
-            return Ok(tar[data_start..data_end].to_vec());
-        }
-        offset = data_start + size.div_ceil(512) * 512;
-    }
-    anyhow::bail!("OpenCode executable was not found inside the downloaded archive")
-}
-
-/// Downloads and installs a pinned OpenCode binary into `engines_dir`.
-pub fn install_opencode_into(engines_dir: &Path, version: &str) -> anyhow::Result<PathBuf> {
-    let source = opencode_tarball_source(version)?;
-    let archive = if source.starts_with("http://") || source.starts_with("https://") {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(180)))
-            .http_status_as_error(false)
-            .build();
-        let agent = ureq::Agent::new_with_config(agent);
-        let mut response = agent.get(&source).call().map_err(|error| {
-            anyhow::anyhow!("could not download OpenCode from {source}: {error}")
-        })?;
-        let status = response.status().as_u16();
-        if status != 200 {
-            anyhow::bail!("OpenCode download failed (HTTP {status}) from {source}");
-        }
-        let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .read_to_end(&mut bytes)
-            .map_err(|error| anyhow::anyhow!("could not read OpenCode download: {error}"))?;
-        bytes
-    } else {
-        fs::read(&source)
-            .map_err(|error| anyhow::anyhow!("could not read OpenCode archive {source}: {error}"))?
-    };
-    let binary = extract_opencode_from_tar_gz(&archive)?;
-    let directory = opencode_install_dir(engines_dir);
-    fs::create_dir_all(&directory)?;
-    let target = directory.join(opencode_exe_name());
-    let partial = directory.join(".opencode.part");
-    fs::write(&partial, &binary)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(&partial)?.permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&partial, permissions)?;
-    }
-    fs::rename(&partial, &target)?;
-    Ok(target)
-}
-
-/// One-click installer entry point for the pinned OpenCode release.
-pub fn install_opencode(engines_dir: &Path) -> anyhow::Result<PathBuf> {
-    install_opencode_into(engines_dir, OPENCODE_PINNED_VERSION)
-}
-
 /// Runtime snapshot exposed to health and AI settings so the UI can show the truth.
 #[derive(Clone, Debug)]
 pub struct OpencodeStatus {
@@ -503,6 +418,8 @@ pub struct OpencodeStatus {
     pub env_forced: bool,
     /// Display path of the discovered binary.
     pub binary: String,
+    /// Actual version reported by the binary or `/api/info`, when known.
+    pub version: Option<String>,
     /// Why OpenCode is unavailable, when it is.
     pub reason: Option<String>,
 }
@@ -516,10 +433,8 @@ pub struct OpencodeManager {
     /// Leased sidecar pool with the configured idle-shutdown policy.
     lifecycle: SidecarPool<Sidecar>,
     active_traces: Mutex<HashMap<String, Arc<Tracer>>>,
-    /// Binary installed by the one-click installer or loaded from the engines dir.
-    installed_binary: Mutex<Option<PathBuf>>,
-    /// Per-user engines directory scanned for an installed OpenCode binary.
-    engine_dir: Mutex<Option<PathBuf>>,
+    /// Detected system binary version, keyed by binary path.
+    binary_version: Mutex<Option<(PathBuf, String)>>,
     /// Last `/provider` catalog fetched from a live sidecar (models + variants).
     provider_catalog: Mutex<Option<Value>>,
     /// Cached `opencode models --verbose` catalog and the instant it was fetched.
@@ -535,74 +450,76 @@ impl OpencodeManager {
             tool_mode: Mutex::new(crate::ai_settings::DEFAULT_TOOL_MODE.to_owned()),
             lifecycle: SidecarPool::from_env(),
             active_traces: Mutex::new(HashMap::new()),
-            installed_binary: Mutex::new(None),
-            engine_dir: Mutex::new(None),
+            binary_version: Mutex::new(None),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         }
     }
 
-    /// Registers the per-user engines directory and adopts an installed binary there.
+    /// Removes legacy fnscope-managed pinned engine directories; system OpenCode only.
     pub fn set_engine_dir(&self, engines_dir: &Path) {
-        *self
-            .engine_dir
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engines_dir.to_path_buf());
-        let installed = installed_opencode_path(engines_dir);
-        if installed.is_file() {
-            self.register_binary(installed);
-        }
-    }
-
-    /// Registers an installed/bundled binary so status and turns use it immediately.
-    pub fn register_binary(&self, path: PathBuf) {
-        *self
-            .installed_binary
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+        let _ = cleanup_manager_owned_engines(engines_dir);
         *self
             .cli_catalog
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
-    /// True when some usable OpenCode binary (registered or discovered) exists.
+    /// True when a system-installed OpenCode binary was discovered.
     pub fn binary_available(&self) -> bool {
-        self.installed_binary
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
-            || self.settings.available
+        self.settings.available
     }
 
-    /// Display path of the active OpenCode binary.
+    /// Display path of the active system OpenCode binary.
     pub fn binary_display(&self) -> String {
-        if let Some(path) = self
-            .installed_binary
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-        {
-            return path.to_string_lossy().into_owned();
-        }
         self.settings.opencode_bin.to_string_lossy().into_owned()
     }
 
     /// Resolved binary path for spawning a sidecar.
     fn binary_path(&self) -> anyhow::Result<PathBuf> {
-        if let Some(path) = self
-            .installed_binary
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .cloned()
-        {
-            return Ok(path);
-        }
         if self.settings.available {
             return Ok(self.settings.opencode_bin.clone());
         }
-        anyhow::bail!("OpenCode binary was not found; install OpenCode or set {OPENCODE_BIN_ENV}")
+        anyhow::bail!(
+            "OpenCode binary was not found on PATH; install OpenCode with your package manager or set {OPENCODE_BIN_ENV}"
+        )
+    }
+
+    /// Records the version reported by `/api/info` for the active binary.
+    fn record_version(&self, version: &str) {
+        let normalized = normalize_version(version);
+        if normalized.is_empty() {
+            return;
+        }
+        *self
+            .binary_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((self.settings.opencode_bin.clone(), normalized));
+    }
+
+    /// Returns the system binary's version, probing `--version` once and caching it.
+    pub fn detected_version(&self) -> Option<String> {
+        if !self.settings.available {
+            return None;
+        }
+        if let Some((path, version)) = self
+            .binary_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            if path == &self.settings.opencode_bin {
+                return Some(version.clone());
+            }
+        }
+        let version = health::binary_version(&self.settings.opencode_bin)?;
+        *self
+            .binary_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((self.settings.opencode_bin.clone(), version.clone()));
+        Some(version)
     }
 
     /// Returns the tracer of the live OpenCode turn for one project scope, if any.
@@ -706,10 +623,9 @@ impl OpencodeManager {
         let runtime = self.effective_runtime().to_owned();
         let available = self.binary_available();
         let reason = if !available {
-            Some(
-                "OpenCode binary was not found; install OpenCode or set FNSCOPE_OPENCODE_BIN"
-                    .to_owned(),
-            )
+            Some(format!(
+                "OpenCode binary was not found on PATH; install OpenCode with your package manager or set {OPENCODE_BIN_ENV}"
+            ))
         } else if self.settings.env_override.is_some() {
             Some(format!("runtime forced by {RUNTIME_ENV}"))
         } else {
@@ -721,6 +637,7 @@ impl OpencodeManager {
             available,
             env_forced: self.settings.env_override.is_some(),
             binary: self.binary_display(),
+            version: available.then(|| self.detected_version()).flatten(),
             reason,
         }
     }
@@ -838,6 +755,9 @@ impl OpencodeManager {
                 )
             },
         )?;
+        if let Some(version) = lease.server_version.as_deref() {
+            self.record_version(version);
+        }
         if let Some(tracer) = tracer.as_deref().filter(|_| lease.reused()) {
             tracer.record(
                 "sidecar.reuse",
@@ -968,152 +888,14 @@ fn trace_log_path(project_scope_id: &str) -> PathBuf {
         .join("fnscope-trace.log")
 }
 
-/// Picks a free loopback port for a new sidecar process.
-fn free_port() -> anyhow::Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
-}
-
 #[path = "opencode_permissions.rs"]
 mod opencode_permissions;
+#[cfg(test)]
+use opencode_config::{opencode_config_value, opencode_watcher_config_value};
+#[cfg(test)]
 use opencode_permissions::{opencode_permission_config, opencode_watcher_permission_config};
 
-/// Builds the generated per-scope OpenCode config JSON.
-///
-/// CLI mode omits `mcp.fnscope` entirely so no fnscope tool schema is advertised
-/// and no MCP server starts; MCP, Both and Code Mode keep the bridge enabled
-/// (Code Mode narrows what that endpoint advertises, not whether it exists).
-fn opencode_config_value(
-    project_scope_id: &str,
-    mcp_base_url: &str,
-    provider: Option<&OpencodeProvider>,
-    tool_mode: &str,
-) -> Value {
-    opencode_config_with(
-        project_scope_id,
-        mcp_base_url,
-        provider,
-        tool_mode,
-        opencode_permission_config(tool_mode),
-        None,
-    )
-}
-
-/// Builds the isolated deny-by-default config for one watcher sidecar.
-fn opencode_watcher_config_value(
-    project_scope_id: &str,
-    mcp_base_url: &str,
-    provider: Option<&OpencodeProvider>,
-    tool_mode: &str,
-    allowed_tools: &[String],
-    watcher_id: &str,
-) -> Value {
-    opencode_config_with(
-        project_scope_id,
-        mcp_base_url,
-        provider,
-        tool_mode,
-        opencode_watcher_permission_config(tool_mode, allowed_tools),
-        Some(watcher_id),
-    )
-}
-
-/// Shared builder for main and watcher OpenCode configs.
-fn opencode_config_with(
-    project_scope_id: &str,
-    mcp_base_url: &str,
-    provider: Option<&OpencodeProvider>,
-    tool_mode: &str,
-    permission: Value,
-    watcher_id: Option<&str>,
-) -> Value {
-    let mut mcp_url = format!(
-        "{}/api/scopes/{}/agent/mcp",
-        mcp_base_url.trim_end_matches('/'),
-        project_scope_id
-    );
-    if let Some(watcher_id) = watcher_id {
-        mcp_url.push_str("?watcher=");
-        mcp_url.push_str(watcher_id.trim());
-    }
-    let mut config = json!({
-        "$schema": "https://opencode.ai/config.json",
-        "permission": permission,
-    });
-    if tool_mode != "cli" {
-        config["mcp"] = json!({
-            "fnscope": {
-                "type": "remote",
-                "url": mcp_url,
-                "enabled": true
-            }
-        });
-    }
-    if let Some(provider) = provider.filter(|provider| {
-        provider.native_model().is_none()
-            && !provider.base_url.trim().is_empty()
-            && !provider.model.trim().is_empty()
-    }) {
-        let mut options = json!({ "baseURL": provider.base_url.trim() });
-        if provider
-            .api_key
-            .as_deref()
-            .is_some_and(|key| !key.trim().is_empty())
-        {
-            // The key is substituted from child env at load time; it never lands in the temp file.
-            options["apiKey"] = json!("{env:FNSCOPE_OPENCODE_API_KEY}");
-        }
-        let model = provider.model.trim();
-        config["provider"] = json!({
-            "fnscope": {
-                "name": "fnscope AI settings",
-                "npm": "@ai-sdk/openai-compatible",
-                "options": options,
-                "models": { model: { "name": model } }
-            }
-        });
-        config["model"] = json!(format!("fnscope/{model}"));
-    }
-    config
-}
-
-/// Serializes the generated per-scope OpenCode config with the fnscope MCP endpoint attached.
-fn opencode_config_json(
-    project_scope_id: &str,
-    mcp_base_url: &str,
-    provider: Option<&OpencodeProvider>,
-    tool_mode: &str,
-) -> String {
-    serde_json::to_string_pretty(&opencode_config_value(
-        project_scope_id,
-        mcp_base_url,
-        provider,
-        tool_mode,
-    ))
-    .unwrap_or_else(|_| "{}".to_owned())
-}
-
-/// Serializes the isolated watcher OpenCode config with its scoped MCP URL attached.
-fn opencode_watcher_config_json(
-    project_scope_id: &str,
-    mcp_base_url: &str,
-    provider: Option<&OpencodeProvider>,
-    tool_mode: &str,
-    allowed_tools: &[String],
-    watcher_id: &str,
-) -> String {
-    serde_json::to_string_pretty(&opencode_watcher_config_value(
-        project_scope_id,
-        mcp_base_url,
-        provider,
-        tool_mode,
-        allowed_tools,
-        watcher_id,
-    ))
-    .unwrap_or_else(|_| "{}".to_owned())
-}
-
-/// Spawns one OpenCode server and waits until its health endpoint answers.
+/// Spawns one embedded OpenCode server over `serve --stdio` and detects its API.
 #[allow(clippy::too_many_arguments)]
 fn spawn_sidecar(
     binary: &Path,
@@ -1129,21 +911,58 @@ fn spawn_sidecar(
     store_path: Option<&Path>,
     tracer: Option<&Tracer>,
 ) -> anyhow::Result<Sidecar> {
-    let port = free_port()?;
     let directory = env::temp_dir()
         .join(SIDECAR_TEMP_DIR)
         .join(sanitize_component(sidecar_key));
     fs::create_dir_all(&directory)?;
+    let result = spawn_sidecar_in(
+        &directory,
+        binary,
+        project_scope_id,
+        root,
+        mcp_base_url,
+        provider,
+        config_json,
+        tool_mode,
+        turn_mode,
+        access,
+        store_path,
+        tracer,
+    );
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&directory);
+    }
+    result
+}
+
+/// Inner spawn that owns the child process; every failure path kills it before returning.
+#[allow(clippy::too_many_arguments)]
+fn spawn_sidecar_in(
+    directory: &Path,
+    binary: &Path,
+    project_scope_id: &str,
+    root: &Path,
+    mcp_base_url: &str,
+    provider: Option<&OpencodeProvider>,
+    config_json: &str,
+    tool_mode: &str,
+    turn_mode: &str,
+    access: &str,
+    store_path: Option<&Path>,
+    tracer: Option<&Tracer>,
+) -> anyhow::Result<Sidecar> {
     let config_path = directory.join("opencode.json");
     let log_path = directory.join("opencode.log");
     fs::write(&config_path, config_json)?;
-    let base_url = format!("http://127.0.0.1:{port}");
     let log = File::create(&log_path)?;
+    let password = generate_sidecar_password();
+    let auth_header = basic_auth_header(&password);
     let spawn_started = Instant::now();
-    let mut command = health::sidecar_command(binary, port);
+    let mut command = health::sidecar_command(binary);
     command
         .current_dir(root)
         .env("OPENCODE_CONFIG", &config_path)
+        .env("OPENCODE_PASSWORD", &password)
         .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env_remove("OPENCODE_CONFIG_CONTENT");
     if !matches!(tool_mode, "mcp" | "code") {
@@ -1175,9 +994,9 @@ fn spawn_sidecar(
     } else {
         command.env_remove("FNSCOPE_OPENCODE_API_KEY");
     }
-    let child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::from(log))
         .spawn()
         .map_err(|error| {
@@ -1193,11 +1012,83 @@ fn spawn_sidecar(
                 binary.display()
             )
         })?;
-    let mut child = child;
+    let Some(stdout) = child.stdout.take() else {
+        kill_process_tree(&mut child);
+        anyhow::bail!("OpenCode sidecar did not expose a stdout pipe for `serve --stdio`");
+    };
+    // Drain stdout for the lifetime of the child so the embedded server never blocks on a full pipe.
+    let (url_tx, url_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        let mut sent = false;
+        for line in reader.lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if sent {
+                continue;
+            }
+            if let Some(url) = opencode_v2::sidecar_url_from_line(&line) {
+                sent = true;
+                let _ = url_tx.send(url);
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut base_url: Option<String> = None;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let tail = fs::read_to_string(&log_path).unwrap_or_default();
+                if let Some(tracer) = tracer {
+                    tracer.record(
+                        "sidecar.spawn_failed",
+                        format!("sidecar exited during startup ({status})"),
+                        Some(json!({ "logTail": clip_text(&tail, 2000) })),
+                    );
+                }
+                anyhow::bail!(
+                    "OpenCode sidecar exited during startup ({status}): {}",
+                    tail.trim()
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                kill_process_tree(&mut child);
+                anyhow::bail!("OpenCode sidecar wait failed: {error}");
+            }
+        }
+        match url_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(url) => {
+                base_url = Some(url);
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    let Some(base_url) = base_url else {
+        kill_process_tree(&mut child);
+        let tail = fs::read_to_string(&log_path).unwrap_or_default();
+        let detail = health::sidecar_health_failure_detail(
+            &tail,
+            "no {\"url\":\"http://...\"} line on stdout",
+        );
+        if let Some(tracer) = tracer {
+            tracer.record(
+                "sidecar.spawn_failed",
+                "sidecar did not report its URL on stdout",
+                Some(json!({ "logTail": clip_text(&tail, 2000) })),
+            );
+        }
+        anyhow::bail!("OpenCode sidecar did not report a server URL within 20s: {detail}");
+    };
     if let Some(tracer) = tracer {
         tracer.record(
             "sidecar.spawn",
-            format!("spawned pid {} on {base_url}", child.id()),
+            format!("spawned pid {} at {base_url}", child.id()),
             Some(json!({
                 "bin": binary.display().to_string(),
                 "root": root.to_string_lossy(),
@@ -1213,11 +1104,13 @@ fn spawn_sidecar(
         .http_status_as_error(false)
         .build();
     let health_agent = ureq::Agent::new_with_config(health_agent);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let probe_deadline = Instant::now() + Duration::from_secs(20);
+    let mut api_version = ApiVersion::V1;
+    let mut server_version: Option<String> = None;
     let mut healthy = false;
     let mut attempts = 0u32;
     let mut last_probe = String::new();
-    while Instant::now() < deadline {
+    while Instant::now() < probe_deadline {
         match child.try_wait() {
             Ok(Some(status)) => {
                 let tail = fs::read_to_string(&log_path).unwrap_or_default();
@@ -1234,60 +1127,51 @@ fn spawn_sidecar(
                 );
             }
             Ok(None) => {}
-            Err(error) => anyhow::bail!("OpenCode sidecar wait failed: {error}"),
+            Err(error) => {
+                kill_process_tree(&mut child);
+                anyhow::bail!("OpenCode sidecar wait failed: {error}");
+            }
         }
         attempts += 1;
-        let url = format!("{base_url}/global/health");
-        match health_agent.get(&url).call() {
-            Ok(mut response) => {
-                let status = response.status().as_u16();
-                let content_type = response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or("")
-                    .to_owned();
-                let body = response.body_mut().read_to_string().unwrap_or_default();
-                match health::classify_sidecar_health(status, &content_type, &body) {
-                    health::SidecarHealthProbe::Healthy => {
-                        healthy = true;
-                        break;
-                    }
-                    health::SidecarHealthProbe::Incompatible(detail) => {
-                        kill_process_tree(&mut child);
-                        let tail = fs::read_to_string(&log_path).unwrap_or_default();
-                        let _ = fs::remove_file(&config_path);
-                        if let Some(tracer) = tracer {
-                            tracer.record(
-                                "sidecar.spawn_failed",
-                                format!("sidecar is incompatible: {detail}"),
-                                Some(json!({
-                                    "attempts": attempts,
-                                    "lastProbe": format!("HTTP {status}: {}", clip_text(&body, 200)),
-                                    "logTail": clip_text(&tail, 2000),
-                                })),
-                            );
-                        }
-                        anyhow::bail!(
-                            "OpenCode sidecar did not become healthy at {base_url}: {detail}"
-                        );
-                    }
-                    health::SidecarHealthProbe::Pending(detail) => last_probe = detail,
-                }
+        match health::probe_sidecar_api(&health_agent, &base_url, &auth_header) {
+            health::SidecarStartupProbe::V2 { version } => {
+                api_version = ApiVersion::V2;
+                server_version = Some(version);
+                healthy = true;
+                break;
             }
-            Err(error) => last_probe = error.to_string(),
+            health::SidecarStartupProbe::V1 => {
+                api_version = ApiVersion::V1;
+                healthy = true;
+                break;
+            }
+            health::SidecarStartupProbe::Incompatible(detail) => {
+                kill_process_tree(&mut child);
+                let tail = fs::read_to_string(&log_path).unwrap_or_default();
+                if let Some(tracer) = tracer {
+                    tracer.record(
+                        "sidecar.spawn_failed",
+                        format!("sidecar is incompatible: {detail}"),
+                        Some(json!({
+                            "attempts": attempts,
+                            "logTail": clip_text(&tail, 2000),
+                        })),
+                    );
+                }
+                anyhow::bail!("OpenCode sidecar is incompatible at {base_url}: {detail}");
+            }
+            health::SidecarStartupProbe::Pending(detail) => last_probe = detail,
         }
         std::thread::sleep(Duration::from_millis(200));
     }
     if !healthy {
         kill_process_tree(&mut child);
         let tail = fs::read_to_string(&log_path).unwrap_or_default();
-        let _ = fs::remove_file(&config_path);
         let detail = health::sidecar_health_failure_detail(&tail, &last_probe);
         if let Some(tracer) = tracer {
             tracer.record(
                 "sidecar.spawn_failed",
-                format!("sidecar did not become healthy at {base_url}"),
+                format!("sidecar did not become ready at {base_url}"),
                 Some(json!({
                     "attempts": attempts,
                     "lastProbe": last_probe,
@@ -1295,22 +1179,30 @@ fn spawn_sidecar(
                 })),
             );
         }
-        anyhow::bail!("OpenCode sidecar did not become healthy at {base_url}: {detail}");
+        anyhow::bail!("OpenCode sidecar did not become ready at {base_url}: {detail}");
     }
     if let Some(tracer) = tracer {
         tracer.record(
             "sidecar.healthy",
             format!("healthy after {}ms", spawn_started.elapsed().as_millis()),
-            Some(json!({ "attempts": attempts, "baseUrl": base_url })),
+            Some(json!({
+                "attempts": attempts,
+                "baseUrl": base_url,
+                "api": if api_version == ApiVersion::V2 { "v2" } else { "v1" },
+                "version": server_version,
+            })),
         );
     }
     Ok(Sidecar {
         base_url,
         child: Mutex::new(child),
         log_path,
-        directory,
+        directory: directory.to_path_buf(),
         config_json: config_json.to_owned(),
         turn_env: turn_env(tool_mode, turn_mode, access, store_path),
+        api_version,
+        auth_header: (api_version == ApiVersion::V2).then_some(auth_header),
+        server_version,
         dir_cleanup: AtomicBool::new(true),
     })
 }
@@ -1359,14 +1251,39 @@ fn turn_env(tool_mode: &str, turn_mode: &str, access: &str, store_path: Option<&
     )
 }
 
-/// Small blocking HTTP client for one OpenCode sidecar.
+fn encode_query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Small blocking HTTP client for one OpenCode sidecar (v1 legacy or v2).
 struct OpenCodeClient {
     base_url: String,
     agent: ureq::Agent,
+    api_version: ApiVersion,
+    auth_header: Option<String>,
 }
 
 impl OpenCodeClient {
+    #[cfg(test)]
     fn new(base_url: String) -> Self {
+        Self::with_api(base_url, ApiVersion::V1, None)
+    }
+    fn for_sidecar(base_url: String, api_version: ApiVersion, auth_header: Option<&str>) -> Self {
+        Self::with_api(base_url, api_version, auth_header.map(str::to_owned))
+    }
+    #[cfg(test)]
+    fn v2(base_url: String, password: &str) -> Self {
+        Self::with_api(base_url, ApiVersion::V2, Some(basic_auth_header(password)))
+    }
+    fn with_api(base_url: String, api_version: ApiVersion, auth_header: Option<String>) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
@@ -1374,13 +1291,20 @@ impl OpenCodeClient {
         Self {
             base_url,
             agent: ureq::Agent::new_with_config(config),
+            api_version,
+            auth_header,
         }
+    }
+    fn is_v2(&self) -> bool {
+        self.api_version == ApiVersion::V2
     }
     fn get_json(&self, path: &str) -> anyhow::Result<(u16, Value)> {
         let url = format!("{}{path}", self.base_url);
-        let mut response = self
-            .agent
-            .get(&url)
+        let mut request = self.agent.get(&url);
+        if let Some(auth) = &self.auth_header {
+            request = request.header("Authorization", auth);
+        }
+        let mut response = request
             .call()
             .map_err(|error| sidecar_unavailable(format!("GET {url} failed: {error}")))?;
         let status = response.status().as_u16();
@@ -1390,10 +1314,14 @@ impl OpenCodeClient {
     }
     fn post_json(&self, path: &str, body: &Value) -> anyhow::Result<(u16, Value)> {
         let url = format!("{}{path}", self.base_url);
-        let mut response = self
+        let mut request = self
             .agent
             .post(&url)
-            .header("Content-Type", "application/json")
+            .header("Content-Type", "application/json");
+        if let Some(auth) = &self.auth_header {
+            request = request.header("Authorization", auth);
+        }
+        let mut response = request
             .send_json(body)
             .map_err(|error| sidecar_unavailable(format!("POST {url} failed: {error}")))?;
         let status = response.status().as_u16();
@@ -1404,15 +1332,54 @@ impl OpenCodeClient {
     }
     fn post_empty(&self, path: &str) -> anyhow::Result<u16> {
         let url = format!("{}{path}", self.base_url);
-        let mut response = self
-            .agent
-            .post(&url)
+        let mut request = self.agent.post(&url);
+        if let Some(auth) = &self.auth_header {
+            request = request.header("Authorization", auth);
+        }
+        let mut response = request
             .send_empty()
             .map_err(|error| sidecar_unavailable(format!("POST {url} failed: {error}")))?;
         let _ = response.body_mut().read_to_string();
         Ok(response.status().as_u16())
     }
+    fn v2_message_list_raw(&self, session_id: &str) -> anyhow::Result<Vec<Value>> {
+        let mut messages = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let path = match cursor.as_deref() {
+                Some(cursor) => format!(
+                    "/api/session/{session_id}/message?limit=200&cursor={}",
+                    encode_query_value(cursor)
+                ),
+                None => format!("/api/session/{session_id}/message?limit=200&order=asc"),
+            };
+            let (status, value) = self.get_json(&path)?;
+            if status != 200 {
+                anyhow::bail!("OpenCode v2 message list failed (HTTP {status}): {value}");
+            }
+            if let Some(items) = value.get("data").and_then(Value::as_array) {
+                messages.extend(items.iter().cloned());
+            } else if let Some(items) = value.as_array() {
+                messages.extend(items.iter().cloned());
+            }
+            let next = value
+                .pointer("/cursor/next")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|next| !next.is_empty())
+                .map(str::to_owned);
+            match next {
+                Some(next) if cursor.as_deref() != Some(next.as_str()) => cursor = Some(next),
+                _ => break,
+            }
+        }
+        Ok(messages)
+    }
     fn messages(&self, session_id: &str) -> anyhow::Result<Vec<Value>> {
+        if self.is_v2() {
+            let raw = self.v2_message_list_raw(session_id)?;
+            return Ok(opencode_v2::normalize_v2_messages(session_id, &raw));
+        }
         let (status, value) = self.get_json(&format!("/session/{session_id}/message"))?;
         if status != 200 {
             anyhow::bail!("OpenCode message list failed (HTTP {status}): {value}");
@@ -1420,6 +1387,13 @@ impl OpenCodeClient {
         Ok(value.as_array().cloned().unwrap_or_default())
     }
     fn message_ids(&self, session_id: &str) -> anyhow::Result<HashSet<String>> {
+        if self.is_v2() {
+            return Ok(self
+                .v2_message_list_raw(session_id)?
+                .iter()
+                .filter_map(|message| message.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect());
+        }
         Ok(self
             .messages(session_id)?
             .iter()
@@ -1432,6 +1406,16 @@ impl OpenCodeClient {
             .collect())
     }
     fn session_busy(&self, session_id: &str) -> anyhow::Result<bool> {
+        if self.is_v2() {
+            let (status, value) = self.get_json("/api/session/active")?;
+            if status != 200 {
+                return Ok(false);
+            }
+            return Ok(value
+                .get("data")
+                .and_then(Value::as_object)
+                .is_some_and(|active| active.contains_key(session_id)));
+        }
         let (status, value) = self.get_json("/session/status")?;
         if status != 200 {
             return Ok(false);
@@ -1444,6 +1428,9 @@ impl OpenCodeClient {
         Ok(busy)
     }
     fn todos(&self, session_id: &str) -> anyhow::Result<Vec<Value>> {
+        if self.is_v2() {
+            return Ok(Vec::new());
+        }
         let (status, value) = self.get_json(&format!("/session/{session_id}/todo"))?;
         if status != 200 {
             anyhow::bail!("OpenCode todo list failed (HTTP {status}): {value}");
@@ -1458,9 +1445,135 @@ impl OpenCodeClient {
             .unwrap_or_default())
     }
     fn abort(&self, session_id: &str) -> anyhow::Result<()> {
+        if self.is_v2() {
+            let status = self.post_empty(&format!("/api/session/{session_id}/interrupt"))?;
+            if status >= 400 {
+                anyhow::bail!("OpenCode interrupt failed (HTTP {status})");
+            }
+            return Ok(());
+        }
         let status = self.post_empty(&format!("/session/{session_id}/abort"))?;
         if status >= 400 {
             anyhow::bail!("OpenCode abort failed (HTTP {status})");
+        }
+        Ok(())
+    }
+    fn session_status(&self, session_id: &str) -> anyhow::Result<u16> {
+        let path = if self.is_v2() {
+            format!("/api/session/{session_id}")
+        } else {
+            format!("/session/{session_id}")
+        };
+        let (status, _) = self.get_json(&path)?;
+        Ok(status)
+    }
+    fn create_session(&self, title: &str) -> anyhow::Result<(u16, Value)> {
+        let path = if self.is_v2() {
+            "/api/session"
+        } else {
+            "/session"
+        };
+        self.post_json(path, &json!({ "title": title }))
+    }
+    fn configure_session(
+        &self,
+        session_id: &str,
+        agent: &str,
+        model: Option<(&str, &str)>,
+        thinking: Option<&str>,
+    ) -> anyhow::Result<()> {
+        if !self.is_v2() {
+            return Ok(());
+        }
+        if !agent.trim().is_empty() {
+            let (status, response) = self.post_json(
+                &format!("/api/session/{session_id}/agent"),
+                &json!({ "agent": agent.trim() }),
+            )?;
+            if status >= 400 {
+                anyhow::bail!("OpenCode session agent update failed (HTTP {status}): {response}");
+            }
+        }
+        if let Some((provider, model_id)) = model {
+            let mut model_ref = json!({ "id": model_id, "providerID": provider });
+            if let Some(variant) = thinking
+                .map(crate::agent::curated::normalize_thinking)
+                .filter(|variant| !variant.is_empty() && variant != "default")
+            {
+                model_ref["variant"] = json!(variant);
+            }
+            let (status, response) = self.post_json(
+                &format!("/api/session/{session_id}/model"),
+                &json!({ "model": model_ref }),
+            )?;
+            if status >= 400 {
+                anyhow::bail!("OpenCode session model update failed (HTTP {status}): {response}");
+            }
+        }
+        Ok(())
+    }
+    fn send_prompt(&self, session_id: &str, body: &Value) -> anyhow::Result<(u16, Value)> {
+        if self.is_v2() {
+            self.post_json(&format!("/api/session/{session_id}/prompt"), body)
+        } else {
+            self.post_json(&format!("/session/{session_id}/prompt_async"), body)
+        }
+    }
+    fn provider_catalog(&self) -> anyhow::Result<(u16, Value)> {
+        if self.is_v2() {
+            let (provider_status, providers) = self.get_json("/api/provider")?;
+            if provider_status != 200 {
+                return Ok((provider_status, providers));
+            }
+            let (_, models) = self.get_json("/api/model")?;
+            return Ok((
+                200,
+                opencode_v2::normalize_v2_provider_catalog(&providers, &models),
+            ));
+        }
+        self.get_json("/provider")
+    }
+    fn reply_permission(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        reply: &PermissionReply,
+    ) -> anyhow::Result<()> {
+        let (path, body) = if self.is_v2() {
+            let decision = match reply {
+                PermissionReply::Once => "once",
+                PermissionReply::Always => "always",
+                PermissionReply::Reject(_) => "reject",
+            };
+            let mut body = json!({ "decision": decision });
+            if let PermissionReply::Reject(Some(feedback)) = reply {
+                if !feedback.trim().is_empty() {
+                    body["message"] = json!(feedback.trim());
+                }
+            }
+            (
+                format!("/api/session/{session_id}/permission/{request_id}/reply"),
+                body,
+            )
+        } else {
+            let body = match reply {
+                PermissionReply::Once => json!({ "reply": "once" }),
+                PermissionReply::Always => json!({ "reply": "always" }),
+                PermissionReply::Reject(feedback) => {
+                    let mut body = json!({ "reply": "reject" });
+                    if let Some(feedback) =
+                        feedback.as_deref().filter(|text| !text.trim().is_empty())
+                    {
+                        body["message"] = json!(feedback.trim());
+                    }
+                    body
+                }
+            };
+            (format!("/permission/{request_id}/reply"), body)
+        };
+        let (status, response) = self.post_json(&path, &body)?;
+        if status >= 400 && !is_benign_permission_reply_status(status) {
+            anyhow::bail!("OpenCode permission reply failed (HTTP {status}): {response}");
         }
         Ok(())
     }
@@ -1498,7 +1611,7 @@ fn ensure_session(
     tracer: Option<&Tracer>,
 ) -> anyhow::Result<String> {
     if let Some(existing) = store.engine_session_id(engine_id, assistant_session_id)? {
-        let (status, _) = client.get_json(&format!("/session/{existing}"))?;
+        let status = client.session_status(&existing)?;
         if status == 200 {
             if let Some(tracer) = tracer {
                 tracer.record(
@@ -1517,8 +1630,8 @@ fn ensure_session(
             );
         }
     }
-    let (status, body) = client.post_json("/session", &json!({ "title": title }))?;
-    if status != 200 {
+    let (status, body) = client.create_session(title)?;
+    if status != 200 && status != 201 {
         if let Some(tracer) = tracer {
             tracer.record(
                 "session.create_failed",
@@ -1529,7 +1642,8 @@ fn ensure_session(
         anyhow::bail!("OpenCode session create failed (HTTP {status}): {body}");
     }
     let id = body
-        .get("id")
+        .pointer("/data/id")
+        .or_else(|| body.get("id"))
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("OpenCode session response had no id: {body}"))?
@@ -3139,12 +3253,14 @@ impl Drop for SseStream {
     }
 }
 
-/// Opens `GET /event` on the sidecar and streams parsed `data:` payloads over a channel.
+/// Opens the sidecar event stream (`/api/event` v2 or `/event` v1) and streams parsed JSON.
 ///
 /// Raw TCP with a short read timeout is used so the reader thread can stop within
 /// 200ms when a turn ends, instead of leaking one blocked HTTP thread per turn.
 fn spawn_sse_reader(
     base_url: &str,
+    event_path: &str,
+    auth_header: Option<&str>,
     tracer: Option<Arc<Tracer>>,
 ) -> anyhow::Result<(SseStream, mpsc::Receiver<Value>)> {
     let addr = base_url
@@ -3152,10 +3268,13 @@ fn spawn_sse_reader(
         .trim_start_matches("https://")
         .trim_end_matches('/');
     let mut stream = TcpStream::connect(addr)
-        .map_err(|error| anyhow::anyhow!("could not connect to {addr}/event: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("could not connect to {addr}{event_path}: {error}"))?;
     stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let auth = auth_header
+        .map(|header| format!("Authorization: {header}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "GET /event HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n\r\n"
+        "GET {event_path} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\n{auth}Connection: keep-alive\r\n\r\n"
     );
     stream.write_all(request.as_bytes())?;
     stream.flush()?;
@@ -3261,30 +3380,6 @@ fn is_benign_permission_reply_status(status: u16) -> bool {
     status == 404
 }
 
-/// Sends one permission decision back to OpenCode.
-fn reply_opencode_permission(
-    client: &OpenCodeClient,
-    request_id: &str,
-    reply: &PermissionReply,
-) -> anyhow::Result<()> {
-    let body = match reply {
-        PermissionReply::Once => json!({ "reply": "once" }),
-        PermissionReply::Always => json!({ "reply": "always" }),
-        PermissionReply::Reject(feedback) => {
-            let mut body = json!({ "reply": "reject" });
-            if let Some(feedback) = feedback.as_deref().filter(|text| !text.trim().is_empty()) {
-                body["message"] = json!(feedback.trim());
-            }
-            body
-        }
-    };
-    let (status, response) = client.post_json(&format!("/permission/{request_id}/reply"), &body)?;
-    if status >= 400 && !is_benign_permission_reply_status(status) {
-        anyhow::bail!("OpenCode permission reply failed (HTTP {status}): {response}");
-    }
-    Ok(())
-}
-
 /// Human preview for an approval card; OpenCode's raw `*` pattern is not useful.
 fn permission_preview(policy_name: &str, patterns: &[String], args: &Value) -> String {
     match policy_name {
@@ -3334,6 +3429,7 @@ fn permission_preview(policy_name: &str, patterns: &[String], args: &Value) -> S
 #[allow(clippy::too_many_arguments)]
 fn handle_permission_event(
     event: &Value,
+    session_id: &str,
     client: &OpenCodeClient,
     input: &OpencodeTurnInput,
     execution_scope: &str,
@@ -3418,7 +3514,7 @@ fn handle_permission_event(
     match effect {
         Effect::Allow => {
             if let Err(error) =
-                reply_opencode_permission(client, &request_id, &PermissionReply::Once)
+                client.reply_permission(session_id, &request_id, &PermissionReply::Once)
             {
                 trace_record(tracer, "permission.reply_failed", error.to_string(), None);
             }
@@ -3429,8 +3525,8 @@ fn handle_permission_event(
             } else {
                 "fnscope policy denies this action"
             };
-            if let Err(error) = reply_opencode_permission(
-                client,
+            if let Err(error) = client.reply_permission(
+                session_id,
                 &request_id,
                 &PermissionReply::Reject(Some(reason.to_owned())),
             ) {
@@ -3458,7 +3554,7 @@ fn handle_permission_event(
                         "access": input.access,
                     })),
                 );
-                if let Err(error) = reply_opencode_permission(client, &request_id, &reply) {
+                if let Err(error) = client.reply_permission(session_id, &request_id, &reply) {
                     trace_record(tracer, "permission.reply_failed", error.to_string(), None);
                 }
                 return;
@@ -3502,7 +3598,7 @@ fn handle_permission_event(
                 format!("request={request_id} reply={label}"),
                 None,
             );
-            if let Err(error) = reply_opencode_permission(client, &request_id, &reply) {
+            if let Err(error) = client.reply_permission(session_id, &request_id, &reply) {
                 trace_record(tracer, "permission.reply_failed", error.to_string(), None);
             }
         }
@@ -3644,6 +3740,7 @@ fn handle_sse_event(
         "permission.asked" | "permission.updated" | "permission.v2.asked" => {
             handle_permission_event(
                 event,
+                session_id,
                 client,
                 input,
                 execution_scope,
@@ -3711,8 +3808,14 @@ fn run_sidecar_turn(
             watcher_policy,
         )
         .map_err(sidecar_unavailable)?;
-    let client = OpenCodeClient::new(sidecar.base_url.clone());
-    if let Ok((status, catalog)) = client.get_json("/provider") {
+    let api_version = sidecar.api_version;
+    let auth_header = sidecar.auth_header.clone();
+    let client = OpenCodeClient::for_sidecar(
+        sidecar.base_url.clone(),
+        api_version,
+        auth_header.as_deref(),
+    );
+    if let Ok((status, catalog)) = client.provider_catalog() {
         if status == 200 {
             manager.set_provider_catalog(catalog);
         }
@@ -3747,7 +3850,7 @@ fn run_sidecar_turn(
         (!provider.model.trim().is_empty())
             .then(|| ("fnscope".to_owned(), provider.model.trim().to_owned()))
     });
-    let body = sidecar_prompt_body(
+    let v1_body = sidecar_prompt_body(
         &prompt,
         &input.mode,
         &manager.settings.agent,
@@ -3757,6 +3860,22 @@ fn run_sidecar_turn(
         input.thinking.as_deref(),
         &tool_mode,
     );
+    let body = if client.is_v2() {
+        client
+            .configure_session(
+                &session_id,
+                &manager.settings.agent,
+                prompt_model
+                    .as_ref()
+                    .map(|(provider, model)| (provider.as_str(), model.as_str())),
+                input.thinking.as_deref(),
+            )
+            .map_err(sidecar_unavailable)?;
+        let system = v1_body.get("system").and_then(Value::as_str).unwrap_or("");
+        v2_prompt_body(system, &prompt)
+    } else {
+        v1_body
+    };
     trace(
         "prompt.send",
         format!(
@@ -3773,21 +3892,32 @@ fn run_sidecar_turn(
             "promptChars": prompt.chars().count(),
             "agent": manager.settings.agent,
             "model": prompt_model,
+            "api": if client.is_v2() { "v2" } else { "v1" },
             "providerBaseUrl": input.provider.as_ref().map(|provider| provider.base_url.clone()),
             "providerKeySet": input.provider.as_ref().and_then(|provider| provider.api_key.as_ref()).is_some(),
         })),
     );
     // Start the event stream before prompting so very fast providers cannot emit their
     // first reasoning deltas before the listener exists.
+    let event_path = if client.is_v2() {
+        "/api/event"
+    } else {
+        "/event"
+    };
     let mut sse_stop: Option<SseStream> = None;
     let mut sse_receiver: Option<mpsc::Receiver<Value>> = None;
-    match spawn_sse_reader(&sidecar.base_url, tracer.clone()) {
+    match spawn_sse_reader(
+        &sidecar.base_url,
+        event_path,
+        auth_header.as_deref(),
+        tracer.clone(),
+    ) {
         Ok((stop, receiver)) => {
             sse_stop = Some(stop);
             sse_receiver = Some(receiver);
             trace(
                 "sse.connected",
-                "subscribed to /event stream".to_owned(),
+                format!("subscribed to {event_path} stream"),
                 None,
             );
         }
@@ -3799,8 +3929,7 @@ fn run_sidecar_turn(
             );
         }
     }
-    let (status, response) =
-        client.post_json(&format!("/session/{session_id}/prompt_async"), &body)?;
+    let (status, response) = client.send_prompt(&session_id, &body)?;
     if status >= 400 {
         if let Some(stop) = sse_stop.as_mut() {
             stop.stop();
@@ -3829,6 +3958,7 @@ fn run_sidecar_turn(
     let mut last_fingerprint = String::new();
     let mut handled_permissions: HashSet<String> = HashSet::new();
     let mut sse_alive = sse_receiver.is_some();
+    let mut v2_events = V2EventNormalizer::default();
     let mut next_reconcile = Instant::now();
     let end_reason;
     loop {
@@ -3911,21 +4041,28 @@ fn run_sidecar_turn(
                             break;
                         }
                     }
-                    for event in batch {
-                        handle_sse_event(
-                            &event,
-                            &session_id,
-                            &client,
-                            input,
-                            &execution_scope,
-                            deadline,
-                            &mut state,
-                            emitter,
-                            &mut handled_permissions,
-                            &mut saw_busy,
-                            &mut idle_seen,
-                            tracer.as_deref(),
-                        );
+                    for raw_event in batch {
+                        let normalized = if client.is_v2() {
+                            v2_events.normalize(&raw_event)
+                        } else {
+                            vec![raw_event]
+                        };
+                        for event in normalized {
+                            handle_sse_event(
+                                &event,
+                                &session_id,
+                                &client,
+                                input,
+                                &execution_scope,
+                                deadline,
+                                &mut state,
+                                emitter,
+                                &mut handled_permissions,
+                                &mut saw_busy,
+                                &mut idle_seen,
+                                tracer.as_deref(),
+                            );
+                        }
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -4255,6 +4392,12 @@ fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) ->
 mod health;
 #[path = "opencode_children.rs"]
 mod opencode_children;
+#[path = "opencode_config.rs"]
+mod opencode_config;
+#[path = "opencode_v2.rs"]
+mod opencode_v2;
+#[path = "opencode_v2_events.rs"]
+mod opencode_v2_events;
 
 #[cfg(test)]
 #[path = "opencode_error_tests.rs"]
@@ -4269,8 +4412,17 @@ mod child_tests;
 mod sidecar_lifecycle_tests;
 
 #[cfg(test)]
+#[path = "opencode_v2_tests.rs"]
+mod v2_tests;
+
+#[cfg(test)]
+#[path = "opencode_permission_tests.rs"]
+mod permission_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_store(label: &str) -> (PathBuf, Store) {
@@ -4360,6 +4512,16 @@ mod tests {
             &json!({ "live": false })
         ));
     }
+    fn rule_effect(config: &Value, action: &str) -> Option<&str> {
+        config
+            .get("permissions")?
+            .as_array()?
+            .iter()
+            .rev()
+            .find(|rule| rule.get("action").and_then(Value::as_str) == Some(action))
+            .and_then(|rule| rule.get("effect").and_then(Value::as_str))
+    }
+
     #[test]
     fn every_mutating_catalog_tool_asks_in_the_opencode_permission_config() {
         let config = opencode_permission_config("mcp");
@@ -4369,24 +4531,18 @@ mod tests {
             }
             let key = format!("fnscope_{}", spec.name.replace('.', "_"));
             assert_eq!(
-                config.get(&key).and_then(Value::as_str),
+                rule_effect(&config, &key),
                 Some("ask"),
                 "{key} must ask, not fall back to `*: allow`"
             );
         }
-        // Native risky tools stay asked; native bash is denied so fnscope_terminal_run owns shells.
-        for native in ["bash", "edit", "write", "patch", "webfetch", "task"] {
-            assert_eq!(
-                config.get(native).and_then(Value::as_str),
-                Some(if native == "bash" { "deny" } else { "ask" }),
-                "{native}"
-            );
+        // Native risky tools stay asked; native shell is denied so fnscope_terminal_run owns shells.
+        for native in ["edit", "write", "patch", "webfetch", "subagent", "task"] {
+            assert_eq!(rule_effect(&config, native), Some("ask"), "{native}");
         }
-        assert_eq!(
-            config.get("question").and_then(Value::as_str),
-            Some("deny"),
-            "native question must yield to fnscope question.ask"
-        );
+        assert_eq!(rule_effect(&config, "shell"), Some("deny"));
+        assert_eq!(rule_effect(&config, "question"), Some("deny"));
+        assert_eq!(rule_effect(&config, "*"), Some("allow"));
     }
 
     #[test]
@@ -5132,8 +5288,7 @@ mod tests {
             tool_mode: Mutex::new("mcp".to_owned()),
             lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
-            installed_binary: Mutex::new(None),
-            engine_dir: Mutex::new(None),
+            binary_version: Mutex::new(None),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         };
@@ -5154,8 +5309,7 @@ mod tests {
             tool_mode: Mutex::new("mcp".to_owned()),
             lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
-            installed_binary: Mutex::new(None),
-            engine_dir: Mutex::new(None),
+            binary_version: Mutex::new(None),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         };
@@ -5182,8 +5336,7 @@ mod tests {
             tool_mode: Mutex::new("mcp".to_owned()),
             lifecycle: SidecarPool::disabled(),
             active_traces: Mutex::new(HashMap::new()),
-            installed_binary: Mutex::new(None),
-            engine_dir: Mutex::new(None),
+            binary_version: Mutex::new(None),
             provider_catalog: Mutex::new(None),
             cli_catalog: Mutex::new(None),
         };
@@ -5218,25 +5371,33 @@ mod tests {
         let config =
             opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&provider), "mcp");
         assert_eq!(
-            config["provider"]["fnscope"]["options"]["baseURL"],
+            config["providers"]["fnscope"]["settings"]["baseURL"],
             "https://api.example/v1"
         );
         assert_eq!(
-            config["provider"]["fnscope"]["options"]["apiKey"],
+            config["providers"]["fnscope"]["settings"]["apiKey"],
             "{env:FNSCOPE_OPENCODE_API_KEY}"
         );
         assert_eq!(
-            config["provider"]["fnscope"]["models"]["gpt-x"]["name"],
+            config["providers"]["fnscope"]["package"],
+            "aisdk:@ai-sdk/openai-compatible"
+        );
+        assert_eq!(
+            config["providers"]["fnscope"]["models"]["gpt-x"]["name"],
             "gpt-x"
         );
         assert_eq!(config["model"], "fnscope/gpt-x");
-        assert_eq!(config["permission"]["bash"], "deny");
-        assert_eq!(config["permission"]["edit"], "ask");
-        assert_eq!(config["permission"]["*"], "allow");
+        assert_eq!(config["automations"], false);
+        assert_eq!(rule_effect(&config, "shell"), Some("deny"));
+        assert_eq!(rule_effect(&config, "edit"), Some("ask"));
+        assert_eq!(rule_effect(&config, "*"), Some("allow"));
+        assert!(config.get("provider").is_none());
+        assert!(config.get("permission").is_none());
         assert_eq!(
-            config["mcp"]["fnscope"]["url"],
+            config["mcp"]["servers"]["fnscope"]["url"],
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
         );
+        assert_eq!(config["mcp"]["servers"]["fnscope"]["disabled"], false);
         let serialized =
             opencode_config_json("project-1", "http://127.0.0.1:1234", Some(&provider), "mcp");
         assert!(!serialized.contains("sk-secret"));
@@ -5250,11 +5411,11 @@ mod tests {
         };
         let plain =
             opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&keyless), "mcp");
-        assert!(plain["provider"]["fnscope"]["options"]
+        assert!(plain["providers"]["fnscope"]["settings"]
             .get("apiKey")
             .is_none());
         let none = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "mcp");
-        assert!(none.get("provider").is_none());
+        assert!(none.get("providers").is_none());
 
         let native = OpencodeProvider {
             base_url: "https://api.example/v1".to_owned(),
@@ -5268,7 +5429,7 @@ mod tests {
         );
         let native_config =
             opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&native), "mcp");
-        assert!(native_config.get("provider").is_none());
+        assert!(native_config.get("providers").is_none());
         assert!(native_config.get("model").is_none());
         let body = sidecar_prompt_body(
             "hi",
@@ -5287,16 +5448,16 @@ mod tests {
     fn cli_tool_mode_omits_the_mcp_server_and_isolates_sessions() {
         let mcp = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "mcp");
         assert_eq!(
-            mcp["mcp"]["fnscope"]["url"],
+            mcp["mcp"]["servers"]["fnscope"]["url"],
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
         );
-        assert_eq!(mcp["mcp"]["fnscope"]["enabled"], true);
+        assert_eq!(mcp["mcp"]["servers"]["fnscope"]["disabled"], false);
         let both = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "both");
-        assert_eq!(both["mcp"]["fnscope"]["enabled"], true);
-        assert_eq!(both["permission"]["bash"], "deny");
+        assert_eq!(both["mcp"]["servers"]["fnscope"]["disabled"], false);
+        assert_eq!(rule_effect(&both, "shell"), Some("deny"));
         let cli = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "cli");
         assert!(cli.get("mcp").is_none());
-        assert_eq!(cli["permission"]["bash"], "ask");
+        assert_eq!(rule_effect(&cli, "shell"), Some("ask"));
         assert_eq!(opencode_engine_id("mcp"), "opencode");
         assert_eq!(opencode_engine_id("cli"), "opencode-cli");
         assert_eq!(opencode_engine_id("both"), "opencode-both");
@@ -5306,11 +5467,11 @@ mod tests {
     fn code_tool_mode_keeps_the_fnscope_mcp_url() {
         let code = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "code");
         assert_eq!(
-            code["mcp"]["fnscope"]["url"],
+            code["mcp"]["servers"]["fnscope"]["url"],
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
         );
-        assert_eq!(code["mcp"]["fnscope"]["enabled"], true);
-        assert_eq!(code["permission"]["bash"], "deny");
+        assert_eq!(code["mcp"]["servers"]["fnscope"]["disabled"], false);
+        assert_eq!(rule_effect(&code, "shell"), Some("deny"));
         // Code Mode is MCP-shaped for process scoping: no CLI env or policy snapshot.
         assert_eq!(
             turn_env(
@@ -5352,35 +5513,38 @@ mod tests {
             &allowed,
             "wat_1",
         );
-        assert_eq!(watcher["permission"]["*"], "deny");
-        assert_eq!(watcher["permission"]["bash"], "deny");
-        assert_eq!(watcher["permission"]["edit"], "deny");
-        assert_eq!(watcher["permission"]["write"], "deny");
-        assert_eq!(watcher["permission"]["patch"], "deny");
-        assert_eq!(watcher["permission"]["task"], "deny");
-        assert_eq!(watcher["permission"]["read"], "allow");
+        assert_eq!(rule_effect(&watcher, "*"), Some("deny"));
+        assert_eq!(rule_effect(&watcher, "shell"), Some("deny"));
+        assert_eq!(rule_effect(&watcher, "bash"), Some("deny"));
+        assert_eq!(rule_effect(&watcher, "edit"), Some("deny"));
+        assert_eq!(rule_effect(&watcher, "write"), Some("deny"));
+        assert_eq!(rule_effect(&watcher, "patch"), Some("deny"));
+        assert_eq!(rule_effect(&watcher, "subagent"), Some("deny"));
+        assert_eq!(rule_effect(&watcher, "task"), Some("deny"));
+        assert_eq!(rule_effect(&watcher, "read"), Some("allow"));
         assert_eq!(
-            watcher["permission"]["fnscope_workspace_read_file"],
-            "allow"
+            rule_effect(&watcher, "fnscope_workspace_read_file"),
+            Some("allow")
         );
-        assert_eq!(watcher["permission"]["fnscope_workspace_list_dir"], "allow");
+        assert_eq!(
+            rule_effect(&watcher, "fnscope_workspace_list_dir"),
+            Some("allow")
+        );
         assert!(
-            watcher["permission"]
-                .get("fnscope_workspace_write_file")
-                .is_none(),
+            rule_effect(&watcher, "fnscope_workspace_write_file").is_none(),
             "mutating tools must not be allowed: {watcher}"
         );
         assert_eq!(
-            watcher["mcp"]["fnscope"]["url"],
+            watcher["mcp"]["servers"]["fnscope"]["url"],
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp?watcher=wat_1"
         );
 
-        // Main session keeps its ask-per-mutation policy and URL; native bash is denied in MCP modes.
+        // Main session keeps its ask-per-mutation policy and URL; native shell is denied in MCP modes.
         let main = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "mcp");
-        assert_eq!(main["permission"]["*"], "allow");
-        assert_eq!(main["permission"]["bash"], "deny");
+        assert_eq!(rule_effect(&main, "*"), Some("allow"));
+        assert_eq!(rule_effect(&main, "shell"), Some("deny"));
         assert_eq!(
-            main["mcp"]["fnscope"]["url"],
+            main["mcp"]["servers"]["fnscope"]["url"],
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
         );
 
@@ -5392,333 +5556,18 @@ mod tests {
             &allowed,
             "wat_1",
         );
-        assert_eq!(code["permission"]["*"], "deny");
-        assert_eq!(code["permission"]["fnscope_code_run"], "allow");
-        assert!(code["permission"]
-            .get("fnscope_workspace_write_file")
-            .is_none());
+        assert_eq!(rule_effect(&code, "*"), Some("deny"));
+        assert_eq!(rule_effect(&code, "fnscope_code_run"), Some("allow"));
+        assert!(rule_effect(&code, "fnscope_workspace_write_file").is_none());
         assert_eq!(
-            code["mcp"]["fnscope"]["url"],
+            code["mcp"]["servers"]["fnscope"]["url"],
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp?watcher=wat_1"
         );
 
         // The no-tools sentinel admits nothing beyond native reads.
         let none = opencode_watcher_permission_config("mcp", &["__watcher_no_tools__".to_owned()]);
-        assert_eq!(none["*"], "deny");
-        assert!(none.get("fnscope___watcher_no_tools__").is_none());
-    }
-
-    #[test]
-    fn limited_opencode_ask_fails_closed_without_a_live_ui() {
-        let _lock = stream::test_sse_lock();
-        let (root, store) = temp_store("permission-unavailable");
-        let store = Arc::new(store);
-        let session = store
-            .get_or_create_assistant_session(&root.to_string_lossy())
-            .expect("session");
-        // A stream attached for another session must not make this session's
-        // prompt answerable (regression for the old process-global counter).
-        let foreign_session = format!("as_opencode_foreign_{}", std::process::id());
-        let _foreign_ui = stream::attach_sse_client(&foreign_session);
-        assert!(stream::has_live_sse_client(&foreign_session));
-        assert!(!stream::has_live_sse_client(&session.id));
-        let config = crate::workspace::WorkspaceConfig {
-            scopes: vec![crate::workspace::ScopeConfig {
-                id: "s1".to_owned(),
-                label: "OpenCode test".to_owned(),
-                note: String::new(),
-                scan_root: root.clone(),
-                display_root: ".".to_owned(),
-                manifest_path: root.join("fnscope.json"),
-                project_root: None,
-                default_function_id: None,
-                invoke_mode: None,
-            }],
-            default_scope: "s1".to_owned(),
-            bind: "127.0.0.1:0".parse().expect("addr"),
-            invoke_mode: crate::InvokeMode::Simulate,
-            watch: false,
-            db_path: None,
-        };
-        let registry = Arc::new(crate::workspace::ScopeRegistry::new(config));
-        let rescan = crate::rescan::RescanCoordinator::new(Some(Arc::clone(&store)), registry);
-        // One-shot mock OpenCode reply endpoint: captures the permission reply body.
-        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
-        let port = listener.local_addr().expect("addr").port();
-        let (sender, receiver) = mpsc::channel::<String>();
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().expect("accept");
-            let mut data = Vec::new();
-            let mut buffer = [0u8; 1024];
-            loop {
-                let read = socket.read(&mut buffer).expect("read request");
-                if read == 0 {
-                    break;
-                }
-                data.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&data);
-                if let Some(head) = text.find("\r\n\r\n") {
-                    let length = text[..head]
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    if data.len() >= head + 4 + length {
-                        let _ = sender.send(text[head + 4..head + 4 + length].to_owned());
-                        let _ = socket.write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
-                        );
-                        break;
-                    }
-                }
-            }
-        });
-        let client = OpenCodeClient::new(format!("http://127.0.0.1:{port}"));
-        let input = OpencodeTurnInput {
-            store: Arc::clone(&store),
-            session_id: session.id.clone(),
-            assistant_seq: 1,
-            project_scope_id: "project-1".to_owned(),
-            mcp_base_url: "http://127.0.0.1:1".to_owned(),
-            root: root.clone(),
-            mode: "build".to_owned(),
-            access: "limited".to_owned(),
-            question: String::new(),
-            context: String::new(),
-            provider: None,
-            thinking: None,
-            watcher_id: None,
-            allowed_tools: Vec::new(),
-            read_only: false,
-            cancel: CancelToken::new(),
-            rescan,
-            retry_on_transport_failure: false,
-        };
-        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
-        let mut handled = HashSet::new();
-        let event = json!({
-            "type": "permission.asked",
-            "properties": { "id": "req1", "permission": "bash", "patterns": ["echo hi"] }
-        });
-        let started = Instant::now();
-        handle_permission_event(
-            &event,
-            &client,
-            &input,
-            "s1",
-            started + Duration::from_secs(600),
-            &mut handled,
-            &mut emitter,
-            None,
-        );
-        let body = receiver
-            .recv_timeout(Duration::from_secs(5))
-            .expect("permission reply");
-        server.join().expect("mock server");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "fail closed must not wait for the approval deadline"
-        );
-        let reply: Value = serde_json::from_str(&body).expect("reply json");
-        assert_eq!(reply["reply"], "reject", "{body}");
-        assert_eq!(reply["message"], "permission_unavailable", "{body}");
-        let events = store
-            .list_agent_events(&session.id, "s1", 0)
-            .unwrap_or_default();
-        assert!(
-            events.iter().all(|event| event.kind != "PermissionAsked"),
-            "no unanswerable prompt is recorded"
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn watcher_opencode_permission_bridge_denies_bash_even_in_build_mode() {
-        let _lock = stream::test_sse_lock();
-        let (root, store) = temp_store("watcher-permission");
-        let store = Arc::new(store);
-        let session = store
-            .get_or_create_assistant_session(&root.to_string_lossy())
-            .expect("session");
-        let config = crate::workspace::WorkspaceConfig {
-            scopes: vec![crate::workspace::ScopeConfig {
-                id: "s1".to_owned(),
-                label: "OpenCode watcher test".to_owned(),
-                note: String::new(),
-                scan_root: root.clone(),
-                display_root: ".".to_owned(),
-                manifest_path: root.join("fnscope.json"),
-                project_root: None,
-                default_function_id: None,
-                invoke_mode: None,
-            }],
-            default_scope: "s1".to_owned(),
-            bind: "127.0.0.1:0".parse().expect("addr"),
-            invoke_mode: crate::InvokeMode::Simulate,
-            watch: false,
-            db_path: None,
-        };
-        let registry = Arc::new(crate::workspace::ScopeRegistry::new(config));
-        let rescan = crate::rescan::RescanCoordinator::new(Some(Arc::clone(&store)), registry);
-        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
-        let port = listener.local_addr().expect("addr").port();
-        let (sender, receiver) = mpsc::channel::<String>();
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().expect("accept");
-            let mut data = Vec::new();
-            let mut buffer = [0u8; 1024];
-            loop {
-                let read = socket.read(&mut buffer).expect("read request");
-                if read == 0 {
-                    break;
-                }
-                data.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&data);
-                if let Some(head) = text.find("\r\n\r\n") {
-                    let length = text[..head]
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    if data.len() >= head + 4 + length {
-                        let _ = sender.send(text[head + 4..head + 4 + length].to_owned());
-                        let _ = socket.write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
-                        );
-                        break;
-                    }
-                }
-            }
-        });
-        let client = OpenCodeClient::new(format!("http://127.0.0.1:{port}"));
-        let input = OpencodeTurnInput {
-            store: Arc::clone(&store),
-            session_id: session.id.clone(),
-            assistant_seq: 1,
-            project_scope_id: "project-1".to_owned(),
-            mcp_base_url: "http://127.0.0.1:1".to_owned(),
-            root: root.clone(),
-            // Even in build/full the watcher policy stays read-only.
-            mode: "build".to_owned(),
-            access: "full".to_owned(),
-            question: String::new(),
-            context: String::new(),
-            provider: None,
-            thinking: None,
-            watcher_id: Some("wat_isolated".to_owned()),
-            allowed_tools: vec!["workspace.read_file".to_owned()],
-            read_only: true,
-            cancel: CancelToken::new(),
-            rescan,
-            retry_on_transport_failure: false,
-        };
-        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
-        let mut handled = HashSet::new();
-        let event = json!({
-            "type": "permission.asked",
-            "properties": { "id": "req_wat", "permission": "bash", "patterns": ["rm -rf project"] }
-        });
-        let started = Instant::now();
-        handle_permission_event(
-            &event,
-            &client,
-            &input,
-            "s1",
-            started + Duration::from_secs(600),
-            &mut handled,
-            &mut emitter,
-            None,
-        );
-        let body = receiver
-            .recv_timeout(Duration::from_secs(5))
-            .expect("permission reply");
-        server.join().expect("mock server");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "watcher denial must not wait for the approval deadline"
-        );
-        let reply: Value = serde_json::from_str(&body).expect("reply json");
-        assert_eq!(reply["reply"], "reject", "{body}");
-        assert_eq!(
-            reply["message"], "fnscope policy denies this action",
-            "{body}"
-        );
-
-        // Unknown non-mutation asks fail closed immediately (no UI can answer).
-        let (sender2, receiver2) = mpsc::channel::<String>();
-        let listener2 = TcpListener::bind("127.0.0.1:0").expect("listener2");
-        let port2 = listener2.local_addr().expect("addr2").port();
-        let server2 = std::thread::spawn(move || {
-            let (mut socket, _) = listener2.accept().expect("accept2");
-            let mut data = Vec::new();
-            let mut buffer = [0u8; 1024];
-            loop {
-                let read = socket.read(&mut buffer).expect("read2");
-                if read == 0 {
-                    break;
-                }
-                data.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&data);
-                if let Some(head) = text.find("\r\n\r\n") {
-                    let length = text[..head]
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    if data.len() >= head + 4 + length {
-                        let _ = sender2.send(text[head + 4..head + 4 + length].to_owned());
-                        let _ = socket.write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
-                        );
-                        break;
-                    }
-                }
-            }
-        });
-        let client2 = OpenCodeClient::new(format!("http://127.0.0.1:{port2}"));
-        let mut handled2 = HashSet::new();
-        let ask = json!({
-            "type": "permission.asked",
-            "properties": { "id": "req_wat_ask", "permission": "webfetch", "patterns": ["https://example.com"] }
-        });
-        let started2 = Instant::now();
-        handle_permission_event(
-            &ask,
-            &client2,
-            &input,
-            "s1",
-            started2 + Duration::from_secs(600),
-            &mut handled2,
-            &mut emitter,
-            None,
-        );
-        let body2 = receiver2
-            .recv_timeout(Duration::from_secs(5))
-            .expect("permission reply 2");
-        server2.join().expect("mock server 2");
-        assert!(
-            started2.elapsed() < Duration::from_secs(2),
-            "watcher ask must fail closed instead of hanging"
-        );
-        let reply2: Value = serde_json::from_str(&body2).expect("reply2 json");
-        assert_eq!(reply2["reply"], "reject", "{body2}");
-        assert_eq!(
-            reply2["message"], "fnscope policy denies this action",
-            "{body2}"
-        );
-        let _ = fs::remove_dir_all(&root);
+        assert_eq!(rule_effect(&none, "*"), Some("deny"));
+        assert!(rule_effect(&none, "fnscope___watcher_no_tools__").is_none());
     }
 
     #[test]
@@ -5912,43 +5761,6 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    fn tar_header(name: &str, size: usize, typeflag: u8) -> [u8; 512] {
-        let mut header = [0u8; 512];
-        let name_bytes = name.as_bytes();
-        header[..name_bytes.len().min(100)]
-            .copy_from_slice(&name_bytes[..name_bytes.len().min(100)]);
-        let size_text = format!("{size:011o}\0");
-        header[124..136].copy_from_slice(size_text.as_bytes());
-        header[156] = typeflag;
-        header
-    }
-
-    #[test]
-    fn install_extracts_binary_from_npm_tar_gz() {
-        use flate2::write::GzEncoder;
-        use flate2::Compression;
-        let mut tar = Vec::new();
-        for (name, data) in [
-            (
-                "package/package.json",
-                br#"{"name":"opencode-linux-x64"}"#.as_slice(),
-            ),
-            ("package/bin/opencode", b"FAKE-OPENCODE-BINARY".as_slice()),
-        ] {
-            tar.extend_from_slice(&tar_header(name, data.len(), b'0'));
-            tar.extend_from_slice(data);
-            let padding = (512 - (data.len() % 512)) % 512;
-            tar.extend(std::iter::repeat_n(0u8, padding));
-        }
-        tar.extend_from_slice(&[0u8; 1024]);
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&tar).expect("write tar");
-        let archive = encoder.finish().expect("gzip");
-        let extracted = extract_opencode_from_tar_gz(&archive).expect("extract");
-        assert_eq!(extracted, b"FAKE-OPENCODE-BINARY");
-        assert!(extract_opencode_from_tar_gz(b"not a tarball").is_err());
-    }
-
     #[test]
     fn prune_stale_removes_old_engine_temp_dirs_and_keeps_fresh() {
         let root = env::temp_dir().join(format!(
@@ -5994,7 +5806,7 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_project_removes_scope_temp_dir_and_registered_binary_is_used() {
+    fn cleanup_project_removes_scope_temp_dir_and_system_binary_is_reported() {
         let (root, store) = temp_store("cleanup");
         store
             .get_or_create_assistant_session(&root.to_string_lossy())
@@ -6009,12 +5821,28 @@ mod tests {
         manager.cleanup_project(&project_scope);
         assert!(!dir.exists());
 
-        let installed = installed_opencode_path(&root.join("engines"));
-        manager.register_binary(installed.clone());
+        let fake_system_bin = root.join("opencode");
+        let manager = OpencodeManager {
+            settings: OpencodeSettings {
+                env_override: None,
+                opencode_bin: fake_system_bin.clone(),
+                available: true,
+                model: None,
+                agent: "build".to_owned(),
+                tool_mode: None,
+            },
+            preference: Mutex::new("auto".to_owned()),
+            tool_mode: Mutex::new("mcp".to_owned()),
+            lifecycle: SidecarPool::disabled(),
+            active_traces: Mutex::new(HashMap::new()),
+            binary_version: Mutex::new(None),
+            provider_catalog: Mutex::new(None),
+            cli_catalog: Mutex::new(None),
+        };
         assert!(manager.binary_available());
         assert_eq!(
             manager.status().binary,
-            installed.to_string_lossy().into_owned()
+            fake_system_bin.to_string_lossy().into_owned()
         );
         let _ = fs::remove_dir_all(&root);
     }
