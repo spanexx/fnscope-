@@ -90,21 +90,27 @@ export function shouldFocusActivation(
 }
 
 /**
- * Union of the tab list and a fresh server list, server rows winning. A session
- * created while the panel is open is added without dropping tabs already shown.
+ * Reconciles the tab list with an authoritative server snapshot: server rows
+ * win, new sessions are appended, and sessions the server reaped are dropped so
+ * stale tabs cannot accumulate forever.
  */
 export function mergeTerminalSessions(
   current: TerminalSessionView[],
   incoming: TerminalSessionView[]
 ): TerminalSessionView[] {
-  const byId = new Map(current.map((session) => [session.id, session]));
-  for (const session of incoming) byId.set(session.id, session);
+  const fresh = new Map(incoming.map((session) => [session.id, session]));
   const seen = new Set<string>();
   const merged: TerminalSessionView[] = [];
-  for (const session of [...current, ...incoming]) {
+  for (const session of current) {
+    const row = fresh.get(session.id);
+    if (!row) continue;
+    seen.add(session.id);
+    merged.push(row);
+  }
+  for (const session of incoming) {
     if (seen.has(session.id)) continue;
     seen.add(session.id);
-    merged.push(byId.get(session.id) ?? session);
+    merged.push(session);
   }
   return merged;
 }

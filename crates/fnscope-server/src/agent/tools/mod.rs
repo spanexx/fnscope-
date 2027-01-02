@@ -16,5 +16,6 @@ mod goal_spec;
 pub mod graph;
 pub mod strategy;
 pub mod terminal;
+pub mod terminal_close;
 pub mod trace;
 pub mod workspace;

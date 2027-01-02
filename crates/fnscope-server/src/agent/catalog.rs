@@ -806,48 +806,10 @@ fn all_tools() -> Vec<ToolSpec> {
                 &["fnId"],
             ),
         ),
-        def(
-            "terminal.run",
-            "Run a shell command in a visible shared terminal; sessionId keeps cwd/env, background starts a long-running command and returns at once.",
-            object(
-                json!({
-                    "command": { "type": "string" }, "sessionId": { "type": "string" },
-                    "timeoutMs": { "type": "number" }, "background": { "type": "boolean" },
-                    "cwd": { "type": "string" }
-                }),
-                &["command"],
-            ),
-        ),
-        def(
-            "terminal.send",
-            "Send exact input to an existing terminal session.",
-            object(
-                json!({
-                    "sessionId": { "type": "string" },
-                    "input": { "type": "string" }
-                }),
-                &["sessionId", "input"],
-            ),
-        ),
-        def(
-            "terminal.read",
-            "Read the tail of one terminal session.",
-            object(
-                json!({
-                    "sessionId": { "type": "string" },
-                    "lines": { "type": "number" }
-                }),
-                &["sessionId"],
-            ),
-        ),
-        def(
-            "terminal.open",
-            "Open the terminal panel.",
-            object(json!({}), &[]),
-        ),
     ];
     // One typed source for the nested payloads; the hand-written literals above
     // stay as the directory entry only until the remaining tools are migrated.
+    catalog.extend(crate::agent::catalog_terminal::specs());
     catalog.extend(crate::agent::tools::api_workbench::specs());
     catalog.extend(crate::agent::catalog_strategy::specs());
     for typed in [

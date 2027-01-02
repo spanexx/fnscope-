@@ -45,6 +45,7 @@ export const MUTATING_WATCHER_TOOLS: string[] = [
   'task',
   'terminal.run',
   'terminal.send',
+  'terminal.close',
   'blueprint.upsertSchema',
   'blueprint.upsertDraft',
   'blueprint.upsertEdge',

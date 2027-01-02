@@ -1,0 +1,57 @@
+GRILL — terminal-lifecycle
+
+Status: Locked
+Date: 2027-01-02
+Pack: terminal-lifecycle
+Source: GitHub issue #182 (fix(terminal): auto-retire PTY sessions and add agent
+close/process cleanup) plus docs/contract/rust-api.md sections 26, 27, 62.
+
+D1. Exit cleanup follows ownership, not one global timer.
+A: [agent decision] Exited agent command sessions get a short grace (default 5 s,
+overridable per one-off `terminal.run` session to 1.2 s), while exited user shells
+keep a longer 300 s TTL. Live shells are preserved while open; only exited
+sessions expire or are evicted.
+WHY: bounded memory and the 32-session cap must not break an open user shell or
+a running server, but dead agent shells must not permanently consume slots.
+SOURCE: issue #182 problem/acceptance; terminal::SessionRegistry.
+
+D2. The cap evicts the oldest exited session instead of refusing a new command.
+A: [agent decision] At 32 sessions `create` removes the exited session with the
+earliest start time, kills it and inserts the new session; if every slot is live
+the existing `too many terminal sessions` error remains.
+WHY: sequential command batches must keep working while active shells stay safe.
+SOURCE: issue #182 proposed solution and acceptance.
+
+D3. The agent gets an explicit `terminal.close` tool.
+A: [agent decision] Add server-owned `terminal.close { sessionId }` returning
+`{ ok, sessionId, closed, owner, status }`, registered beside `terminal.run` in
+every non-annotation registry (including Code Mode), advertised in the catalog,
+ask-gated in build/limited policy and denied in plan/read-only, mentioned in
+guidance and locked in the watcher mutating list.
+WHY: an agent must be able to free a slot or stop an owned process without
+falling back to a hidden shell command.
+SOURCE: issue #182 proposed solution; docs/contract/rust-api.md sections 23/27.
+
+D4. Shutdown and project removal own process-tree teardown.
+A: [agent decision] `SessionRegistry::shutdown_all()` kills every session and
+clears the map (called by `WorkspaceServer::shutdown` and registry Drop), and
+`remove_for_project(scopeId, root)` kills sessions bound to the scope id or
+rooted under the project directory. Unix signals the PTY process group; Windows
+uses `taskkill /T /F` before the child handle.
+WHY: leaving owned shells or grandchildren after shutdown/delete leaks processes
+and hides them from every later server.
+SOURCE: issue #182 acceptance criteria; terminal/session_parts/process_tree.rs.
+
+D5. The UI treats the server list as authoritative.
+A: [agent decision] `mergeTerminalSessions` keeps server rows, appends unseen
+sessions and removes tabs absent from the fresh server list; the 1.5 s poll
+reconciles with it and existing 404/gone handling removes streams for reaped
+tabs.
+WHY: polling must not leave dead tabs forever after auto-reap or eviction.
+SOURCE: issue #182 proposed solution; terminal-tabs P1/P2 UI docs.
+
+Q: What stays out of scope?
+A: No remote terminal, no persistence across restart, no new HTTP route, no
+change to the desktop Cards runner or existing §26 route shapes.
+WHY: the fix is lifecycle and agent cleanup inside the shared PTY registry.
+SOURCE: issue #182 scope; AGENTS.md modularity rules.

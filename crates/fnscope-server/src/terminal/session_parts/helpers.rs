@@ -42,6 +42,9 @@ impl Session {
             }
             None => None,
         };
+        let session_cwd = cwd
+            .as_ref()
+            .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()));
         let (program, args) = shell_invocation(command.as_deref());
         let mut builder = CommandBuilder::new(&program);
         for arg in &args {
@@ -116,6 +119,7 @@ impl Session {
             owner,
             command,
             scope_id: request.scope_id.clone(),
+            cwd: session_cwd,
             started: Instant::now(),
             status: Mutex::new(if is_command {
                 SessionStatus::Running
@@ -124,6 +128,8 @@ impl Session {
             }),
             exit_code: Mutex::new(None),
             duration_ms: Mutex::new(None),
+            exited_at: Mutex::new(None),
+            retire_grace: Mutex::new(None),
             buffer: Mutex::new(AnsiBuffer::default()),
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
@@ -165,6 +171,15 @@ impl Session {
     }
 
     pub(super) fn mark_exited(&self, code: i32) {
+        {
+            let mut exited_at = self
+                .exited_at
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if exited_at.is_none() {
+                *exited_at = Some(Instant::now());
+            }
+        }
         {
             let mut status = self
                 .status
@@ -236,6 +251,35 @@ impl Session {
         self.started
     }
 
+    /// Canonical working directory bound to this session, when one was supplied.
+    pub fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
+    }
+
+    /// Instant the process ended, once known; drives TTL/LRU cleanup.
+    pub fn exited_at(&self) -> Option<Instant> {
+        *self
+            .exited_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Sets the short post-exit grace used by one-off agent command sessions.
+    pub fn set_retire_grace(&self, grace: Duration) {
+        *self
+            .retire_grace
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(grace);
+    }
+
+    /// Per-session post-exit grace overriding the registry owner TTL.
+    pub fn retire_grace(&self) -> Option<Duration> {
+        *self
+            .retire_grace
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Browser-facing metadata.
     pub fn view(&self) -> SessionView {
         SessionView {
@@ -277,36 +321,6 @@ impl Session {
                 pixel_height: 0,
             })
             .map_err(|error| format!("could not resize the terminal: {error}"))
-    }
-
-    /// Kills the process group where the platform allows, then the child; the
-    /// watcher records the exit.
-    pub fn kill(&self) {
-        #[cfg(unix)]
-        {
-            let group = {
-                let master = self
-                    .master
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                master.process_group_leader()
-            };
-            if let Some(group) = group {
-                // SAFETY: the pid comes from the PTY; a group that already exited
-                // returns an error that is intentionally ignored.
-                unsafe {
-                    libc::killpg(group, libc::SIGKILL);
-                }
-            }
-        }
-        let mut child = self
-            .child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(child) = child.as_mut() {
-            let _ = child.kill();
-        }
-        self.mark_exited(-1);
     }
 
     /// ANSI-stripped tail.

@@ -7352,7 +7352,26 @@ test('a session created while open is merged into the tab list', () => {
   // Server rows win for a known id, and duplicates never add a second tab.
   assert.equal(merged[0].status, 'awaiting_input');
   assert.equal(merged[1].owner, 'agent');
-  assert.deepEqual(mergeTerminalSessions(merged, [incoming[0]]).length, 2);
+});
+
+test('terminal reconcile drops tabs the server reaped', () => {
+  const base = {
+    title: 'shell',
+    owner: 'agent',
+    status: 'exited',
+    exitCode: 0,
+    command: 'echo done',
+  };
+  const current = [
+    { ...base, id: 'term-1' },
+    { ...base, id: 'term-reaped' },
+  ];
+  const incoming = [{ ...base, id: 'term-1', status: 'running', title: 'still here' }];
+  const reconciled = mergeTerminalSessions(current, incoming);
+  assert.deepEqual(reconciled.map((session) => session.id), ['term-1']);
+  assert.equal(reconciled[0].status, 'running');
+  assert.equal(reconciled[0].title, 'still here');
+  assert.deepEqual(mergeTerminalSessions(reconciled, []), []);
 });
 
 test('the context note is compact JSON and spoken summaries stay short', () => {
@@ -9275,6 +9294,7 @@ test('watcher helpers label verdicts, summarize findings and stage prompts', () 
   assert.ok(MUTATING_WATCHER_TOOLS.includes('workspace.write_file'));
   assert.ok(MUTATING_WATCHER_TOOLS.includes('terminal.run'));
   assert.ok(MUTATING_WATCHER_TOOLS.includes('terminal.send'));
+  assert.ok(MUTATING_WATCHER_TOOLS.includes('terminal.close'));
   assert.ok(MUTATING_WATCHER_TOOLS.includes('flow.run'));
   assert.ok(MUTATING_WATCHER_TOOLS.includes('task'));
   for (const tool of MUTATING_WATCHER_TOOLS) {

@@ -39,6 +39,8 @@
 - `ui/src/assistant/ShellLiveTail.tsx`: `ShellRunningPill` adds a `Running` pill
   (`data-shell-running`) for background/timed-out shell rows whose process is still live.
 - `ui/scripts/test-lib.mjs`: bundles `liveShell.ts` and tests the matcher.
+- Issue #182 additive lifecycle follow-up: `terminal.close`, auto-retire/eviction and process-tree
+  cleanup live in `docs/features/terminal-lifecycle/` (contract §75).
 
 ## Decisions
 

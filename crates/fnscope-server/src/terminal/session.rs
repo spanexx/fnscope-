@@ -21,6 +21,8 @@ use super::ansi::AnsiBuffer;
 mod core;
 #[path = "session_parts/helpers.rs"]
 mod helpers;
+#[path = "session_parts/process_tree.rs"]
+mod process_tree;
 #[path = "session_parts/runtime.rs"]
 mod runtime;
 pub use core::CreateRequest;

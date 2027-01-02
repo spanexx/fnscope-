@@ -99,6 +99,7 @@ pub fn describe_action(call: &ToolCall) -> String {
         }
         "terminal.run" => format!("Shell  {}", arg("command")),
         "terminal.send" => "Shell  send".to_owned(),
+        "terminal.close" => format!("Shell  close {}", arg("sessionId")),
         "task" => {
             let description = arg("description");
             format!(
@@ -127,6 +128,7 @@ pub(super) fn describe_permission(call: &ToolCall, limit: usize) -> String {
             let input = arg("input");
             format!("$ send to {session}: {input}")
         }
+        "terminal.close" => format!("$ close {}", arg("sessionId")),
         "workspace.write_file" => {
             let path = arg("path");
             let content = arg("content");
@@ -164,6 +166,7 @@ pub(super) fn permission_resources(call: &ToolCall) -> Vec<String> {
     };
     let resource = match call.name.as_str() {
         "terminal.run" | "terminal.send" => arg("command"),
+        "terminal.close" => arg("sessionId"),
         _ => arg("path"),
     };
     if resource.trim().is_empty() {

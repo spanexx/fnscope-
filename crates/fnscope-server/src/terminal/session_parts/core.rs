@@ -1,7 +1,7 @@
 use std::{
     env,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -127,10 +127,16 @@ pub struct Session {
     pub command: Option<String>,
     /// Scope whose workspace root seeded this session, when known.
     pub scope_id: Option<String>,
+    /// Canonical working directory bound to this session, when one was supplied.
+    pub(super) cwd: Option<PathBuf>,
     pub(super) started: Instant,
     pub(super) status: Mutex<SessionStatus>,
     pub(super) exit_code: Mutex<Option<i32>>,
     pub(super) duration_ms: Mutex<Option<u64>>,
+    /// Instant the process ended, used by TTL/LRU cleanup.
+    pub(super) exited_at: Mutex<Option<Instant>>,
+    /// Per-session post-exit grace overriding the owner TTL.
+    pub(super) retire_grace: Mutex<Option<Duration>>,
     pub(super) buffer: Mutex<AnsiBuffer>,
     pub(super) writer: Mutex<Box<dyn Write + Send>>,
     pub(super) master: Mutex<Box<dyn MasterPty + Send>>,

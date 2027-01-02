@@ -179,7 +179,7 @@ impl ServerPermission {
 
     fn limited(&self, call: &ToolCall, resource: &str) -> Effect {
         match call.name.as_str() {
-            "terminal.run" | "terminal.send" => Effect::Ask,
+            "terminal.run" | "terminal.send" | "terminal.close" => Effect::Ask,
             "workspace.write_file"
             | "workspace.patch_file"
             | "workspace.applyFix"

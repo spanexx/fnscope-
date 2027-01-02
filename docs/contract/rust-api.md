@@ -1499,7 +1499,8 @@ pub enum SessionStatus { Idle, Running, AwaitingInput, Exited } // "awaiting_inp
 Routes (all return 403 unless the listener is bound to a loopback address):
 
 - `POST /api/terminal/sessions` â†’ `SessionView`. `owner` is `user` or `agent`; `command` absent opens
-  an interactive shell. Rows/columns are clamped (2â€“200, 10â€“400). At most 32 sessions.
+  an interactive shell. Rows/columns are clamped (2â€“200, 10â€“400). At most 32 sessions; at the cap
+  the oldest exited session is evicted (see Â§75) and only an all-live cap returns 400.
 - `GET /api/terminal/sessions` â†’ `{"sessions":[SessionView]}` oldest first.
 - `POST /api/terminal/sessions/{id}/input` `{"input"}` â†’ 204. Raw bytes, including `\r` and `\x03`.
 - `POST /api/terminal/sessions/{id}/resize` `{"rows","cols"}` â†’ 204.
@@ -4933,3 +4934,36 @@ and existing OpenCode `engine_sessions` keys are unchanged.
   catalog marks OpenCode `installKind: "system"`.
 - Origin/drift: feature pack `docs/features/opencode-sidecar` updated; drift entry D-161
   records the resolution.
+## 75. Terminal session lifecycle, auto-reap and explicit close (2027-01-02, additive)
+
+This section extends sections 23, 26, 27 and 62 without renaming any existing route, tool or
+field.
+
+- `terminal::lifecycle::LifecyclePolicy { agent_exited_ttl, user_exited_ttl, sweep_interval }`
+  defaults to 5 s, 300 s and 200 ms. `SessionRegistry::new()` uses the defaults;
+  `SessionRegistry::with_policy(policy)` accepts custom timing. A background reaper plus lazy
+  pruning on `create`/`list`/`get` removes exited sessions past their owner TTL; live shells are
+  never TTL-reaped.
+- `SessionRegistry::create` evicts the exited session with the earliest start time when the 32
+  session cap is reached, kills it outside the registry lock and inserts the new session; if all
+  sessions are live the existing `too many terminal sessions (limit 32); close one first` error is
+  returned. One-off agent command sessions created by `terminal.run` set a 1.2 s post-exit grace
+  (`Session::set_retire_grace`) so their result is delivered before retirement.
+- `SessionRegistry` adds `remove_for_project(scope_id, root) -> usize` (matches bound scope id or
+  canonical cwd at/under the project root), `shutdown_all() -> usize` (kills all sessions and
+  clears the map), and a `Drop` fallback that calls `shutdown_all`. `WorkspaceServer::shutdown`
+  calls `shutdown_all`; successful `DELETE /api/scopes/{id}` calls `remove_for_project`. Unix
+  teardown kills the PTY process group and waits briefly; Windows runs `taskkill /PID <pid> /T /F`
+  before killing and waiting the child.
+- New server-owned mutating tool `terminal.close { sessionId: string }` (catalog, built-in/MCP/Code
+  Mode registries; not in plan or annotation catalogs) kills and removes one session and returns
+  `{ ok: true, sessionId, closed: true, owner, status }`. Missing/unknown ids fail. Build/limited
+  policy asks and full access allows (destructive shell deny rules still apply to run/send); plan
+  and read-only deny it; watcher mutating lists lock it; OpenCode derives an ask rule and guidance
+  names `terminal.close`; Code Mode renders `fnscope.terminal.close({sessionId:str}) [mut]`. The
+  section 23 allowlist extends to `terminal.close`. Code Mode's filesystem-mutation classifier
+  does not treat `terminal.close` as a project file change.
+- UI: `mergeTerminalSessions(current, incoming)` treats the server list as authoritative: server
+  rows win, unseen incoming sessions append, and current sessions absent from the snapshot are
+  dropped so tabs for reaped/evicted sessions disappear on the 1.5 s dock poll; existing 404/gone
+  SSE handling still removes a reaped active tab.

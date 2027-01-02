@@ -138,6 +138,9 @@ async fn tool_manifest_exposes_schema_origin_and_permission() {
     assert_eq!(send["origin"], "frontend");
     assert_eq!(send["permission"], "ask");
     assert_eq!(find("terminal.run")["permission"], "ask");
+    let close = find("terminal.close");
+    assert_eq!(close["origin"], "backend");
+    assert_eq!(close["permission"], "ask");
     assert_eq!(find("workspace.read_file")["origin"], "backend");
 }
 

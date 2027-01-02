@@ -38,6 +38,10 @@ the assistant stealing focus or opening panels by itself.
   close it and reseed on activation when output moved, so many dock tabs cannot exhaust the
   browser's per-origin connection pool and starve UI-command acknowledgements.
 - `terminal.send` approval preview reads the catalog `input` field (not `text`).
+- Lifecycle follow-up (issue #182, see `docs/features/terminal-lifecycle/`): one-off exited
+  agent command sessions auto-retire after a short 1.2 s grace, the 32-session cap evicts the
+  oldest exited session, and `terminal.close { sessionId }` explicitly kills/removes a session
+  (catalogued, permission-gated, guided and present in the Code Mode manifest).
 
 ## Non-goals
 

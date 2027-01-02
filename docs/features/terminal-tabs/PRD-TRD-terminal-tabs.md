@@ -49,6 +49,8 @@ registry, without losing the Cards runner or browser-lane honesty.
   and the suggestion popup above the command input is removed for a simpler native-terminal feel.
 - Changing the active scope selects/creates a shell scoped to the new project root; old tabs stay
   open, and pre-existing sessions without `scopeId` are not reused for a scope.
+- Session reconcile is authoritative: when the server reaps/evicts a session, the 1.5 s dock poll
+  drops its tab instead of unioning forever (see `docs/features/terminal-lifecycle/`).
 
 ## Evidence
 
