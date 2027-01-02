@@ -1,8 +1,7 @@
 //! Session-scoped QuickJS REPL: one warm interpreter per session plus snapshots.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::atomic::AtomicU8;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use fnscope_agent::CancelToken;
@@ -17,24 +16,12 @@ use crate::agent::code_mode::{
 use crate::agent::trace::Tracer;
 use snapshot::{restore_snapshot, snapshot_key, BASELINE_SCRIPT, SNAPSHOT_SCRIPT};
 
+mod pool;
 mod scanner;
 mod snapshot;
 use scanner::rewrite_declarations;
 
 type WorkerKey = (String, String);
-
-#[derive(Clone)]
-struct WorkerHandle {
-    generation: u64,
-    sender: mpsc::Sender<ReplRequest>,
-}
-
-static NEXT_WORKER: AtomicU64 = AtomicU64::new(1);
-static WORKERS: OnceLock<Mutex<HashMap<WorkerKey, WorkerHandle>>> = OnceLock::new();
-
-fn workers() -> &'static Mutex<HashMap<WorkerKey, WorkerHandle>> {
-    WORKERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 struct ReplRequest {
     host: Arc<Mutex<CodeRunHost>>,
@@ -93,14 +80,14 @@ pub(crate) fn run_session(
     });
     let mut used_generation = None;
     for _ in 0..2 {
-        let handle = worker_sender(&key);
+        let handle = pool::acquire_worker(&key, project_scope_id);
         match handle.sender.send(pending.take().expect("pending request")) {
             Ok(()) => {
                 used_generation = Some(handle.generation);
                 break;
             }
             Err(error) => {
-                evict_worker(&key, handle.generation);
+                pool::evict_worker(&key, handle.generation);
                 pending = Some(error.0);
             }
         }
@@ -109,62 +96,40 @@ pub(crate) fn run_session(
         return QuickJsRun::failure("the Code Mode REPL worker stopped".to_owned());
     };
     match reply_rx.recv() {
-        Ok(result) => result,
+        Ok(result) => {
+            pool::release_worker(&key, generation);
+            result
+        }
         Err(_) => {
-            evict_worker(&key, generation);
+            pool::evict_worker(&key, generation);
             QuickJsRun::failure("the Code Mode REPL worker stopped".to_owned())
         }
     }
 }
 
-fn worker_sender(key: &WorkerKey) -> WorkerHandle {
-    let mut map = workers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(handle) = map.get(key) {
-        return handle.clone();
-    }
-    let (tx, rx) = mpsc::channel::<ReplRequest>();
-    let generation = NEXT_WORKER.fetch_add(1, Ordering::Relaxed);
-    let thread_key = key.1.clone();
-    let spawned = std::thread::Builder::new()
-        .name(format!(
-            "fnscope-repl-{}",
-            &thread_key.chars().take(8).collect::<String>()
-        ))
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || worker_loop(rx));
-    if spawned.is_err() {
-        // Fall back to a dead channel; run_session reports the failure.
-        return WorkerHandle {
-            generation,
-            sender: tx,
-        };
-    }
-    let handle = WorkerHandle {
-        generation,
-        sender: tx,
-    };
-    map.insert(key.clone(), handle.clone());
-    handle
+/// Evicts every warm REPL worker bound to one assistant session.
+pub(crate) fn evict_session(session_id: &str) {
+    pool::evict_session(session_id);
 }
 
-fn evict_worker(key: &WorkerKey, generation: u64) {
-    let mut map = workers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if map
-        .get(key)
-        .is_some_and(|stored| stored.generation == generation)
-    {
-        map.remove(key);
-    }
+/// Evicts every warm REPL worker bound to one project scope.
+pub(crate) fn evict_project(project_scope_id: &str) {
+    pool::evict_project(project_scope_id);
 }
 
-fn worker_loop(rx: mpsc::Receiver<ReplRequest>) {
+/// Drops every warm REPL worker so their threads and QuickJS runtimes exit.
+pub(crate) fn shutdown_all() {
+    pool::shutdown_all();
+}
+
+fn worker_loop(rx: mpsc::Receiver<ReplRequest>, idle_ttl: Duration) {
     let mut inner: Option<(Runtime, Context)> = None;
     let mut restored = false;
-    while let Ok(request) = rx.recv() {
+    loop {
+        let request = match rx.recv_timeout(idle_ttl) {
+            Ok(request) => request,
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         let ReplRequest {
             host,
             code,
@@ -260,18 +225,45 @@ fn worker_loop(rx: mpsc::Receiver<ReplRequest>) {
         });
         owned_runtime.set_interrupt_handler(None);
         if let Ok(snapshot) = context.with(|ctx: Ctx<'_>| ctx.eval::<String, _>(SNAPSHOT_SCRIPT)) {
-            let key = snapshot_key(&engine_id, &session_id);
-            if let Err(error) =
-                store.put_repl_snapshot(&key, &project_scope_id, &engine_id, &snapshot)
-            {
-                Tracer::new(Arc::clone(&store), &session_id, &project_scope_id, None).record(
-                    "code.repl_snapshot",
-                    format!("could not persist REPL snapshot: {error}"),
-                    None,
-                );
-            }
+            persist_snapshot(
+                &store,
+                &engine_id,
+                &session_id,
+                &project_scope_id,
+                &snapshot,
+            );
         }
         let _ = reply.send(result);
+    }
+}
+
+/// Persists one session snapshot unless it exceeds the store's size cap.
+fn persist_snapshot(
+    store: &Arc<Store>,
+    engine_id: &str,
+    session_id: &str,
+    project_scope_id: &str,
+    snapshot: &str,
+) {
+    if snapshot.len() > fnscope_store::MAX_REPL_SNAPSHOT_BYTES {
+        Tracer::new(Arc::clone(store), session_id, project_scope_id, None).record(
+            "code.repl_snapshot",
+            format!(
+                "REPL snapshot skipped: {} bytes exceeds the {} byte limit",
+                snapshot.len(),
+                fnscope_store::MAX_REPL_SNAPSHOT_BYTES
+            ),
+            None,
+        );
+        return;
+    }
+    let key = snapshot_key(engine_id, session_id);
+    if let Err(error) = store.put_repl_snapshot(&key, project_scope_id, engine_id, snapshot) {
+        Tracer::new(Arc::clone(store), session_id, project_scope_id, None).record(
+            "code.repl_snapshot",
+            format!("could not persist REPL snapshot: {error}"),
+            None,
+        );
     }
 }
 
@@ -317,19 +309,21 @@ pub(crate) fn repl_wrapper_script(code: &str) -> String {
 /// Replaces a live worker entry with a dead channel for a restart test.
 #[cfg(test)]
 pub(crate) fn poison_worker_for_test(engine_id: &str, session_id: &str) {
+    pool::poison_for_test(worker_key(engine_id, session_id));
+}
+
+/// Seeds one idle worker entry under a unique session for lifecycle tests.
+#[cfg(test)]
+pub(crate) fn seed_idle_worker_for_test(engine_id: &str, session_id: &str, project_scope_id: &str) {
     let key = worker_key(engine_id, session_id);
-    let (dead_tx, dead_rx) = mpsc::channel::<ReplRequest>();
-    drop(dead_rx);
-    workers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(
-            key,
-            WorkerHandle {
-                generation: 0,
-                sender: dead_tx,
-            },
-        );
+    let handle = pool::acquire_worker(&key, project_scope_id);
+    pool::release_worker(&key, handle.generation);
+}
+
+/// Reports whether the pool still holds a worker entry for one engine/session.
+#[cfg(test)]
+pub(crate) fn has_worker_for_test(engine_id: &str, session_id: &str) -> bool {
+    pool::has_worker(&worker_key(engine_id, session_id))
 }
 
 #[cfg(test)]
@@ -355,25 +349,29 @@ mod tests {
     #[test]
     fn dead_worker_sender_is_evicted_and_replaced() {
         let key = worker_key("test-engine", "as_dead_worker");
-        let (dead_tx, dead_rx) = mpsc::channel::<ReplRequest>();
-        drop(dead_rx);
-        workers()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(
-                key.clone(),
-                WorkerHandle {
-                    generation: 0,
-                    sender: dead_tx,
-                },
-            );
-        evict_worker(&key, 0);
-        assert!(!workers()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains_key(&key));
-        let fresh = worker_sender(&key);
+        pool::poison_for_test(key.clone());
+        pool::evict_worker(&key, 0);
+        assert!(!pool::has_worker(&key));
+        let fresh = pool::acquire_worker(&key, "");
         assert_ne!(fresh.generation, 0);
-        evict_worker(&key, fresh.generation);
+        pool::evict_worker(&key, fresh.generation);
+    }
+
+    #[test]
+    fn evict_session_removes_all_engines_for_only_that_session() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let session = format!("as_evict_{stamp}");
+        let other = format!("as_keep_{stamp}");
+        let engine = format!("test-evict-{stamp}");
+        seed_idle_worker_for_test(&engine, &session, "project-one");
+        seed_idle_worker_for_test(&engine, &other, "project-two");
+        assert!(has_worker_for_test(&engine, &session));
+        evict_session(&session);
+        assert!(!has_worker_for_test(&engine, &session));
+        assert!(has_worker_for_test(&engine, &other));
+        evict_session(&other);
     }
 }

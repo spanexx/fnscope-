@@ -92,6 +92,18 @@ impl Store {
              WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
             [&key],
         )?;
+        let session_ids: Vec<String> = {
+            let mut statement =
+                transaction.prepare("SELECT id FROM assistant_sessions WHERE scope_id = ?1")?;
+            let rows = statement.query_map([&key], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        for session_id in &session_ids {
+            super::orchestrator_threads::delete_repl_snapshots_for_session_on(
+                &transaction,
+                session_id,
+            )?;
+        }
         for table in [
             "agent_sessions",
             "watcher_scope_state",

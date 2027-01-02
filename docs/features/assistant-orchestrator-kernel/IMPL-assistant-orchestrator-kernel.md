@@ -50,6 +50,12 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
   `agent/code_repl.rs` session-scoped QuickJS interpreter with globalThis declaration hoisting,
   persisted `repl_snapshots` and a warm worker map. `code_mode.rs` moved the persistent-context
   helper into the new module to stay under its debt ceiling; the REPL test lives in its own file.
+- 2027-01-02 (surgical correction 4, `fix/issue-184-code-mode-repl-bounds`):
+  `code_repl/pool.rs` bounds warm QuickJS workers (max 4, 10-minute idle TTL, LRU eviction
+  preferring idle entries) with `shutdown_all`/`evict_session`/`evict_project` wired to
+  server shutdown, session reset/delete, watcher reset, and project removal; REPL snapshots
+  cap at 512 KiB and session reset/delete/project forget delete all engine snapshot rows.
+  Pool/store/REPL/server lifecycle tests added; see `docs/decisions/0019-code-mode-repl-bounds.md`.
 - 2026-12-31 (slice 4): UI scroll lock now goes through pure `scrollLockState`; the Jump pill
   shows "Jump to latest" plus a streaming dot; new `assistant/OrchestratorCards.tsx` +
   `assistant/orchestratorApi.ts` render durable questions (options + free text), active waits,

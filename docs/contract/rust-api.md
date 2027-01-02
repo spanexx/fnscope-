@@ -3653,6 +3653,21 @@ covered by tests). The host callback calls `CodeRunHost` in the same process thr
 same `ServerPermission`, `ToolDispatcher`, registry, `code-<run_id>-<seq>` ids,
 `code.call` traces, call log and spill.
 
+**Warm REPL pool and snapshots.** `code_repl` keeps at most 4 warm QuickJS workers across
+all sessions in production builds (`MAX_WARM_WORKERS`; test builds raise the cap so
+parallel harness tests stay deterministic); each worker exits after 10 minutes idle
+(`WORKER_IDLE_TTL`) and the oldest idle worker is LRU-evicted (dropping its sender) when a
+new session needs a slot. In-flight requests finish on their generation, and stale senders
+are replaced on the next call. `code_repl::shutdown_all()` drains every worker on server
+shutdown; `evict_session(session_id)` runs on assistant session reset/delete and watcher
+reset, and `evict_project(project_scope_id)` runs on project removal through
+`EngineRegistry::cleanup_project`. Snapshots in `repl_snapshots` are capped at
+`MAX_REPL_SNAPSHOT_BYTES` (512 KiB): `put_repl_snapshot` rejects larger JSON, workers skip
+storing it with a `code.repl_snapshot` trace, and restore skips oversized legacy rows.
+`reset_assistant_focus`, `delete_assistant_session_for_owner`, and `forget` delete the
+session's builtin and engine-prefixed snapshot rows; `delete_repl_snapshots_for_session`
+exposes the same all-engine deletion for one assistant session.
+
 **Limits.** 120 s clock (paused during approval), 120 nested calls, 100,000-char script,
 8,000-char stdout tail, 2,000 chars per log line, 4 MiB result ceiling, 16,000-char inline
 budget and a 600 s approval wait. A result over the inline budget returns `truncated`,

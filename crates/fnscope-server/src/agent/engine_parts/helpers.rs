@@ -273,6 +273,7 @@ impl EngineRegistry {
 
     /// Kills/removes any engine state bound to one project scope (scope delete).
     pub fn cleanup_project(&self, project_scope_id: &str) {
+        crate::agent::code_repl::evict_project(project_scope_id);
         self.opencode.cleanup_project(project_scope_id);
         self.clear_active_tracer(project_scope_id);
         let root = env::temp_dir().join("fnscope-engines");
@@ -286,6 +287,7 @@ impl EngineRegistry {
 
     /// Stops every engine process and removes per-engine temp state (server shutdown).
     pub fn shutdown_all(&self) {
+        crate::agent::code_repl::shutdown_all();
         self.opencode.shutdown_all();
         self.active_traces
             .lock()

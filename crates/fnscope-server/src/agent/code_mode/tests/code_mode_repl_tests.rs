@@ -86,5 +86,41 @@ fn code_mode_repl_isolates_builtin_and_mcp_workers_for_one_session() {
     let still_isolated = harness.run("return typeof mcpOnly;");
     assert!(still_isolated.ok, "{}", still_isolated.summary);
     assert_eq!(still_isolated.data["result"], "undefined");
+    crate::agent::code_repl::evict_session(&harness.session_id);
+    let _ = std::fs::remove_dir_all(&harness.root);
+}
+
+#[test]
+fn code_mode_repl_skips_oversized_snapshots_and_keeps_worker_warm() {
+    let harness = CodeHarness::build("build", "full");
+    let first = harness.run("const kept = 7; return kept;");
+    assert!(first.ok, "{}", first.summary);
+    let before = harness
+        .store
+        .get_repl_snapshot(&harness.session_id)
+        .expect("snapshot")
+        .expect("persisted snapshot");
+    assert!(before.snapshot_json.contains("\"kept\":7"));
+
+    let oversized = fnscope_store::MAX_REPL_SNAPSHOT_BYTES + 1024;
+    let script = format!("const huge = 'x'.repeat({oversized}); return typeof huge;");
+    let second = harness.run(&script);
+    assert!(second.ok, "{}", second.summary);
+    assert_eq!(second.data["result"], "string");
+    let after = harness
+        .store
+        .get_repl_snapshot(&harness.session_id)
+        .expect("snapshot")
+        .expect("previous snapshot kept");
+    assert_eq!(
+        after.snapshot_json, before.snapshot_json,
+        "oversized snapshot must not overwrite the stored row"
+    );
+    assert!(after.snapshot_json.len() <= fnscope_store::MAX_REPL_SNAPSHOT_BYTES);
+
+    let third = harness.run("return kept;");
+    assert!(third.ok, "{}", third.summary);
+    assert_eq!(third.data["result"], 7);
+    crate::agent::code_repl::evict_session(&harness.session_id);
     let _ = std::fs::remove_dir_all(&harness.root);
 }

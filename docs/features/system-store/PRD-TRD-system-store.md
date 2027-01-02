@@ -17,7 +17,8 @@ request is one local store for the whole machine.
 3. `fnscope projects` lists stored projects with counts, scan time and canonical root.
 4. `fnscope forget <dir>` removes one project and its child rows, including
    project-scope-keyed agent sessions, watcher state/findings, turns and pending
-   sub-agent/REPL rows; re-opening the same folder starts clean.
+   sub-agent/REPL rows (snapshots are also deleted per assistant session on reset/delete,
+   and snapshots above 512 KiB are rejected); re-opening the same folder starts clean.
 5. `fnscope scan --out <dir>` writes `fn-graph.json` and, with `--enrich`, `enrich-cache.json`
    into that directory. This is the portable artifact path; it does not write the store.
 6. A workspace config scans each scope into the store; `/api/scopes` lists them and switching

@@ -70,6 +70,19 @@ The orchestrator ran every gate and owns the commit. These are the final-tree re
 - **CLI:** `fnscope code` remains a thin HTTP client posting `code.run`; no JavaScript runs
   in the CLI.
 
+## Correction (2027-01-02): bounded REPL workers and snapshots
+
+- Added `code_repl/pool.rs`: max 4 warm workers, 10-minute idle TTL, LRU eviction of the
+  oldest idle worker (busy entries only when no idle slot exists), `shutdown_all`,
+  `evict_session`, and `evict_project`; server shutdown, session reset/delete, watcher
+  reset, and project removal call the matching lifecycle hook.
+- `repl_snapshots` rows are capped at `MAX_REPL_SNAPSHOT_BYTES` (512 KiB); oversized
+  writes are rejected/skipped (legacy oversized rows are not restored), and reset/delete/
+  forget remove every engine snapshot for the assistant session.
+- Tests added: pool bound/idle/LRU/shutdown/eviction unit tests; REPL oversized-snapshot
+  warm test; store cap/reset/delete/forget tests; server session-reset, watcher-reset and
+  project-removal lifecycle tests. Full gates run by the orchestrator.
+
 ## A/B v6 (QuickJS runtime, final)
 
 - Fixed hotel prompt: 1,897 chars. Model: `opencode-go/subq-savant-1.4-free#max`. Thinking:
