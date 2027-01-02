@@ -33,7 +33,7 @@
 5. Delete kills the process group (Unix) or the child (Windows), then removes the session.
 6. Issue #182 lifecycle follow-up adds owner TTL cleanup, oldest-exited eviction at the 32 cap,
    process-tree teardown on shutdown/project removal and `terminal.close`; see
-   `docs/features/terminal-lifecycle/` and contract §75.
+   `docs/features/terminal-lifecycle/` and contract §76.
 
 ## Decisions
 

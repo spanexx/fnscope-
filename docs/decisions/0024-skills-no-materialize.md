@@ -1,4 +1,4 @@
-# 0019 - Builtin skill list/read stays read-only in memory
+# 0024 - Builtin skill list/read stays read-only in memory
 
 Status: accepted 2027-01-02.
 
@@ -32,4 +32,4 @@ still let external coding agents discover a chosen skill without recreating the
 - Projects with no `.agents/skills` remain untouched after list/read.
 - Existing materialized builtins can be cleaned safely on demand; list/read never
   auto-delete user files.
-- Contract §46/§63, affected feature docs and drift D-161 record the amended surface.
+- Contract §46/§63, affected feature docs and drift D-167 record the amended surface.

@@ -8,6 +8,7 @@ use fnscope_agent::{
 };
 use fnscope_store::Store;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

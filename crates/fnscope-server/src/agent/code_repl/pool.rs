@@ -273,10 +273,10 @@ mod tests {
         assert!(!map.contains_key(&key("builtin", "expired")));
         assert!(map.contains_key(&key("builtin", "busy")));
         assert!(map.contains_key(&key("builtin", "fresh")));
-        assert_eq!(
+        assert!(matches!(
             expired_receiver.recv_timeout(Duration::from_millis(10)),
             Err(RecvTimeoutError::Disconnected)
-        );
+        ));
     }
 
     #[test]
@@ -360,13 +360,13 @@ mod tests {
         let drained = drain_workers(&mut map);
         assert!(map.is_empty());
         drop(drained);
-        assert_eq!(
+        assert!(matches!(
             first_receiver.recv_timeout(Duration::from_millis(10)),
             Err(RecvTimeoutError::Disconnected)
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             second_receiver.recv_timeout(Duration::from_millis(10)),
             Err(RecvTimeoutError::Disconnected)
-        );
+        ));
     }
 }

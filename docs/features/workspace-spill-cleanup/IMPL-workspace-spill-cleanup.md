@@ -1,7 +1,7 @@
 # IMPL - workspace spill path containment and temp cleanup
 
 Origin decision: `docs/features/workspace-spill-cleanup/GRILL-workspace-spill-cleanup.txt`;
-contract: `docs/contract/rust-api.md` section 75; drift row D-161.
+contract: `docs/contract/rust-api.md` section 77; drift row D-165.
 
 ## Phases
 
@@ -46,7 +46,7 @@ contract: `docs/contract/rust-api.md` section 75; drift row D-161.
 
 ### 4. Docs and gates
 
-- Contract section 75, drift row D-161, decision 0019, this origin pack, and notes in
+- Contract section 77, drift row D-165, decision 0020, this origin pack, and notes in
   `opencode-sidecar` and `native-filesystem-workspace` docs.
 - Verification owner: orchestrator (`cargo fmt --all -- --check`, scoped/full workspace tests,
   UI build/check, `check-modularity.sh`, `check-culture.sh`, surface installs).

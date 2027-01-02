@@ -1,4 +1,4 @@
-# 0019 - Durability journal redaction and terminal pruning
+# 0022 - Durability journal redaction and terminal pruning
 
 Status: accepted 2027-01-02.
 

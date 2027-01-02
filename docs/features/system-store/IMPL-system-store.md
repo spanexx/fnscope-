@@ -79,7 +79,7 @@
 
 ## Privacy follow-up (2027-01-02)
 
-- `store/durability_journal.rs` (issue #185, contract §75): `durability_journal` payloads are
+- `store/durability_journal.rs` (issue #185, contract §78): `durability_journal` payloads are
   redacted at append (`prompt-only` keys and `data:image/` URLs removed), terminal turns retain
   one bounded summary row (400-char strings, 24-hour retention), and `Store::open` prunes orphan
   and old terminal rows. Tests in `tests/durability_journal_tests.rs`.

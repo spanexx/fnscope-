@@ -83,4 +83,4 @@
   Cards → Commands relabel; `SHORTCUT_CATALOG` now says `Clear the Commands terminal log`.
 - Issue #182 lifecycle follow-up: `mergeTerminalSessions` now reconciles against the authoritative
   server list and drops reaped/evicted tabs; see `docs/features/terminal-lifecycle/` and contract
-  §75.
+  §76.

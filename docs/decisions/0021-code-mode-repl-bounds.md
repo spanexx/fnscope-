@@ -1,4 +1,4 @@
-# 0019 - Bounded Code Mode REPL workers and snapshot cleanup
+# 0021 - Bounded Code Mode REPL workers and snapshot cleanup
 
 Status: accepted 2027-01-02.
 
@@ -9,7 +9,7 @@ WorkerHandle>` with no idle timeout, no size bound and no lifecycle removal. Eve
 held an 8 MB worker thread blocked forever on its channel plus a QuickJS runtime allowed
 256 MB. `repl_snapshots` rows were written after every `code.run` with no size cap and were
 never deleted when a session reset, watcher reset, or project removal happened, so the
-"bounded warm interpreter per session" promise was not true (drift D-161).
+"bounded warm interpreter per session" promise was not true (drift D-166).
 
 ## Decisions
 

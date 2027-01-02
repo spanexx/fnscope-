@@ -1,4 +1,4 @@
-# 0019 - Storage retention, complete cleanup and SQLite page reclaim
+# 0023 - Storage retention, complete cleanup and SQLite page reclaim
 
 Status: accepted 2027-01-02.
 

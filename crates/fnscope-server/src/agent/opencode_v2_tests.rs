@@ -331,7 +331,8 @@ fn failed_spawn_removes_entire_sidecar_temp_directory() {
         None,
         None,
     )
-    .expect_err("missing binary must fail");
+    .err()
+    .expect("missing binary must fail");
     assert!(error
         .to_string()
         .contains("could not start OpenCode sidecar"));
@@ -361,7 +362,8 @@ fn startup_process_exit_removes_sidecar_temp_directory() {
         None,
         None,
     )
-    .expect_err("/bin/false must exit during startup");
+    .err()
+    .expect("/bin/false must exit during startup");
     assert!(error.to_string().contains("exited during startup"));
     let dir = env::temp_dir()
         .join(SIDECAR_TEMP_DIR)

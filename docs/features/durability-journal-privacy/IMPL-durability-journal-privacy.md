@@ -27,7 +27,7 @@ PRD-TRD: `PRD-TRD-durability-journal-privacy.md`
 - `crates/fnscope-store/src/tests/durability_journal_tests.rs` (declared in `tests/mod.rs`):
   redaction, terminal bounding/compaction, prune-by-cutoff (suspended retention, orphan and old
   failed removal) and automatic store-open pruning tests.
-- `docs/contract/rust-api.md` §75, `docs/drift.md` D-161, `docs/decisions/0019-durability-journal-privacy.md`,
+- `docs/contract/rust-api.md` §78, `docs/drift.md` D-161, `docs/decisions/0022-durability-journal-privacy.md`,
   `docs/features/assistant-orchestrator-kernel/{PRD-TRD,IMPL}-assistant-orchestrator-kernel.md`.
 
 ## Public API adds

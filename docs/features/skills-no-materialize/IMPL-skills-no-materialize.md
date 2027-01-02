@@ -18,7 +18,7 @@ Date: 2027-01-02
   `docs/features/{blueprint-project,schema-model,fnscope-base}/simulate.sh`: open a
   scratch copy of `tests/fixtures/sample_app` instead of the tracked fixture.
 - Updated contract §46/§63, affected feature docs/concepts, master spec, system-store
-  pack, drift D-161 and decision 0019.
+  pack, drift D-167 and decision 0024.
 
 ## Non-goals
 

@@ -1,7 +1,7 @@
 # PRD-TRD — durability journal privacy and pruning
 
 Pack: `durability-journal-privacy`
-Contract: `docs/contract/rust-api.md` §75 (additive; schema stays 42)
+Contract: `docs/contract/rust-api.md` §78 (additive; schema stays 42)
 GRILL: `GRILL-durability-journal-privacy.txt`
 
 ## Problem
