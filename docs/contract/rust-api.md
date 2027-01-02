@@ -1500,7 +1500,7 @@ Routes (all return 403 unless the listener is bound to a loopback address):
 
 - `POST /api/terminal/sessions` â†’ `SessionView`. `owner` is `user` or `agent`; `command` absent opens
   an interactive shell. Rows/columns are clamped (2â€“200, 10â€“400). At most 32 sessions; at the cap
-  the oldest exited session is evicted (see Â§75) and only an all-live cap returns 400.
+  the oldest exited session is evicted (see §76) and only an all-live cap returns 400.
 - `GET /api/terminal/sessions` â†’ `{"sessions":[SessionView]}` oldest first.
 - `POST /api/terminal/sessions/{id}/input` `{"input"}` â†’ 204. Raw bytes, including `\r` and `\x03`.
 - `POST /api/terminal/sessions/{id}/resize` `{"rows","cols"}` â†’ 204.
@@ -4954,9 +4954,9 @@ and existing OpenCode `engine_sessions` keys are unchanged.
 - UI/status: AI Settings shows the detected system binary path and actual version (from the
   engine descriptor/`opencodeVersion`) and has no pinned-engine install action; the Agent
   catalog marks OpenCode `installKind: "system"`.
-- Origin/drift: feature pack `docs/features/opencode-sidecar` updated; drift entry D-161
+- Origin/drift: feature pack `docs/features/opencode-sidecar` updated; drift entry D-163
   records the resolution.
-## 75. Terminal session lifecycle, auto-reap and explicit close (2027-01-02, additive)
+## 76. Terminal session lifecycle, auto-reap and explicit close (2027-01-02, additive)
 
 This section extends sections 23, 26, 27 and 62 without renaming any existing route, tool or
 field.
@@ -4989,7 +4989,7 @@ field.
   rows win, unseen incoming sessions append, and current sessions absent from the snapshot are
   dropped so tabs for reaped/evicted sessions disappear on the 1.5 s dock poll; existing 404/gone
   SSE handling still removes a reaped active tab.
-## 75. Windows absolute spill paths and bounded spill/temp cleanup (2027-01-02, additive)
+## 77. Windows absolute spill paths and bounded spill/temp cleanup (2027-01-02, additive)
 
 Additive containment and lifecycle guarantees; wire JSON, schema and tool names are unchanged.
 This supersedes the 24-hour-only startup note in section 54 and the protected-scope exemption in
@@ -5033,7 +5033,7 @@ section 60.
   `fnscope-go-cache` are pruned at startup and after Go/Rust invocations: files older than 7 days
   are removed and oldest remaining files are evicted until the combined cache fits 512 MiB
   (`runner::RUNNER_CACHE_CAP_BYTES`).
-## 75. Durability journal redaction and terminal pruning (2027-01-02, additive)
+## 78. Durability journal redaction and terminal pruning (2027-01-02, additive)
 
 No schema change (stays 42). The durability journal is explicit-recovery data only; prompt-only
 fields documented as never archived are not persisted.
@@ -5060,7 +5060,7 @@ fields documented as never archived are not persisted.
   orphan journal rows (no `turns` row) are deleted, legacy payloads are redacted, terminal turns
   are compacted to one bounded summary, and terminal summaries older than the retention window
   are removed.
-## 75. Storage retention, complete cleanup, cancellable waits and page reclaim (issue #186)
+## 79. Storage retention, complete cleanup, cancellable waits and page reclaim (issue #186)
 
 Additive store/server behaviour; schema stays 42 with additive indexes only.
 

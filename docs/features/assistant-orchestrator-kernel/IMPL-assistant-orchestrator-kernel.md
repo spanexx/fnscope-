@@ -42,7 +42,7 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
 - 2027-01-02 (privacy follow-up, issue #185): `RecoveryCheckpoint` safe projection in
   `agent/recovery.rs`; store-boundary redaction/pruning in `store/durability_journal.rs`;
   terminal turns compact to one bounded summary row and `Store::open` prunes old/orphan rows
-  (pack `durability-journal-privacy`, contract §75, D-161, decision 0019).
+  (pack `durability-journal-privacy`, contract §78, D-161, decision 0022).
 - 2026-12-31 (slice 2): new `agent/waits.rs` persistent wait engine (timer/event/file/command,
   startup re-arms non-command waits and fails command waits closed), `agent/orchestrator_tools.rs`
   registering `wait.for`/`wait.list`/`wait.cancel`/`question.ask` as core tools, routes
@@ -59,7 +59,7 @@ PRD-TRD: `PRD-TRD-assistant-orchestrator-kernel.md`
   preferring idle entries) with `shutdown_all`/`evict_session`/`evict_project` wired to
   server shutdown, session reset/delete, watcher reset, and project removal; REPL snapshots
   cap at 512 KiB and session reset/delete/project forget delete all engine snapshot rows.
-  Pool/store/REPL/server lifecycle tests added; see `docs/decisions/0019-code-mode-repl-bounds.md`.
+  Pool/store/REPL/server lifecycle tests added; see `docs/decisions/0021-code-mode-repl-bounds.md`.
 - 2026-12-31 (slice 4): UI scroll lock now goes through pure `scrollLockState`; the Jump pill
   shows "Jump to latest" plus a streaming dot; new `assistant/OrchestratorCards.tsx` +
   `assistant/orchestratorApi.ts` render durable questions (options + free text), active waits,

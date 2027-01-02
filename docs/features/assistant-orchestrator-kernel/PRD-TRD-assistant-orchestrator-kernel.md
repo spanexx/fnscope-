@@ -39,7 +39,7 @@ Public store helpers:
 - `durability_journal` holds explicit-recovery data only: `checkpoint_json` uses the redacted
   `RecoveryCheckpoint` projection (never image/active context/terminal digest/screen snapshot/
   workbench context/quoted ranges/context refs/focus/full history), terminal turns compact to
-  one bounded summary row, and `prune_durability_journal` runs at store open (see contract §75
+  one bounded summary row, and `prune_durability_journal` runs at store open (see contract §78
   and `docs/features/durability-journal-privacy/`).
 - `create_session_wait`, `get_session_wait`, `list_session_waits`, `finish_session_wait`.
 - `create_ask_user_question`, `list_ask_user_questions`, `get_ask_user_question`,

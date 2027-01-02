@@ -1,4 +1,4 @@
-# 0019 - Windows absolute spill paths and bounded spill/temp cleanup
+# 0020 - Windows absolute spill paths and bounded spill/temp cleanup
 
 Status: accepted 2027-01-02.
 

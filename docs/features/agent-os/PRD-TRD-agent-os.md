@@ -156,7 +156,7 @@ must leave fnscope fully usable, and multiple engines must be installable with o
   `shutdown_all()` for server shutdown; `prune_stale(temp_root, age)` called at startup.
   `remove_scope` route calls engine cleanup; `WorkspaceServer::shutdown` calls registry
   shutdown; Tauri already calls `server.shutdown()` on exit.
-- System OpenCode only (2027-01-02, D-161): discovery prefers `FNSCOPE_OPENCODE_BIN`, then
+- System OpenCode only (2027-01-02, D-163): discovery prefers `FNSCOPE_OPENCODE_BIN`, then
   system `opencode` on PATH, then standard system locations. The pinned one-click installer
   (`install_opencode*`), `/api/agent/engines/opencode/install` route and AI Settings install
   action were removed; legacy manager-owned `<engines_dir>/opencode` directories are cleaned

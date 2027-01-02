@@ -79,6 +79,7 @@ fn sensitive_request() -> AssistantRequest {
 #[tokio::test]
 async fn checkpoint_request_uses_the_real_journal_shape() {
     let (root, shared) = temp_store("checkpoint");
+    let shared = Arc::new(shared);
     let controller = Arc::new(crate::agent::turns::TurnController::new(Some(Arc::clone(
         &shared,
     ))));
@@ -115,6 +116,7 @@ async fn checkpoint_request_uses_the_real_journal_shape() {
 #[tokio::test]
 async fn checkpoint_request_excludes_prompt_only_fields() {
     let (root, shared) = temp_store("redact");
+    let shared = Arc::new(shared);
     let controller = Arc::new(crate::agent::turns::TurnController::new(Some(Arc::clone(
         &shared,
     ))));
@@ -171,6 +173,7 @@ async fn checkpoint_request_excludes_prompt_only_fields() {
 #[tokio::test]
 async fn completed_turn_checkpoint_is_compacted_and_sensitive_fields_are_pruned() {
     let (root, shared) = temp_store("prune");
+    let shared = Arc::new(shared);
     let controller = Arc::new(crate::agent::turns::TurnController::new(Some(Arc::clone(
         &shared,
     ))));

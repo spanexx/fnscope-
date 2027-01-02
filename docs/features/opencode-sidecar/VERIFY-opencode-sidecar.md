@@ -43,7 +43,7 @@ without a matching check.
 - Existing `opencode.rs` tests updated for the `OpencodeManager { lifecycle: ... }` field,
   v2 config/health/schema and `cleanup_project_removes_scope_temp_dir_and_system_binary_is_reported`.
 
-## System OpenCode v2 correction (2027-01-02, D-161)
+## System OpenCode v2 correction (2027-01-02, D-163)
 
 Status: implementation complete; orchestrator gates and live system-OpenCode smoke PENDING.
 
@@ -59,7 +59,7 @@ Status: implementation complete; orchestrator gates and live system-OpenCode smo
   and a live smoke against the installed system OpenCode 2.7.0 with the configured provider
   plus browser/desktop UI status showing the system path/version and no install action.
 
-## Spill/temp cleanup delivery (2027-01-02, D-161)
+## Spill/temp cleanup delivery (2027-01-02, D-165)
 
 Status: author wrote focused tests but did not run cargo/UI/surface commands.
 

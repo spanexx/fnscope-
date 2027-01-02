@@ -4,6 +4,7 @@
 //! its sub-agent type. It never receives the `task` tool, so depth is one.
 
 use super::*;
+use std::path::PathBuf;
 
 /// Runs one delegated task in scope `s<parent>.<k>` with isolated context.
 pub(super) struct ChildHarness {

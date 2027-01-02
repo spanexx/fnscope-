@@ -24,7 +24,7 @@ pub mod diagnostics;
 pub mod engine;
 pub mod goal_context;
 pub mod guidance;
-mod maintenance;
+pub(crate) mod maintenance;
 pub mod mcp;
 pub mod mcp_bridge;
 mod mcp_bridge_registry;

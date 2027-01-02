@@ -137,7 +137,7 @@ Reviewed against the `hospitality` assistant export and its backing OpenCode ses
   drift row D-147 records the change with verification pending orchestrator; contract
   section 64 documents the env key and lifecycle guarantees.
 
-## System OpenCode v2 adapter (2027-01-02, D-161)
+## System OpenCode v2 adapter (2027-01-02, D-163)
 
 - `agent/opencode_v2.rs` — pure v2 normalization: version/auth/url helpers, random sidecar
   password, `normalize_v2_messages` (`content`/tool-state/tokens/finish to v1 `{info,parts}`),
@@ -165,7 +165,7 @@ Reviewed against the `hospitality` assistant export and its backing OpenCode ses
 - Tests: `opencode_v2_tests.rs` (v2 normalization/events/config/catalog/permission reply and
   failed-spawn cleanup), `opencode_permission_tests.rs`, updated config/health/permission
   tests and modularity debt ceilings.
-## Spill/temp cleanup (2027-01-02, D-161)
+## Spill/temp cleanup (2027-01-02, D-165)
 
 - **Failed-spawn cleanup** - `spawn_sidecar` wraps its per-scope temp directory in
   `agent::temp_dirs::DirCleanupGuard`, writes a `.owner` pid marker and disarms the guard only
@@ -177,7 +177,7 @@ Reviewed against the `hospitality` assistant export and its backing OpenCode ses
   (plus spill) before the legacy age prune.
 - **Trace rotation** - `agent/trace.rs` rotates plain `fnscope-trace.log` mirrors to `.1`
   before crossing `TRACE_LOG_CAP_BYTES` (1 MiB), covering both OpenCode and external engines.
-- **Docs/drift** - contract section 75, drift row D-161 and origin pack
+- **Docs/drift** - contract section 77, drift row D-165 and origin pack
   `docs/features/workspace-spill-cleanup/` record the change; verification remains pending
   orchestrator gates.
 

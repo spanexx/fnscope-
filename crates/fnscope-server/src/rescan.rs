@@ -350,7 +350,7 @@ mod tests {
             scopes: Vec::new(),
             default_scope: "default".to_owned(),
             bind: "127.0.0.1:0".parse().expect("bind"),
-            invoke_mode: fnscope_model::InvokeMode::Simulate,
+            invoke_mode: crate::InvokeMode::Simulate,
             watch: false,
             db_path: None,
         }));

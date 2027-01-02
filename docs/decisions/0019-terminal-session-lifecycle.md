@@ -40,4 +40,4 @@ path (issue #182).
   requirement asks to expire open shells; today open shells stay bounded by the
   32-slot cap and explicit close.
 - No HTTP route or `SessionView` field changed; additive `terminal.close` tool
-  and additive Rust lifecycle methods are recorded in contract section 75.
+  and additive Rust lifecycle methods are recorded in contract section 76.

@@ -322,8 +322,8 @@ runs on project removal. REPL snapshots are capped at 512 KiB: the store rejects
 writes, workers skip them with a `code.repl_snapshot` trace, and restore skips oversized
 legacy rows. Session reset, session delete, and project forget remove every engine's
 snapshot row for that session (builtin plus `engine:session` keys). Warm-session restore
-semantics are unchanged. See `docs/decisions/0019-code-mode-repl-bounds.md` and drift
-D-161.
+semantics are unchanged. See `docs/decisions/0021-code-mode-repl-bounds.md` and drift
+D-166.
 
 ## Non-Goals
 

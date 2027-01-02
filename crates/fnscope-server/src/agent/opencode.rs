@@ -4497,7 +4497,7 @@ mod tests {
             &json!({ "live": false })
         ));
     }
-    fn rule_effect(config: &Value, action: &str) -> Option<&str> {
+    fn rule_effect<'a>(config: &'a Value, action: &str) -> Option<&'a str> {
         config
             .get("permissions")?
             .as_array()?

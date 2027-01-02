@@ -94,11 +94,11 @@ A: Engine discovery resolves a bundled sibling binary and a pinned per-user engi
 with an in-app one-click installer endpoint for the pinned OpenCode release; cleanup kills the
 sidecar process tree, removes its temp config/log/trace directory on project scope delete and
 server shutdown, and prunes stale temp directories at startup. (Superseded by the system-only
-correction below and D-161.)
+correction below and D-163.)
 WHY: One-click installation and automatic cleanup with no stray OpenCode processes or temp files.
 SOURCE: user request.
 
-Q: How are install and cleanup handled (2027-01-02 correction, D-161)?
+Q: How are install and cleanup handled (2027-01-02 correction, D-163)?
 A: One system-installed OpenCode only (`FNSCOPE_OPENCODE_BIN` -> PATH -> standard
 locations). The bundled sibling and pinned one-click installer are removed; legacy
 manager-owned engine dirs are cleaned up. OpenCode runs as `opencode serve --stdio` with a
@@ -107,7 +107,7 @@ Cleanup closes stdin, kills the process tree, removes the whole temp config/log/
 directory on failed spawn/release/scope delete/server shutdown, and prunes stale temp dirs
 at startup.
 WHY: The user requires the single updated system OpenCode, not a second managed 1.19.5 copy.
-SOURCE: GitHub issue #181 acceptance criteria; D-161.
+SOURCE: GitHub issue #181 acceptance criteria; D-163.
 
 Q: What is out of scope?
 A: Replacing the host OS; running multiple engines on one turn; full security sandboxing for
