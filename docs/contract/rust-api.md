@@ -2660,8 +2660,11 @@ pruned from SQLite (resetting the active skill pointer to `builtin-default`, nev
 the folder). UI/assistant `create_skill`, `update_skill` and `delete_skill` write/remove the
 canonical file/folder before updating the SQLite cache; renaming a skill moves its folder and
 removes the old one. Code-owned builtin skills (`builtin-default`, `fnscope-cli`, `fnscope-mcp`,
-`fnscope-code`) remain read-only and are materialized to disk on skill listing instead of on
-project creation.
+`fnscope-code` and the bundled strategy skills) remain read-only and resolve in memory:
+`list_skills` / `get_skill` never create or modify `.agents/skills`. Explicit
+`Store::materialize_skill(root, skill_id)` writes only the selected skill, and
+`Store::cleanup_materialized_builtin_skills(root)` removes only fnscope-owned builtin files
+whose `.fnscope-owner` digest matches while preserving user-edited/unowned files.
 
 The active approved goal is canonical at `.agents/goals/GOAL.md` (heading title, Markdown intent
 with a duplicate leading title heading stripped, then `## Constraints` bullets when present).
@@ -4249,8 +4252,8 @@ Existing rows load with empty links/default strategy; `forget` behavior is uncha
 ### Inbuilt execution strategies and detachable manifests
 - `ExecutionStrategy { id, name, description, instructions, kind, watcherMode, workflow,
   builtin }` with two code-owned builtins: `feature-pipeline` (`kind: pipeline`) and
-  `surgical-change` (`kind: surgical`). Both are also builtin skills materialized under
-  `.agents/skills/<id>/SKILL.md` and visible through `skill.list`/`skill.get`.
+  `surgical-change` (`kind: surgical`). Both are also builtin skills resolved in memory and
+  visible through `skill.list`/`skill.get` without list/read materialization.
 - Custom manifests load from `<project>/.agents/strategies/*.json` with the same fields;
   invalid ids/names/instructions or id collisions are ignored. Skill adoption skips every
   builtin id including the two strategy skills.
@@ -4487,10 +4490,13 @@ external skills (`interconnected-simulation`, `git-flow`, `typecheck`, `update-b
 are not invented. `builtin_skills()` returns 20 records (default + 3 tool cookbooks + 16
 bundled local skills); `builtin_skill`, `is_builtin_skill_id`, `skill_folder_slug` and
 `skill.get` resolve those slugs and stay read-only/protected. `list_skills` / `get_skill`
-materialize `.agents/skills/<slug>/SKILL.md` for every builtin and the exact companion
-files for bundled skills; bundled `SkillRecord.instructions` equals the exact local
-Markdown body after frontmatter. Builtin folders/files keep the ownership-marker
-protection.
+never materialize builtins: they resolve in memory and leave the project filesystem
+untouched. Explicit `materialize_skill(root, skill_id)` writes only the selected skill
+(`SKILL.md` plus exact companion files for bundled skills); bundled
+`SkillRecord.instructions` equals the exact local Markdown body after frontmatter.
+`cleanup_materialized_builtin_skills(root)` removes only files in fnscope-owned builtin
+folders whose `.fnscope-owner` digest matches, preserving user-edited, unmarked and
+user-added files.
 
 ### Archived custom skills
 
@@ -4527,7 +4533,8 @@ effective active strategy:
 `detach_strategy_manifest(root) -> StrategyDetachOutcome`,
 `list_archived_skills(root) -> Vec<SkillRecord>`, plus the existing
 `list_execution_strategies`, `get_execution_strategy`, `strategy_known`,
-`set_active_strategy`, `list_skills`, `get_skill`, `create_skill`, `update_skill`,
+`set_active_strategy`, `list_skills`, `get_skill`, `materialize_skill`,
+`cleanup_materialized_builtin_skills`, `create_skill`, `update_skill`,
 `delete_skill`, `set_goal_state`, `set_goal_state_with_strategy`, `save_plan`,
 `goal_state`, `goal_context`. `goal_context` gains optional `strategy` and
 `strategy_manifest` and its rendered pointer names `.agents/strategy.yaml`, active routes

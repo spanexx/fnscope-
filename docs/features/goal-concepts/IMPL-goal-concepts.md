@@ -14,7 +14,7 @@ Worktree: `feature/goal-concepts`
 ## Phase 1 — Model + store (schema 20)
 - [x] fnscope-model: `GoalRecord`, `GoalRevision`, `SkillRecord`, `GoalState`, `PlanPatch`,
       `PlanRecord`, `GoalContext`, `DEFAULT_SKILL_ID`, `default_skill`, `parse_goal_text`.
-- [x] fnscope-store: schema 20 tables (v19 concept rows/columns migrate to skills), goals/revisions update flow, proposals approve/reject, skills with builtin materialized into `.agents/skills/<slug>/SKILL.md`, plans/patches with validation, goal-state, goal-context, forget cleanup; unit tests.
+- [x] fnscope-store: schema 20 tables (v19 concept rows/columns migrate to skills), goals/revisions update flow, proposals approve/reject, custom skills materialized into `.agents/skills/<slug>/SKILL.md` (builtins resolve in memory; explicit selected-skill materialization/cleanup added 2027-01-02), plans/patches with validation, goal-state, goal-context, forget cleanup; unit tests.
 
 ## Phase 2 — Server routes
 - [x] goals routes module + router wiring, error mapping 400/404, goal-state endpoints.

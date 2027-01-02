@@ -83,6 +83,15 @@
   redacted at append (`prompt-only` keys and `data:image/` URLs removed), terminal turns retain
   one bounded summary row (400-char strings, 24-hour retention), and `Store::open` prunes orphan
   and old terminal rows. Tests in `tests/durability_journal_tests.rs`.
+## Addendum 2027-01-02 — skill reads stay filesystem read-only
+
+- `Store::list_skills`/`get_skill` no longer write built-in skill files; builtins resolve in
+  memory through `builtin_skill`, `builtin_skills` and `effective_skills`.
+- New `skill_materialization.rs` owns explicit selected-skill materialization
+  (`Store::materialize_skill`) and owned-only cleanup
+  (`Store::cleanup_materialized_builtin_skills`); user-edited/unowned files stay untouched.
+- Store tests in `tests/part09.rs` and `tests/part22.rs` cover read-only list/get, selected
+  materialization and cleanup; browser/test lanes open a scratch `sample_app` copy.
 
 ## Risks
 

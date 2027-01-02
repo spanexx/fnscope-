@@ -77,6 +77,17 @@ stamp. Foreign keys are on; WAL and a 5-second busy timeout are enabled.
 - A shared database between Windows and WSL; each environment uses its own data directory unless
   `FNSCOPE_DB` points both at the same file.
 
+## Addendum 2027-01-02 — skill reads are filesystem read-only
+
+Project skill listing/reading never writes built-in skill files: `list_skills` and
+`get_skill` resolve the 20 code-owned built-ins in memory (`builtin_skill`,
+`builtin_skills`, `effective_skills`) and leave `.agents/skills` untouched when absent.
+Explicit `Store::materialize_skill(root, skill_id)` writes only the selected skill;
+`Store::cleanup_materialized_builtin_skills(root)` removes only fnscope-owned builtin files
+whose `.fnscope-owner` digest still matches, preserving user-edited/unowned files. Browser
+and test lanes open a scratch copy of `tests/fixtures/sample_app` so the tracked fixture
+stays clean.
+
 ## Tests
 
 - Store round-trip through normalized tables; revision increments; cache upsert; forget isolation.

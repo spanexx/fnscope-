@@ -86,7 +86,9 @@ DiskFirstGoalSkills (store adapter)
   edits update cache fields/revisions, disk deletions prune rows and reset
   active pointers without recreation, and explicit delete removes the
   canonical folder/file. Builtin skills stay code-owned read-only catalog
-  entries materialized on skill listing; custom skills are disk-canonical.
+  entries resolved in memory (list/read never write them to disk; explicit
+  `materialize_skill` writes only the selected skill and cleanup removes only
+  fnscope-owned builtin files); custom skills are disk-canonical.
   `.agents` is visible in the file inventory while `.fnscope-*` markers are
   hidden from it.
 

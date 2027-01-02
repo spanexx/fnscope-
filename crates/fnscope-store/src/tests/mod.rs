@@ -346,3 +346,4 @@ mod part31;
 mod part32;
 
 mod durability_journal_tests;
+mod skill_materialization;

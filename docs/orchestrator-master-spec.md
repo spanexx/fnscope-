@@ -144,7 +144,7 @@ Still missing: a daemon-owned temporal service/uptime clock, automatic provider 
 Workspace skills and strategy: `BUILT`.
 
 - Project files: `.agents/skills/<slug>/SKILL.md` and `.agents/strategy.yaml` (`crates/fnscope-store/src/store/skill_helpers.rs`, `skill_adoption.rs`, `skills.rs`, `strategy_manifest_store.rs`).
-- Bundled built-in skills live under `crates/fnscope-model/src/skills/` and are materialized into `.agents/skills/<slug>/` per project when listed/read (`list_skills`/`get_skill`). Built-ins are read-only, code-owned and never archived.
+- Bundled built-in skills live under `crates/fnscope-model/src/skills/` and resolve in memory on `list_skills`/`get_skill` without writing `.agents/skills/`. Built-ins are read-only, code-owned and never archived; explicit `materialize_skill` writes only the selected skill and cleanup removes only fnscope-owned builtin files.
 - Legacy strategies: `.agents/strategies/*.json` remain selectable with `source: "legacy"`.
 - Strategy precedence:
   - Absent manifest -> built-in default manifest routes (`feature-pipeline` / `surgical-change`), active strategy defaults to `feature-pipeline`.

@@ -86,7 +86,8 @@ fi
 [[ ! -e "$TMP/escape" && ! -e "$TMP/cli-escape/escape" ]] || fail "unsafe name escaped"
 
 say "== 3b. a blueprint survives a real rescan =="
-SAMPLE="$ROOT/tests/fixtures/sample_app"
+SAMPLE="$TMP/sample_app"
+cp -R "$ROOT/tests/fixtures/sample_app" "$SAMPLE"
 "$BIN" create --path "$SAMPLE" --name sample --language TypeScript --db "$DB" --json >"$TMP/sample-create.json"
 "$BIN" scan "$SAMPLE" --db "$DB" >"$TMP/sample-scan.log" 2>&1 || fail "rescan of the sample app failed"
 

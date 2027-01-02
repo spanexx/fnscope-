@@ -66,11 +66,12 @@ and falls back to a known stored strategy or `feature-pipeline`.
 **When** built-in skills are listed or read (`list_skills`, `skill.get`, `skill.get`
 tool)
 **Then** the 16 local skills (feature-pipeline, surgical-change and 14 referenced
-dependencies) resolve as builtins; `.agents/skills/feature-pipeline/SKILL.md` equals the
-bundled local anchor bytes and its `PRD-TRD-FORMAT.md` and `IMPL-FORMAT.md` are
-materialized; all builtins materialize `SKILL.md`; tdd/grill-with-docs/agent-notify
-companion files are materialized; builtin skill instructions equal the exact local body
-after frontmatter; builtins remain read-only/protected.
+dependencies) resolve as builtins in memory; listing/reading creates no `.agents/skills`
+files; explicit `materialize_skill` for one selected builtin writes its `SKILL.md`
+(equal to bundled bytes) and exact companion files (for example feature-pipeline's
+`PRD-TRD-FORMAT.md`/`IMPL-FORMAT.md`, tdd/grill-with-docs/agent-notify companions) and
+writes no other builtin; builtin skill instructions equal the exact local body after
+frontmatter; builtins remain read-only/protected.
 
 ### Scenario 6: Plans route through the active strategy
 **Given** a valid manifest with `new_feature.skill: team-plan` and supporting `tdd`
@@ -171,8 +172,10 @@ preserved); builtin protection extends to all bundled ids.
   exist, omitted skillId = `new_feature` route skill, explicit skill must resolve to an
   active allowed route/supporting skill, error names strategy/allowed/routes/
   supporting_skills; legacy no-route strategy keeps active/default skill allowance.
-- `list_skills` excludes archived and materializes all builtins; `get_skill` resolves
-  custom slug and returns archived flagged; `update_skill` rejects archived; `delete_skill`
+- `list_skills` excludes archived and resolves builtins in memory without disk writes;
+  `get_skill` resolves builtins/custom slugs without disk writes and returns archived
+  flagged; `materialize_skill` writes only the selected skill; `cleanup_materialized_builtin_skills`
+  removes only fnscope-owned builtin files; `update_skill` rejects archived; `delete_skill`
   deletes archived custom folders/rows; active skill pointers reject archived; reconcile
   honors/removes archive markers.
 

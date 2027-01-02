@@ -15,7 +15,8 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/fnscope-schema-sim.XXXXXX")"
 DB="$TMP/fnscope.db"
 APP="$TMP/app"
 LIVE="$TMP/live"
-SAMPLE="$ROOT/tests/fixtures/sample_app"
+SAMPLE="$TMP/sample_app"
+cp -R "$ROOT/tests/fixtures/sample_app" "$SAMPLE"
 MCP_PID=""
 
 say() { printf '%s\n' "$*"; }

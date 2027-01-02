@@ -84,19 +84,18 @@ fn skills_are_materialized_under_agent_skills_folder_and_cleaned_up() {
     store
         .create_project(&root, &sample_blueprint())
         .expect("create project");
-    store
-        .list_skills(&root)
-        .expect("list skills materializes builtins");
+    let listed = store.list_skills(&root).expect("list skills");
+    assert!(listed.iter().any(|skill| skill.id == DEFAULT_SKILL_ID));
     let builtin_file = root
         .join(".agents")
         .join("skills")
         .join("builtin-default")
         .join("SKILL.md");
-    let builtin_text = fs::read_to_string(&builtin_file).expect("builtin skill file");
-    assert!(builtin_text.contains("name: builtin-default"));
-    assert!(builtin_text.contains("description: \"Goal-driven planning"));
-    assert!(builtin_text.contains("Schema-by-schema"));
-    assert!(builtin_text.contains("Gradual code generation"));
+    assert!(
+        !root.join(".agents").exists(),
+        "listing builtins must not create .agents or builtin skill files"
+    );
+    assert!(!builtin_file.exists());
 
     let custom = store
         .create_skill(
@@ -135,10 +134,9 @@ fn skills_are_materialized_under_agent_skills_folder_and_cleaned_up() {
         .create_skill(&root, "Builtin Default", "", "other")
         .is_err());
 
-    // Listing an existing project repairs a missing builtin skill file.
-    fs::remove_file(&builtin_file).expect("remove builtin file");
+    // Listing again never materializes builtin skill files on disk.
     store.list_skills(&root).expect("list skills");
-    assert!(builtin_file.exists());
+    assert!(!builtin_file.exists());
 
     store
         .update_skill(
@@ -160,7 +158,7 @@ fn skills_are_materialized_under_agent_skills_folder_and_cleaned_up() {
 
     assert!(store.delete_skill(&root, &custom.id).expect("delete"));
     assert!(!updated_dir.exists());
-    assert!(builtin_file.exists());
+    assert!(!builtin_file.exists());
 }
 
 #[test]

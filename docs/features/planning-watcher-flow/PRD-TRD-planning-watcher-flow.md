@@ -67,8 +67,8 @@ advisory: watchers produce findings and staged prompts only.
 ### Execution strategies (inbuilt and detachable)
 - Code-owned builtins: `feature-pipeline` and `surgical-change`. Each has an id, name,
   description, kind (`pipeline`/`surgical`), instructions, ordered workflow steps and
-  default watcher mode `nudge`; both are also builtin skills materialized at
-  `.agents/skills/<id>/SKILL.md` (read-only, visible via `skill.list`/`skill.get`).
+  default watcher mode `nudge`; both are also builtin skills resolved in memory
+  (read-only, visible via `skill.list`/`skill.get`, never materialized by list/read).
 - Custom strategy manifests load from `<project>/.agents/strategies/*.json`
   (`id`, `name`, `description`, `instructions`, optional `kind`, `watcherMode`,
   `workflow`); malformed or conflicting ids are ignored.
@@ -111,7 +111,7 @@ advisory: watchers produce findings and staged prompts only.
    complete behavior.
 5. `builtin-flow` seeded nudge, unlinked change/task/patch/annotation findings, unknown
    reference halts, and `patches-no-blueprint-links` backstop for legacy done patches.
-6. Builtin strategies listed, selectable, materialized as skills; custom strategy JSON
+6. Builtin strategies listed, selectable and readable as in-memory skills; custom strategy JSON
    loads.
 7. Task/annotation/change link fields round-trip through store/API.
 8. Done patches with empty links fail when schemas/drafts exist; planned/in_progress and
