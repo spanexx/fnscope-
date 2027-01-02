@@ -48,8 +48,8 @@ must leave fnscope fully usable, and multiple engines must be installable with o
 3. **One settings screen.** AI Settings keeps provider/model/key in `ai.json` and adds an
    engine selector fed by the registry; selecting an external id saves the preference and
    reloads live. OpenCode's generated config consumes the same provider settings (base URL,
-   key via env substitution, model) instead of its own separate provider setup. A one-click
-   install action provisions the pinned OpenCode binary when no engine binary is found.
+   key via env substitution, model) instead of its own separate provider setup. The engine
+   selector is fed by system-binary detection; no bundled/managed OpenCode copy is provisioned.
 4. **Consistent safety rules.** OpenCode is generated with `permission` asking for mutating/risky
    tools (not `allow` all). Every permission request maps to fnscope policy (`full`/`limited`/
    `plan`) and, when approval is required, to the existing `PermissionAsked`/`PermissionReplied`
@@ -156,20 +156,22 @@ must leave fnscope fully usable, and multiple engines must be installable with o
   `shutdown_all()` for server shutdown; `prune_stale(temp_root, age)` called at startup.
   `remove_scope` route calls engine cleanup; `WorkspaceServer::shutdown` calls registry
   shutdown; Tauri already calls `server.shutdown()` on exit.
-- One-click install: discovery order adds sibling `opencode(.exe)` next to the fnscope binary
-  and `<ai.json dir>/engines/opencode/<PINNED_VERSION>/opencode(.exe)` before PATH. New
-  `POST /api/agent/engines/opencode/install` downloads the pinned release into the engine dir
-  (platform asset), verifies archive/executable presence, returns descriptor; AI Settings
-  `Install OpenCode` action calls it and refreshes. Packaging workflow/scripts place the pinned
-  binary next to installed surfaces where feasible; otherwise install endpoint covers it.
+- System OpenCode only (2027-01-02, D-161): discovery prefers `FNSCOPE_OPENCODE_BIN`, then
+  system `opencode` on PATH, then standard system locations. The pinned one-click installer
+  (`install_opencode*`), `/api/agent/engines/opencode/install` route and AI Settings install
+  action were removed; legacy manager-owned `<engines_dir>/opencode` directories are cleaned
+  up by `cleanup_manager_owned_engines`. The catalog marks OpenCode `installKind: "system"`;
+  engine descriptors and health expose the detected system path and actual version. The
+  embedded sidecar uses `opencode serve --stdio` with Basic auth and the v2 API adapter
+  (see opencode-sidecar docs).
 
 ### UI (`ui/src/...`)
 - Types: `AgentEngineDescriptor`, `AgentEnginesResponse`, `EngineSessionInfo`; extend
   `AgentRuntime` to string (engine id) while keeping existing values.
-- `api.ts`: `fetchAgentEngines`, `installOpencodeEngine`, `fetchEngineSession`.
+- `api.ts`: `fetchAgentEngines`, `fetchEngineSession` (install action removed).
 - `AiSettingsDialog.tsx`: engine selector populated from `/api/agent/engines` (falls back to
-  Auto/OpenCode/Built-in); status line shows active engine + availability; one-click install
-  button when OpenCode unavailable with progress/result.
+  Auto/OpenCode/Built-in); status line shows active engine + availability + detected system
+  binary path/actual version; no one-click install button.
 - `AssistantProvider.tsx`: fetch engine session info after turns/session load; expose
   `engineSession`.
 - `AssistantPanel.tsx`: header pill shows active engine name; add a compact session-log

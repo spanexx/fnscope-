@@ -133,6 +133,7 @@ export interface HealthStatus {
     configured: boolean;
     agentRuntime?: AgentRuntime;
     opencodeAvailable?: boolean;
+    opencodeVersion?: string | null;
   };
 }
 
@@ -208,6 +209,8 @@ export interface AiSettings {
   opencodeAvailable?: boolean;
   /** Display path of the discovered OpenCode binary. */
   opencodeBinary?: string;
+  /** Actual version reported by the system OpenCode binary, when known. */
+  opencodeVersion?: string | null;
   /** Why OpenCode is unavailable, when it is. */
   opencodeReason?: string | null;
   /** Effective tool interface for assistant turns; defaults to MCP. */

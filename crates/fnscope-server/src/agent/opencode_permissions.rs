@@ -1,32 +1,42 @@
-//! Generated OpenCode permission rules for main and watcher sidecars.
+//! Generated OpenCode v2 permission rules for main and watcher sidecars.
 
 use serde_json::{json, Value};
 
 use super::tool_is_mutating;
+
+fn rule(action: &str, effect: &str) -> Value {
+    json!({ "action": action, "resource": "*", "effect": effect })
+}
 
 /// OpenCode permission rules: read-only tools stay allowed, mutating/risky tools ask.
 ///
 /// The driver answers each ask through fnscope's own `ServerPermission` policy
 /// (`full`/`limited`/`plan`), so OpenCode never gets blanket `allow` for mutations.
 pub(super) fn opencode_permission_config(tool_mode: &str) -> Value {
-    let mut rules = serde_json::Map::new();
-    rules.insert("*".to_owned(), json!("allow"));
-    rules.insert("question".to_owned(), json!("deny"));
-    for native in ["bash", "edit", "write", "patch", "webfetch", "task"] {
-        let deny = native == "bash" && tool_mode != "cli";
-        rules.insert(native.to_owned(), json!(if deny { "deny" } else { "ask" }));
+    let mut rules = vec![rule("*", "allow"), rule("question", "deny")];
+    let shell = if tool_mode == "cli" { "ask" } else { "deny" };
+    for (action, effect) in [
+        ("shell", shell),
+        ("edit", "ask"),
+        ("write", "ask"),
+        ("patch", "ask"),
+        ("webfetch", "ask"),
+        ("subagent", "ask"),
+        ("task", "ask"),
+    ] {
+        rules.push(rule(action, effect));
     }
     // One ask per mutating fnscope tool, derived from the catalog so a new
     // mutating tool can never silently fall back to `*: allow`.
     for spec in crate::agent::catalog::tools() {
         if crate::agent::catalog::is_mutating(&spec.name) {
-            rules.insert(
-                format!("fnscope_{}", spec.name.replace('.', "_")),
-                json!("ask"),
-            );
+            rules.push(rule(
+                &format!("fnscope_{}", spec.name.replace('.', "_")),
+                "ask",
+            ));
         }
     }
-    Value::Object(rules)
+    Value::Array(rules)
 }
 
 /// OpenCode permission rules for an isolated watcher sidecar.
@@ -39,26 +49,28 @@ pub(super) fn opencode_watcher_permission_config(
     tool_mode: &str,
     allowed_tools: &[String],
 ) -> Value {
-    let mut rules = serde_json::Map::new();
-    rules.insert("*".to_owned(), json!("deny"));
-    for native in ["read", "glob", "grep", "list", "ls"] {
-        rules.insert(native.to_owned(), json!("allow"));
+    let mut rules = vec![rule("*", "deny")];
+    for action in ["read", "glob", "grep", "list", "ls"] {
+        rules.push(rule(action, "allow"));
     }
-    for native in [
+    for action in [
+        "shell",
         "bash",
         "edit",
         "write",
         "patch",
+        "apply_patch",
         "webfetch",
         "task",
+        "subagent",
         "todowrite",
         "question",
     ] {
-        rules.insert(native.to_owned(), json!("deny"));
+        rules.push(rule(action, "deny"));
     }
     if tool_mode == "code" {
         // Code Mode's nested calls are still bounded by the MCP watcher policy.
-        rules.insert("fnscope_code_run".to_owned(), json!("allow"));
+        rules.push(rule("fnscope_code_run", "allow"));
     } else {
         for tool in allowed_tools {
             let trimmed = tool.trim();
@@ -72,8 +84,8 @@ pub(super) fn opencode_watcher_permission_config(
                 .strip_prefix("fnscope_")
                 .unwrap_or(trimmed)
                 .replace('.', "_");
-            rules.insert(format!("fnscope_{normalized}"), json!("allow"));
+            rules.push(rule(&format!("fnscope_{normalized}"), "allow"));
         }
     }
-    Value::Object(rules)
+    Value::Array(rules)
 }

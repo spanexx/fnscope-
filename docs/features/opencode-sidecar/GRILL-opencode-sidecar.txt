@@ -46,3 +46,25 @@ Q: What is out of scope for this integration?
 A: Per-tool fnscope permission prompts in the sidecar path, image attachments, and production packaging of the OpenCode binary itself.
 WHY: The user wants the assistant connected and usable in the app first; these need separate design.
 SOURCE: user request; scope discipline.
+
+## System OpenCode and v2 correction (2027-01-02, locked)
+
+Q: Which OpenCode installation does fnscope use?
+A: Exactly one system-installed `opencode` binary: `FNSCOPE_OPENCODE_BIN` first, then system PATH and standard install locations. fnscope removes the pinned 1.19.5 installer/managed copy, cleans legacy manager-owned pinned directories, and exposes no install action in the UI.
+WHY: Two OpenCode installs violate the user's single-system-install requirement, and the updated system OpenCode 2.7.0 was rejected by the pinned v1 path.
+SOURCE: GitHub issue #181; user requirement.
+
+Q: How does fnscope launch and authenticate OpenCode?
+A: `opencode serve --stdio` with a random per-sidecar `OPENCODE_PASSWORD`, Basic auth (username `opencode`) for `/api/...`, stdin kept open for process lifetime, and `/api/info` detection with legacy `/global/health` fallback. Closing stdin stops the sidecar cleanly; failed spawns remove the whole per-scope temp directory.
+WHY: This is OpenCode's supported embedding mode; it avoids managed background services and ties the sidecar lifetime to fnscope.
+SOURCE: GitHub issue #181; OpenCode embedded documentation.
+
+Q: How does fnscope adapt to the v2 API and config?
+A: A pure v2 adapter normalizes `/api/session` messages, `/api/event` frames, tools/permissions, `/api/model` + `/api/provider` catalogs and prompt/session setup into the existing translator; config emits `automations: false`, `permissions` rules, `mcp.servers` and `providers`.
+WHY: Keeps AgentEvent/task/UI behavior stable while using the system OpenCode v2 schema.
+SOURCE: GitHub issue #181; OpenCode v2 schema.
+
+Q: What do UI and status show?
+A: Detected system binary path and actual OpenCode version (engine descriptor + `assistant.opencodeVersion`), with no pinned-engine install action.
+WHY: The operator must see which system binary/version is active and must never be told to install a second copy.
+SOURCE: GitHub issue #181 acceptance criteria.

@@ -1,11 +1,11 @@
 #![allow(unused_imports, dead_code)]
 //! Curated agent catalog and model/thinking options for the unified settings screen.
 //!
-//! The catalog is intentionally honest: OpenCode is the one managed engine with
-//! a pinned one-click installer; Codex, Claude Code and Kimi are curated external
-//! targets whose CLI/adapters must be present before selection. Models are read
-//! from the configured OpenAI-compatible `/models` endpoint and OpenCode's cached
-//! `/provider` catalog; thinking levels are only shown when advertised.
+//! The catalog is intentionally honest: OpenCode uses the one system-installed
+//! binary; Codex, Claude Code and Kimi are curated external targets whose
+//! CLI/adapters must be present before selection. Models are read from the
+//! configured OpenAI-compatible `/models` endpoint and OpenCode's cached
+//! `/provider` + `/api/model` catalog; thinking levels are only shown when advertised.
 
 use super::engine::{EngineCapabilities, EngineRegistry};
 use crate::ai_settings::{is_vision_model, AiSettings};

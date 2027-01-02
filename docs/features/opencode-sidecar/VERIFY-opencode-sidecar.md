@@ -40,8 +40,24 @@ without a matching check.
 - `agent/opencode_sidecar_lifecycle_tests.rs`: real `Sidecar` adapter tests for idempotent
   process-tree termination + temp-directory removal, temp-ownership protection of a
   replacement directory, and `Drop` cleanup.
-- Existing `opencode.rs` tests updated only for the `OpencodeManager { lifecycle: ... }`
-  field; `cleanup_project_removes_scope_temp_dir_and_registered_binary_is_used` remains.
+- Existing `opencode.rs` tests updated for the `OpencodeManager { lifecycle: ... }` field,
+  v2 config/health/schema and `cleanup_project_removes_scope_temp_dir_and_system_binary_is_reported`.
+
+## System OpenCode v2 correction (2027-01-02, D-161)
+
+Status: implementation complete; orchestrator gates and live system-OpenCode smoke PENDING.
+
+- New/updated tests: v2 handshake/version/auth/url helpers; v2 message snapshot
+  normalization (reasoning/text/tool/tokens/finish); v2 event normalization (steps, text,
+  reasoning, tool lifecycle, permissions, errors, execution idle, filesystem); `/api/model`
+  + `/api/provider` catalog normalization; v2 permission reply endpoint/payload; failed
+  spawn temp-directory removal; managed pin directory cleanup; v2 config schema
+  (`automations:false`, `permissions`, `mcp.servers`, `providers`); health classifiers for
+  `/api/info` and legacy `/global/health`.
+- Required orchestrator checks: `cargo fmt --all -- --check`, focused `opencode` server
+  tests, full workspace tests, UI build/check/tests, modularity, culture, local verify,
+  and a live smoke against the installed system OpenCode 2.7.0 with the configured provider
+  plus browser/desktop UI status showing the system path/version and no install action.
 
 ### Known limits (do not read as passes)
 

@@ -1905,22 +1905,6 @@ export async function fetchAgentEngines(
   return raw as unknown as AgentEnginesResponse;
 }
 
-/** One-click installs the pinned OpenCode engine; returns the refreshed registry. */
-export async function installOpencodeEngine(
-  signal?: AbortSignal
-): Promise<AgentEnginesResponse> {
-  const raw = await requestJson('/api/agent/engines/opencode/install', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ engine: 'opencode' }),
-    signal,
-  });
-  if (!isRecord(raw) || typeof raw.active !== 'string' || !Array.isArray(raw.engines)) {
-    throw new SyntaxError('engine install response is malformed');
-  }
-  return raw as unknown as AgentEnginesResponse;
-}
-
 /** Reads the active engine and the mapped external session id for this conversation. */
 export async function fetchAssistantEngine(
   scope: ScopeDescriptor,

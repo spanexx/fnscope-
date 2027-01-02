@@ -20,7 +20,6 @@ import {
   fetchAgentCatalog,
   fetchAgentEngines,
   fetchAiSettings,
-  installOpencodeEngine,
   resetAiSettings,
   saveAiSettings,
   saveAssistantSessionSettings,
@@ -190,7 +189,6 @@ export default function AiSettingsDialog({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [installing, setInstalling] = useState(false);
   const [switchingProfile, setSwitchingProfile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -313,7 +311,7 @@ export default function AiSettingsDialog({
 
   if (!open) return null;
 
-  const busy = loading || saving || testing || installing || switchingProfile !== null;
+  const busy = loading || saving || testing || switchingProfile !== null;
   const pill = aiStatusPill(settings);
   const profiles = settings?.profiles ?? [];
   const activeProfile = findActiveProfile(profiles, settings?.activeProfileId);
@@ -464,28 +462,6 @@ export default function AiSettingsDialog({
     } catch (caught) {
       setThinking(previous);
       setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }
-
-  async function handleInstallOpencode() {
-    setInstalling(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const list = await installOpencodeEngine();
-      setEngines(list);
-      onSaved();
-      const installed = engineDescriptor(list.engines, 'opencode');
-      setNotice(
-        installed?.available
-          ? 'OpenCode installed. Auto and OpenCode runtime choices are now available.'
-          : 'Install finished, but OpenCode is still unavailable.'
-      );
-    } catch (caught) {
-      console.error('[fnscope] installing OpenCode failed:', caught);
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setInstalling(false);
     }
   }
 
@@ -696,6 +672,20 @@ export default function AiSettingsDialog({
             <p className={rowLabel}>Assistant runtime</p>
             <div className="min-w-0">
               <p className={AI_HELPER}>{runtimeNote}</p>
+              {settings && (settings.opencodeAvailable || settings.agentRuntimePreference === 'opencode') ? (
+                <p className="mt-1 break-all font-mono text-[10.5px] leading-4 text-faint">
+                  {(() => {
+                    const version = (opencodeEngine?.version || settings.opencodeVersion || '')
+                      .trim()
+                      .replace(/^v/i, '');
+                    return settings.opencodeAvailable
+                      ? `System OpenCode${version ? ` v${version}` : ''}${
+                          settings.opencodeBinary ? ` · ${settings.opencodeBinary}` : ''
+                        }`
+                      : settings.opencodeReason || 'OpenCode was not found on PATH';
+                  })()}
+                </p>
+              ) : null}
               <div className="mt-2">
                 <Segmented
                   ariaLabel="Assistant runtime"
@@ -707,7 +697,7 @@ export default function AiSettingsDialog({
                     label: runtime.label,
                     title:
                       runtime.id === 'opencode' && opencodeMissing
-                        ? 'OpenCode is not installed'
+                        ? 'System OpenCode was not found on PATH'
                         : undefined,
                   }))}
                 />
@@ -1010,9 +1000,6 @@ export default function AiSettingsDialog({
                     <AgentsTab
                       entries={catalog?.engines ?? []}
                       opencodeMissing={opencodeMissing}
-                      busy={busy}
-                      installing={installing}
-                      onInstallOpencode={() => void handleInstallOpencode()}
                     />
                   ) : null}
                   {tab === 'memory' ? (

@@ -136,6 +136,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
             "configured": configured,
             "agentRuntime": engines.active,
             "opencodeAvailable": opencode.available,
+            "opencodeVersion": opencode.version,
         },
     }))
 }

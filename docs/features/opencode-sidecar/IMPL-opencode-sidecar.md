@@ -137,13 +137,42 @@ Reviewed against the `hospitality` assistant export and its backing OpenCode ses
   drift row D-147 records the change with verification pending orchestrator; contract
   section 64 documents the env key and lifecycle guarantees.
 
+## System OpenCode v2 adapter (2027-01-02, D-161)
+
+- `agent/opencode_v2.rs` — pure v2 normalization: version/auth/url helpers, random sidecar
+  password, `normalize_v2_messages` (`content`/tool-state/tokens/finish to v1 `{info,parts}`),
+  `normalize_v2_provider_catalog` (`/api/provider` + `/api/model` -> provider model variants).
+- `agent/opencode_v2_events.rs` + `agent/opencode_v2_tool_events.rs` — stateful
+  `V2EventNormalizer` mapping v2 `{type,data}` frames (session step/text/reasoning/tool,
+  execution status/idle/error, permissions, filesystem changes) into legacy events consumed
+  by `TurnState`/`handle_sse_event`.
+- `agent/opencode_config.rs` — v2 config builder: `automations:false`, `permissions` rules,
+  `mcp.servers.fnscope`, `providers.fnscope` with `aisdk:@ai-sdk/openai-compatible`, and the
+  v2 `{text}` prompt body. `agent/opencode_permissions.rs` emits v2 permission rule arrays.
+- `agent/opencode_health.rs` — `serve --stdio` command builder, `/api/info` v2 classifier
+  with Basic-auth probe and legacy `/global/health` fallback, bounded `binary_version`.
+- `agent/opencode.rs` — system-only discovery (`FNSCOPE_OPENCODE_BIN` -> PATH -> standard
+  locations), `cleanup_manager_owned_engines`, stdio spawn with piped stdin/stdout and
+  URL/channel parsing, whole-temp-dir cleanup on failed spawn, Basic-auth v2 `OpenCodeClient`
+  (session/prompt/message/active/interrupt/permission reply/catalog/events), `OpencodeStatus.version`,
+  and removal of pinned installer/download/managed binary code.
+- `agent_engine_routes.rs`, `routing.rs`, `curated_parts/core.rs` — removed one-click install
+  route/action; OpenCode catalog install kind is `system`.
+- `agent/engine_parts/helpers.rs`, `assets.rs` — engine descriptor and health expose the
+  actual system version/path.
+- `ui/src/ai/AgentsTab.tsx`, `AiSettingsDialog.tsx`, `ui/src/types/runtime.ts`, `ui/src/api.ts`
+  — no install button/API; runtime status line shows system binary path and actual version.
+- Tests: `opencode_v2_tests.rs` (v2 normalization/events/config/catalog/permission reply and
+  failed-spawn cleanup), `opencode_permission_tests.rs`, updated config/health/permission
+  tests and modularity debt ceilings.
+
 ## Known limits
 
-- Native MCP calls use `permission: allow` in the generated OpenCode config and do not
+- Native MCP calls use `permissions` rules in the generated OpenCode v2 config and do not
   consult fnscope's `full`/`limited` access gate yet.
 - Browser/UI frontend tools are not exposed through the stateless MCP endpoint.
 - Image attachments are rejected in the OpenCode path.
 - OpenCode uses its own provider/model configuration; optional `FNSCOPE_OPENCODE_MODEL`
   overrides it per process.
-- Polling adds ~300ms latency; reasoning text arrives complete when its part finishes
-  rather than token-by-token.
+- Polling adds ~300ms latency; reasoning/text arrive from v2 events with local timing
+  fallbacks when v2 omits part clocks.

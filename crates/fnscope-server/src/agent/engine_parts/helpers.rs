@@ -204,7 +204,7 @@ impl EngineRegistry {
                 id: "opencode".to_owned(),
                 name: "OpenCode".to_owned(),
                 source: "opencode".to_owned(),
-                version: String::new(),
+                version: opencode.version.clone().unwrap_or_default(),
                 active: active == "opencode",
                 available: opencode.available,
                 binary: opencode
