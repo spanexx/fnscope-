@@ -4967,3 +4967,47 @@ field.
   rows win, unseen incoming sessions append, and current sessions absent from the snapshot are
   dropped so tabs for reaped/evicted sessions disappear on the 1.5 s dock poll; existing 404/gone
   SSE handling still removes a reaped active tab.
+## 75. Windows absolute spill paths and bounded spill/temp cleanup (2027-01-02, additive)
+
+Additive containment and lifecycle guarantees; wire JSON, schema and tool names are unchanged.
+This supersedes the 24-hour-only startup note in section 54 and the protected-scope exemption in
+section 60.
+
+- `contained(root, path)` uses an absolute `path` directly instead of joining it onto the
+  canonical root, canonicalizes existing candidates, and compares paths after stripping Windows
+  `\\?\` verbatim prefixes (with case-insensitive component comparison on Windows). The exact
+  absolute `spillPath` returned by tools therefore works with `workspace.read_file`,
+  `workspace.search_file` and `workspace.delete_temp_file`, and absolute project paths work with
+  `workspace.list_dir`, `workspace.read_file`, `workspace.search_file` and
+  `workspace.write_file`.
+- `fnscope_agent::spill` adds:
+  ```rust
+  pub const SCOPE_CAP_BYTES: u64 = 8 * 1024 * 1024;
+  pub const TURN_TTL: Duration = Duration::from_secs(30 * 60);
+  pub struct TurnScopeGuard;
+  impl TurnScopeGuard { pub fn new(scope_id: impl Into<String>) -> Self; }
+  pub fn enforce_scope_cap_at(scope_dir: &Path, max_bytes: u64, protect_file: &Path) -> usize;
+  pub fn cleanup_turn(scope_id: &str) -> bool;
+  pub fn cleanup_expired(ttl: Duration) -> usize;
+  pub fn cleanup_expired_at(root: &Path, now: SystemTime, ttl: Duration) -> usize;
+  pub fn sweep_dead_instances() -> usize;
+  pub fn sweep_dead_at(root: &Path, alive: impl Fn(u32) -> bool + Copy) -> usize;
+  ```
+  `write_file` writes a `.owner` pid marker, expires entries older than `TURN_TTL`, trims the
+  active scope with `enforce_scope_cap_at` (protecting only the just-written file) and still
+  enforces `ROOT_CAP_BYTES` globally. `TurnScopeGuard` removes the turn scope folder on drop in
+  built-in, OpenCode and external turns; `cleanup_turn` also forgets the shutdown registry entry.
+  `cleanup_stale`/`STALE_AFTER` remain as the legacy age fallback.
+- `fnscope_agent::temp_owner` exposes `OWNER_MARKER = ".owner"`, `write_owner`,
+  `read_owner_pid`, `process_alive` and `sweep_dead_at(root, max_depth, alive)`. Server startup
+  sweeps dead-owner folders under `fnscope-spill`, `fnscope-opencode` and `fnscope-engines`
+  before serving, keeping live owners and the age fallback for unmarked folders.
+- OpenCode sidecar spawn wraps its per-scope temp directory in `DirCleanupGuard` and disarms it
+  only after health succeeds, so every failed spawn/health path removes the whole directory.
+  `agent::opencode::prune_stale`/`prune_stale_in` keep their names and delegate to
+  `agent::temp_dirs`.
+- `agent::trace::TRACE_LOG_CAP_BYTES = 1_048_576`; `Tracer::record` rotates a plain trace log to
+  `<name>.1` before a line would push it past the cap. Runner caches `fnscope-rust-target` and
+  `fnscope-go-cache` are pruned at startup and after Go/Rust invocations: files older than 7 days
+  are removed and oldest remaining files are evicted until the combined cache fits 512 MiB
+  (`runner::RUNNER_CACHE_CAP_BYTES`).

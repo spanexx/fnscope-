@@ -320,17 +320,61 @@ pub(super) fn is_goal_file_path(path: &str) -> bool {
     parts.join("/").eq_ignore_ascii_case(GOAL_FILE_PATH)
 }
 
+/// Removes a Windows verbatim prefix so canonical and caller paths compare equal.
+fn strip_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// True when `path` is `root` or inside it, tolerating Windows case/prefixes.
+fn path_starts_with(path: &Path, root: &Path) -> bool {
+    let path = strip_verbatim(path);
+    let root = strip_verbatim(root);
+    #[cfg(windows)]
+    {
+        let mut path_parts = path.components();
+        for root_part in root.components() {
+            let Some(path_part) = path_parts.next() else {
+                return false;
+            };
+            if !path_part
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&root_part.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(&root)
+    }
+}
+
 /// Resolves `relative` under `root`, rejecting `..`, absolute escapes and symlink escapes.
 pub(crate) fn contained(root: &Path, relative: &str) -> Option<PathBuf> {
     let canonical_root = root.canonicalize().ok()?;
-    let candidate = canonical_root.join(relative);
+    let requested = Path::new(relative);
+    let candidate = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        canonical_root.join(requested)
+    };
     let normalized = normalize_lexically(&candidate);
-    if !normalized.starts_with(&canonical_root) {
-        return None;
-    }
     if candidate.exists() {
         let canonical = candidate.canonicalize().ok()?;
-        return canonical.starts_with(&canonical_root).then_some(canonical);
+        return path_starts_with(&canonical, &canonical_root).then_some(canonical);
     }
-    Some(normalized)
+    path_starts_with(&normalized, &canonical_root).then_some(normalized)
 }

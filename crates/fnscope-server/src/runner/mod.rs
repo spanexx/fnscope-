@@ -5,12 +5,15 @@
 //! `node`, `python`, `go` and `rust` each own a bounded harness and can be wrapped
 //! in the optional container sandbox.
 
+mod cache;
 mod exec;
 mod go;
 pub(crate) mod node;
 mod python;
 mod rust;
 mod sandbox;
+
+pub(crate) use cache::prune_runner_caches;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -283,9 +286,13 @@ pub(crate) fn invoke(
         ));
     }
 
-    runner
+    let result = runner
         .execute(target, limits, &scratch.path)
-        .map_err(Failure::execution)
+        .map_err(Failure::execution);
+    if matches!(mode, InvokeMode::Go | InvokeMode::Rust) {
+        let _ = cache::prune_runner_caches();
+    }
+    result
 }
 
 /// Wording for a fallback, matching the mode the user actually configured.

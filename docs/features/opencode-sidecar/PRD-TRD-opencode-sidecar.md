@@ -48,8 +48,11 @@ and the in-process Tauri desktop app).
   per-sidecar `OPENCODE_PASSWORD`, stdin kept open for lifetime, and stdout parsed for
   `{"url":"http://127.0.0.1:<port>"}`. All v2 requests use HTTP Basic auth (username
   `opencode`). Closing/releasing the sidecar closes stdin for a clean exit, then bounds the
-  wait and kills the process tree (Windows `.cmd` shim descendants included); any startup
-  failure removes the entire per-scope temp directory (config, log, trace).
+  wait and kills the process tree (Windows `.cmd` shim descendants included). Every spawn
+  attempt owns its per-scope temp directory through a `DirCleanupGuard` that is disarmed only
+  after health succeeds, and writes a `.owner` pid marker so any failed spawn removes the
+  whole directory (config, log, trace) and startup sweeps dead-owner directories promptly
+  instead of waiting for the 24-hour age fallback.
 - API detection probes `GET /api/info` with Basic auth: a 200 JSON `ServerInfo` selects v2
   and records its actual `version`; otherwise legacy v1 is accepted via
   `GET /global/health` `{"healthy":true}`. Unsupported/misconfigured servers (including
@@ -83,7 +86,9 @@ and the in-process Tauri desktop app).
 - `cleanup_project` removes the main scope sidecar and all `{project}#watcher:*` sidecars
   with their timers, processes and temp directories. `shutdown_all` drains every sidecar
   and timer, joins timer threads and removes the temp root; dropping the manager/pool does
-  the same cleanly. `prune_stale` keeps its age-based stale temp-directory sweep.
+  the same cleanly. `prune_stale` keeps its age-based stale temp-directory sweep as the
+  legacy fallback; workspace startup also runs the dead-owner marker sweep from
+  `agent::temp_dirs`.
 - The durable `opencode_sessions` table maps `assistant_session_id` to `opencode_session_id`
   and directory with cascade delete from `assistant_sessions` (schema version 16, which also
   adds the `agent_traces` table).
@@ -101,7 +106,8 @@ and the in-process Tauri desktop app).
 
 - Every OpenCode turn records append-only diagnostic rows in `agent_traces` (served by
   `GET /api/scopes/{id}/assistant/scopes/{scope_id}/trace`) and mirrors them as plain lines
-  to `<temp>/fnscope-opencode/<project-scope>/fnscope-trace.log`.
+  to `<temp>/fnscope-opencode/<project-scope>/fnscope-trace.log`, which rotates to `.1`
+  before a line would push the active file past `TRACE_LOG_CAP_BYTES` (1 MiB).
 - Traced stages: `turn.start`, `sidecar.spawn|healthy|reuse|dead|spawn_failed`,
   `session.create|reuse|recreate|create_failed`, `turn.baseline`, `prompt.send|accepted|failed`,
   `poll.change` (change-only snapshot fingerprints), `mcp.request|mcp.call`, `turn.cancel`,

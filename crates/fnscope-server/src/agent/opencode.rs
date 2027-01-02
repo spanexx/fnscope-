@@ -797,31 +797,12 @@ impl OpencodeManager {
 
 /// Removes stale per-scope OpenCode temp directories older than `max_age`.
 pub fn prune_stale(max_age: Duration) -> usize {
-    prune_stale_in(&env::temp_dir().join(SIDECAR_TEMP_DIR), max_age)
+    crate::agent::temp_dirs::prune_stale(max_age)
 }
 
 /// Testable variant of [`prune_stale`] rooted at an explicit temp directory.
 pub fn prune_stale_in(root: &Path, max_age: Duration) -> usize {
-    let mut removed = 0usize;
-    let Ok(entries) = fs::read_dir(root) else {
-        return 0;
-    };
-    let now = std::time::SystemTime::now();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let modified = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .unwrap_or(now);
-        let age = now.duration_since(modified).unwrap_or_default();
-        if age >= max_age && fs::remove_dir_all(&path).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
+    crate::agent::temp_dirs::prune_stale_in(root, max_age)
 }
 
 /// Inputs for one assistant turn handled by OpenCode.
@@ -951,6 +932,8 @@ fn spawn_sidecar_in(
     store_path: Option<&Path>,
     tracer: Option<&Tracer>,
 ) -> anyhow::Result<Sidecar> {
+    let mut cleanup = crate::agent::temp_dirs::DirCleanupGuard::new(directory.to_path_buf());
+    fnscope_agent::temp_owner::write_owner(directory)?;
     let config_path = directory.join("opencode.json");
     let log_path = directory.join("opencode.log");
     fs::write(&config_path, config_json)?;
@@ -1193,6 +1176,7 @@ fn spawn_sidecar_in(
             })),
         );
     }
+    cleanup.disarm();
     Ok(Sidecar {
         base_url,
         child: Mutex::new(child),
@@ -3006,6 +2990,7 @@ pub fn run_turn(
 ) -> anyhow::Result<AgentTurnResult> {
     let started = Instant::now();
     let scope_id = format!("s{}", input.assistant_seq);
+    let _spill_guard = fnscope_agent::spill::TurnScopeGuard::new(&scope_id);
     let trace_key = input
         .watcher_id
         .as_deref()
