@@ -1,0 +1,50 @@
+Status: Locked
+Date: 2027-01-02
+Decisions by: agent (delegated surgical correction 5 of the isolated cleanup stack)
+Pack: durability-journal-privacy
+Scope: redact prompt-only fields from durability_journal recovery checkpoints and prune completed-turn journal rows
+
+SOURCE
+GitHub issue #185: "fix(privacy): redact prompt-only fields from durability journal and prune
+turn checkpoints". The contract marks image, active_context, terminal_digest, screen_snapshot,
+workbench_context, quoted_ranges, context_refs, focus and full history as prompt-only/never
+archived, yet `checkpoint_request` serialized the entire `AssistantRequest` into
+`durability_journal.checkpoint_json`, and terminal turns never compacted or pruned journal rows.
+
+DECISIONS
+
+D1. Recovery checkpoints use a minimal safe projection, never the raw request.
+A: [agent decision] add public `RecoveryCheckpoint` in
+`crates/fnscope-server/src/agent/recovery.rs` carrying only question, fnId, mode, access,
+agentLoop, targetSessionId, origin, replyToSeq, replySnippet, command and bounded include ids;
+`checkpoint_request` serializes `{schemaVersion:1, request, origin}` through it. The store also
+defensively strips prompt-only keys (camelCase and snake_case) and inline `data:image/` URLs at
+the `append_durability_journal` boundary.
+WHY: the durability journal is for explicit recovery only; screenshots, hidden context, terminal
+tails, quoted ranges, context refs and full history must not persist outside the archive.
+SOURCE: issue #185; `crates/fnscope-server/src/assistant.rs` prompt-only field docs;
+`crates/fnscope-server/src/agent/recovery.rs`; `crates/fnscope-store/src/store/durability.rs`.
+
+D2. Terminal turns keep at most one bounded summary row; suspended turns keep checkpoints.
+A: [agent decision] on completed/failed/cancelled/interrupted transitions
+`Store::update_turn_status` and `Store::discard_turn` delete prior journal steps and write one
+bounded status summary; terminal `status`/`resume_exhausted` appends replace older rows for that
+turn; terminal strings are clipped to `DURABILITY_TERMINAL_SUMMARY_CHARS = 400`. Suspended turns
+keep their redacted recovery checkpoint.
+WHY: completed turns do not need prompt-bearing checkpoints and must not grow the append-only
+journal without bound, while parked turns still need an explicit recovery summary.
+SOURCE: issue #185 acceptance criteria; `crates/fnscope-store/src/store/durability_journal.rs`.
+
+D3. Automatic pruning runs at store open and exposes a deterministic cutoff seam.
+A: [agent decision] `Store::open` calls `Store::prune_durability_journal`, which deletes orphan
+journal rows missing a `turns` row, redacts legacy payloads, compacts terminal turns to one
+bounded summary and deletes terminal summaries older than
+`DURABILITY_TERMINAL_RETENTION_HOURS = 24`. `prune_durability_journal_before(cutoff_rfc3339)` is
+the deterministic test seam.
+WHY: existing databases may already contain raw checkpoints and orphan rows; startup cleanup
+closes the privacy leak and bounds total journal growth without requiring a schema migration.
+SOURCE: issue #185 proposed solution; `Store::open`; store durability tests.
+
+NON-GOALS
+- No schema version change (stays 42); no session_inbox or unrelated archive redaction.
+- No automatic resumption of suspended turns (Wave 1 rule unchanged).

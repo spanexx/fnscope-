@@ -139,6 +139,10 @@ impl Store {
         if changed == 0 {
             bail!("unknown turn: {id}");
         }
+        if super::durability_journal::is_terminal_turn_status(status) {
+            super::durability_journal::delete_turn_journal(&connection, id)?;
+            super::durability_journal::write_terminal_turn_summary(&connection, id, status, error)?;
+        }
         Ok(())
     }
 

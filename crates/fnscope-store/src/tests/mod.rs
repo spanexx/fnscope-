@@ -344,3 +344,5 @@ mod part22;
 mod part30;
 mod part31;
 mod part32;
+
+mod durability_journal_tests;

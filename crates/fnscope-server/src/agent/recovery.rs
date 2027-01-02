@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use fnscope_store::Store;
+use serde::{Deserialize, Serialize};
 
 use crate::assistant::AssistantRequest;
 use crate::{AppState, ResumeTarget};
@@ -21,27 +22,138 @@ pub(crate) const RESUME_EXHAUSTED_KIND: &str = "resume_exhausted";
 pub(crate) const MAX_SIDECAR_RETRY_ATTEMPTS: usize = 3;
 /// Base delay between in-process sidecar retries.
 const RETRY_DELAY_MS: u64 = 200;
+/// Longest metadata text kept inside a recovery checkpoint.
+const RECOVERY_METADATA_MAX_CHARS: usize = 240;
+/// Longest reply excerpt kept inside a recovery checkpoint.
+const RECOVERY_SNIPPET_MAX_CHARS: usize = 400;
+/// Most direct-neighbour ids kept inside a recovery checkpoint.
+const RECOVERY_INCLUDE_MAX: usize = 64;
 
-/// Writes the serialized request checkpoint on the durable turn lease.
+/// Minimal request projection safe to persist for explicit crash recovery.
+///
+/// Prompt-only fields (`image`, hidden context, terminal digest, screen
+/// snapshot, workbench context, quoted ranges, context refs, focus and full
+/// history) are never represented here, so journal serialization cannot leak
+/// them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecoveryCheckpoint {
+    /// User question needed to explain or resume the parked turn.
+    pub question: String,
+    /// Selected function id for the recovered turn.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub fn_id: String,
+    /// Agent mode (`plan`/`build`) at checkpoint time.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mode: String,
+    /// Access level (`full`/`limited`) at checkpoint time.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub access: String,
+    /// Whether the turn opted into the server-owned agent loop.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agent_loop: bool,
+    /// Explicit target session id, when the turn pinned one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
+    /// Author stamp (`watcher:<id>`), when the turn was not typed by the human.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// Archived message seq this turn replies to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_seq: Option<i64>,
+    /// Bounded excerpt of the replied-to message, when it was carried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_snippet: Option<String>,
+    /// Optional slash command (for example `compact`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Bounded direct callers/callees the user explicitly included.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+}
+
+fn bounded_metadata(value: &str, max_chars: usize) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(max_chars).collect())
+}
+
+impl RecoveryCheckpoint {
+    /// Projects a request down to the fields needed for explicit recovery.
+    pub fn from_request(request: &AssistantRequest) -> Self {
+        Self {
+            question: request.question.clone(),
+            fn_id: request
+                .fn_id
+                .chars()
+                .take(RECOVERY_METADATA_MAX_CHARS)
+                .collect(),
+            mode: request
+                .mode
+                .chars()
+                .take(RECOVERY_METADATA_MAX_CHARS)
+                .collect(),
+            access: request
+                .access
+                .chars()
+                .take(RECOVERY_METADATA_MAX_CHARS)
+                .collect(),
+            agent_loop: request.agent_loop,
+            target_session_id: request
+                .target_session_id
+                .as_deref()
+                .and_then(|value| bounded_metadata(value, RECOVERY_METADATA_MAX_CHARS)),
+            origin: request
+                .origin
+                .as_deref()
+                .and_then(|value| bounded_metadata(value, RECOVERY_METADATA_MAX_CHARS)),
+            reply_to_seq: request.reply_to_seq,
+            reply_snippet: request
+                .reply_snippet
+                .as_deref()
+                .and_then(|value| bounded_metadata(value, RECOVERY_SNIPPET_MAX_CHARS)),
+            command: request
+                .command
+                .as_deref()
+                .and_then(|value| bounded_metadata(value, RECOVERY_METADATA_MAX_CHARS)),
+            include: request
+                .include
+                .iter()
+                .take(RECOVERY_INCLUDE_MAX)
+                .filter_map(|value| bounded_metadata(value, RECOVERY_METADATA_MAX_CHARS))
+                .collect(),
+        }
+    }
+}
+
+/// Writes the redacted recovery checkpoint on the durable turn lease.
 pub(crate) fn checkpoint_request(
     lease: &crate::agent::turns::TurnLease,
     request: &AssistantRequest,
 ) {
-    if let Ok(value) = serde_json::to_value(request) {
-        let origin = request
-            .origin
-            .clone()
-            .or_else(|| lease.origin().map(str::to_owned));
-        lease.checkpoint(
-            REQUEST_CHECKPOINT_KIND,
-            &serde_json::json!({ "request": value, "origin": origin }),
-        );
+    let origin = request
+        .origin
+        .clone()
+        .or_else(|| lease.origin().map(str::to_owned));
+    let mut checkpoint = RecoveryCheckpoint::from_request(request);
+    if checkpoint.origin.is_none() {
+        checkpoint.origin = origin.clone();
     }
+    lease.checkpoint(
+        REQUEST_CHECKPOINT_KIND,
+        &serde_json::json!({
+            "schemaVersion": 1,
+            "request": checkpoint,
+            "origin": origin,
+        }),
+    );
 }
 
-/// Reads the saved request for explicit-recovery tests and future tooling.
+/// Reads the saved recovery projection for explicit-recovery tests and tooling.
 #[cfg(test)]
-fn saved_request(store: &Store, turn_id: &str) -> Option<AssistantRequest> {
+fn saved_checkpoint(store: &Store, turn_id: &str) -> Option<RecoveryCheckpoint> {
     let entries = store.list_durability_journal(turn_id).ok()?;
     for entry in entries.into_iter().rev() {
         if entry.kind != REQUEST_CHECKPOINT_KIND {
@@ -49,9 +161,9 @@ fn saved_request(store: &Store, turn_id: &str) -> Option<AssistantRequest> {
         }
         let value: serde_json::Value = serde_json::from_str(&entry.checkpoint_json).ok()?;
         let request = value.get("request")?;
-        if let Ok(request) = serde_json::from_value::<AssistantRequest>(request.clone()) {
-            if !request.question.trim().is_empty() {
-                return Some(request);
+        if let Ok(checkpoint) = serde_json::from_value::<RecoveryCheckpoint>(request.clone()) {
+            if !checkpoint.question.trim().is_empty() {
+                return Some(checkpoint);
             }
         }
     }

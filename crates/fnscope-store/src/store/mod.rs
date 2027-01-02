@@ -19,6 +19,7 @@ pub(crate) mod clock;
 mod draft_helpers;
 mod draft_write;
 pub(crate) mod durability;
+pub(crate) mod durability_journal;
 mod effective_skills;
 mod enrich_cache;
 mod findings;
