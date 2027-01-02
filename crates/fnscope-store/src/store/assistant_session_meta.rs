@@ -42,10 +42,6 @@ impl Store {
         if changed == 0 {
             bail!("unknown assistant session: {session_id}");
         }
-        super::orchestrator_threads::delete_repl_snapshots_for_session_on(
-            &transaction,
-            session_id,
-        )?;
         let session = transaction
             .query_row(
                 "SELECT id, scope_id, owner_key, culture_notes, compaction_mode, token_ceiling,
@@ -124,36 +120,6 @@ impl Store {
         let owner_key = normalize_session_owner(owner_key)?;
         let connection = self.lock();
         read_assistant_session(&connection, scope_id, &owner_key)
-    }
-
-    /// Deletes one `(scope, owner)` session, its REPL snapshots, messages and bindings.
-    pub fn delete_assistant_session_for_owner(
-        &self,
-        scope_id: &str,
-        owner_key: &str,
-    ) -> Result<bool> {
-        let owner_key = normalize_session_owner(owner_key)?;
-        let mut connection = self.lock();
-        let transaction = connection.transaction()?;
-        let session_ids: Vec<String> = {
-            let mut statement = transaction.prepare(
-                "SELECT id FROM assistant_sessions WHERE scope_id = ?1 AND owner_key = ?2",
-            )?;
-            let rows = statement.query_map(params![scope_id, &owner_key], |row| row.get(0))?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()?
-        };
-        for session_id in &session_ids {
-            super::orchestrator_threads::delete_repl_snapshots_for_session_on(
-                &transaction,
-                session_id,
-            )?;
-        }
-        let deleted = transaction.execute(
-            "DELETE FROM assistant_sessions WHERE scope_id = ?1 AND owner_key = ?2",
-            params![scope_id, owner_key],
-        )?;
-        transaction.commit()?;
-        Ok(deleted > 0)
     }
 
     /// Returns the external session bound to one conversation for one engine.

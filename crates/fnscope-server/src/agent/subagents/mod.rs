@@ -16,6 +16,46 @@ mod worker_runtime_tests;
 use view::session_view;
 pub use worker::{suspend_all, suspend_dangling_sessions};
 
+/// Cancels live worker loops for the supplied sub-agent session ids.
+pub(crate) fn cancel_worker_sessions(session_ids: &[String]) -> usize {
+    let tokens: Vec<CancelToken> = {
+        let map = workers()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        session_ids
+            .iter()
+            .filter_map(|id| map.get(id).cloned())
+            .collect()
+    };
+    let count = tokens.len();
+    for token in tokens {
+        token.cancel();
+    }
+    count
+}
+
+/// Descendant sub-agent session ids below one assistant session in a project.
+pub(crate) fn descendant_session_ids(
+    store: &Store,
+    project_scope_id: &str,
+    parent_session_id: &str,
+) -> Vec<String> {
+    let Ok(rows) = store.list_agent_sessions(project_scope_id) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    let mut frontier = vec![parent_session_id.to_owned()];
+    while let Some(parent) = frontier.pop() {
+        for row in &rows {
+            if row.parent_session_id.as_deref() == Some(parent.as_str()) && !ids.contains(&row.id) {
+                ids.push(row.id.clone());
+                frontier.push(row.id.clone());
+            }
+        }
+    }
+    ids
+}
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

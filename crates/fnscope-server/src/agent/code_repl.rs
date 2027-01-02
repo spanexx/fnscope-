@@ -122,6 +122,16 @@ pub(crate) fn shutdown_all() {
     pool::shutdown_all();
 }
 
+/// Evicts warm REPL workers for the given assistant session ids.
+pub(crate) fn evict_sessions(session_ids: &[String]) -> usize {
+    pool::evict_sessions(session_ids)
+}
+
+/// Evicts warm REPL workers for exact snapshot keys.
+pub(crate) fn evict_snapshot_keys(keys: &[String]) -> usize {
+    pool::evict_snapshot_keys(keys)
+}
+
 fn worker_loop(rx: mpsc::Receiver<ReplRequest>, idle_ttl: Duration) {
     let mut inner: Option<(Runtime, Context)> = None;
     let mut restored = false;

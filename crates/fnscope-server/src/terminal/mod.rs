@@ -184,6 +184,24 @@ impl SessionRegistry {
         count
     }
 
+    /// Kills and removes every terminal session owning one explicit scope id.
+    pub fn remove_for_scope(&self, scope_id: &str) -> usize {
+        let removed: Vec<Arc<Session>> = {
+            let mut sessions = self.lock();
+            let ids: Vec<String> = sessions
+                .iter()
+                .filter(|(_, session)| session.scope_id.as_deref() == Some(scope_id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| sessions.remove(&id))
+                .collect()
+        };
+        let count = removed.len();
+        kill_all(removed);
+        count
+    }
+
     /// Kills every owned session and clears the registry on shutdown.
     pub fn shutdown_all(&self) -> usize {
         let removed: Vec<Arc<Session>> = {

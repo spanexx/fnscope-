@@ -102,6 +102,7 @@ impl AppState {
         let rescan = rescan::RescanCoordinator::new(registry.store(), Arc::clone(&registry));
         let watcher_presence = Arc::new(watchers::WatcherPresence::new());
         if let Some(store) = registry.store() {
+            let _ = store.compact_if_needed(fnscope_store::DEFAULT_COMPACT_MIN_FREE_BYTES);
             if let Ok(claims) =
                 store.expire_all_active_watcher_claims("server restarted before dispatch")
             {

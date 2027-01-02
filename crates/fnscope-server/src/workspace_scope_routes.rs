@@ -125,6 +125,39 @@ pub(crate) async fn remove_scope(
         state.runs.cancel_root(&root_key);
         wait_for_idle(&state.runs, &root_key, DELETE_CANCEL_WAIT).await;
     }
+    let root_key_for_cleanup = root_key.clone();
+    let scope_id_for_cleanup = scope.id.clone();
+    let store_for_ids = Arc::clone(&store);
+    let (assistant_ids, agent_ids, snapshot_keys) = tokio::task::spawn_blocking(move || {
+        let mut assistant_ids = store_for_ids
+            .assistant_session_ids_for_scope(&root_key_for_cleanup)
+            .unwrap_or_default();
+        assistant_ids.extend(
+            store_for_ids
+                .assistant_session_ids_for_scope(&scope_id_for_cleanup)
+                .unwrap_or_default(),
+        );
+        let mut agent_ids = Vec::new();
+        for key in [&root_key_for_cleanup, &scope_id_for_cleanup] {
+            if let Ok(rows) = store_for_ids.list_agent_sessions(key) {
+                agent_ids.extend(rows.into_iter().map(|row| row.id));
+            }
+        }
+        let mut snapshot_keys = store_for_ids
+            .repl_snapshot_keys_for_project(&root_key_for_cleanup)
+            .unwrap_or_default();
+        snapshot_keys.extend(
+            store_for_ids
+                .repl_snapshot_keys_for_project(&scope_id_for_cleanup)
+                .unwrap_or_default(),
+        );
+        (assistant_ids, agent_ids, snapshot_keys)
+    })
+    .await
+    .unwrap_or_default();
+    crate::agent::waits::cancel_wait_tasks_for_project(&root_key);
+    crate::agent::waits::cancel_wait_tasks_for_project(&scope.id);
+    crate::agent::subagents::cancel_worker_sessions(&agent_ids);
     // Spill folders are keyed by execution scope and those scope rows cascade
     // with the project, so remove them before forgetting it.
     crate::workspace::remove_project_spill(&store, &root);
@@ -132,7 +165,19 @@ pub(crate) async fn remove_scope(
     let removed = tokio::task::spawn_blocking(move || store.forget(Path::new(&root))).await;
     match removed {
         Ok(Ok(true)) => {
+            let mut repl_sessions = assistant_ids;
+            repl_sessions.extend(agent_ids.iter().cloned());
+            crate::agent::code_repl::evict_sessions(&repl_sessions);
+            crate::agent::code_repl::evict_snapshot_keys(&snapshot_keys);
+            state.rescan.forget_scope(&id);
             state.terminal.remove_for_project(&id, &terminal_root);
+            state.terminal.remove_for_scope(&id);
+            state.terminal.remove_for_scope(&root_key);
+            state
+                .watcher_wakes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&id);
             state.opencode.cleanup_project(&id);
             state.engines.cleanup_project(&id);
             Json(json!({ "ok": true, "removed": id })).into_response()

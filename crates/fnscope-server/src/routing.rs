@@ -9,6 +9,8 @@ pub fn router(config: ServerConfig) -> Router {
 pub(crate) fn build_router(state: Arc<AppState>) -> Router {
     agent::waits::spawn_engine(Arc::clone(&state));
     agent::subagents::suspend_all(&state);
+    agent::maintenance::run_once(&state);
+    agent::maintenance::spawn_loop(Arc::clone(&state));
     session::resume_pending_inboxes(&state);
     Router::new()
         .route("/", get(index))

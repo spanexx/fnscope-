@@ -90,3 +90,22 @@ WHY
 
 SOURCE
   `docs/contract/rust-api.md`; `crates/fnscope-server/src/workspace.rs`.
+
+DECISION 6 - Automatic retention, complete cleanup and page reclaim (issue #186)
+------------------------------------------------------------------------------
+LOCKED ANSWER [agent decision]
+  Derived/hidden storage is bounded automatically by age and count while user-visible
+  assistant conversation history stays untouched by default. Project forget and watcher
+  session resets remove every project/session-scoped row and live in-memory work. Wait
+  tasks are cancellable and bounded. New databases use INCREMENTAL auto-vacuum and existing
+  databases can be compacted once when safe.
+
+WHY
+  The local database grew to ~262 MB with ~249 MB of free pages and only ~12 MB live
+  payload because append-only ledgers, terminal work rows, dead waits and incomplete
+  cleanup never compressed or pruned; deletion must reclaim disk without risking user
+  conversation history or running a blocking VACUUM on every live startup.
+
+SOURCE
+  GitHub issue #186 acceptance criteria and the observed local store measurements; existing
+  store tables in `crates/fnscope-store/src/store/schema.sql` and `docs/contract/rust-api.md`.

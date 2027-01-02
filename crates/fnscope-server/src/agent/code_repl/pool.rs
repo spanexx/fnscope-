@@ -172,6 +172,32 @@ pub(super) fn evict_project(project_scope_id: &str) {
     retain_project(&mut map, project_scope_id);
 }
 
+/// Evicts warm workers for the given assistant session ids (exact or `:<id>` suffix).
+pub(super) fn evict_sessions(session_ids: &[String]) -> usize {
+    if session_ids.is_empty() {
+        return 0;
+    }
+    let mut map = lock_workers();
+    let before = map.len();
+    map.retain(|key, _| {
+        !session_ids
+            .iter()
+            .any(|id| key.1 == *id || key.1.ends_with(&format!(":{id}")))
+    });
+    before - map.len()
+}
+
+/// Evicts warm workers for exact snapshot keys.
+pub(super) fn evict_snapshot_keys(keys: &[String]) -> usize {
+    if keys.is_empty() {
+        return 0;
+    }
+    let mut map = lock_workers();
+    let before = map.len();
+    map.retain(|key, _| !keys.iter().any(|snapshot| key.1 == *snapshot));
+    before - map.len()
+}
+
 /// Drops every warm worker sender so all worker threads exit (server shutdown).
 pub(super) fn shutdown_all() {
     let drained = {

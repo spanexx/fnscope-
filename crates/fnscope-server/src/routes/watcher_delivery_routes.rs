@@ -102,6 +102,28 @@ pub(crate) async fn scoped_watcher_reset(
         "cancelled",
         "watcher session reset",
     );
+    crate::agent::waits::cancel_wait_tasks_for_owner(&session_scope, &owner);
+    let watcher_session = store
+        .get_assistant_session_for_owner(&session_scope, &owner)
+        .ok()
+        .flatten();
+    let mut agent_ids = Vec::new();
+    if let Some(session) = watcher_session.as_ref() {
+        for scope_key in [&project_scope, &session_scope] {
+            for id in
+                crate::agent::subagents::descendant_session_ids(&store, scope_key, &session.id)
+            {
+                if !agent_ids.contains(&id) {
+                    agent_ids.push(id);
+                }
+            }
+        }
+    }
+    if let Some(session) = watcher_session.as_ref() {
+        crate::agent::waits::cancel_wait_tasks_for_session(&session.id);
+    }
+    crate::agent::subagents::cancel_worker_sessions(&agent_ids);
+    let memory_session_id = watcher_session.as_ref().map(|session| session.id.clone());
     match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         store.reset_watcher_scope_state(&project_scope, &watcher_id)?;
         let session = store.get_assistant_session_for_owner(&session_scope, &owner)?;
@@ -116,7 +138,14 @@ pub(crate) async fn scoped_watcher_reset(
     })
     .await
     {
-        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Ok(())) => {
+            let mut repl_sessions = agent_ids;
+            if let Some(session_id) = memory_session_id {
+                repl_sessions.push(session_id);
+            }
+            crate::agent::code_repl::evict_sessions(&repl_sessions);
+            Json(json!({ "ok": true })).into_response()
+        }
         Ok(Err(error)) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("could not reset the watcher session: {error}"),

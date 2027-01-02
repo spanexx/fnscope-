@@ -44,6 +44,30 @@
 - `docs/contract/rust-api.md` additive store section.
 - STATUS/VERIFY, drift check, full gate, version 0.2.0 and release.
 
+## Phase 6 - storage retention, cleanup and pages (issue #186)
+
+- `store/retention.rs` + `store/retention_types.rs`: `RetentionPolicy` (age/count caps with
+  defaults) and `RetentionReport`; `Store::{apply_retention, apply_retention_at,
+  apply_retention_with, prune_storage, run_retention}` trim receipts, terminal claims,
+  terminal waits/questions, delivered subagent messages, closed agent sessions, terminal
+  worker assignments, released leases, host audit, stale enrich cache, old traces/events
+  and oversized old payloads without touching assistant conversation history.
+- `store/reclaim.rs`: new DBs set `auto_vacuum=INCREMENTAL` before first table; `DatabaseSpace`
+  (`database_space`/`storage_stats`), bounded `reclaim_pages`/`reclaim_all_pages`,
+  `compact_database`/`reclaim_database` and guarded `compact_if_needed`. Startup server/daemon
+  preflight may compact old DBs only when free pages are large and mostly free.
+- `store/session_cleanup.rs`: `delete_assistant_session_for_owner` now cleans all derived
+  session/owner rows, descendant agent sessions, waits/questions, turns/journal, worker
+  assignment/leases, subagent messages, REPL snapshots and receipts; helpers
+  `assistant_session_ids_for_scope` / `repl_snapshot_keys_for_project`.
+- `store/forget.rs`: adds watcher claims, worker assignments/leases, skill promotions and
+  API workbench tables plus both canonical-root/derived scope aliases, then reclaims pages.
+- Server: `agent/waits.rs` + `agent/wait_tasks.rs` cancellation registry/timeouts/bounded
+  command output; `agent/maintenance.rs` startup + 6h retention/reclaim loop; remove-scope
+  clears rescan maps, terminals, waits, subagent/REPL workers and watcher wakes; watcher reset
+  cancels session waits/workers/REPL workers; `RescanCoordinator::forget_scope` and
+  `SessionRegistry::remove_for_scope`.
+
 ## Gates
 
 - `cargo fmt --all -- --check`
