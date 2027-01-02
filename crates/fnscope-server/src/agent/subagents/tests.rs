@@ -218,6 +218,173 @@ fn spawn_resolves_profile_skill_mix_and_enforces_concurrency_lease() {
 }
 
 #[test]
+fn worker_history_keeps_only_delivered_worker_messages() {
+    let record =
+        |id: &str, sender: &str, text: &str, status: &str| fnscope_store::SubagentMessageRecord {
+            id: id.to_owned(),
+            project_scope_id: "/project".to_owned(),
+            parent_session_id: "parent".to_owned(),
+            child_session_id: "child".to_owned(),
+            turn_id: None,
+            sender: sender.to_owned(),
+            text: text.to_owned(),
+            status: status.to_owned(),
+            created_at: "2027-01-02T00:00:00Z".to_owned(),
+            delivered_at: None,
+        };
+    let messages = vec![
+        record("m1", "parent", "First task", "delivered"),
+        record("m2", "subagent", "First reply", "delivered"),
+        record("m3", "parent", "Current task", "delivered"),
+        record("m4", "parent", "Queued next", "queued"),
+    ];
+    let history = worker::worker_history(&messages, "m3");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].role, "user");
+    assert_eq!(history[0].content, "First task");
+    assert_eq!(history[1].role, "assistant");
+    assert_eq!(history[1].content, "First reply");
+}
+
+#[derive(Clone)]
+struct WorkerTestBackend {
+    calls: Arc<std::sync::Mutex<Vec<(String, Vec<crate::assistant::AssistantMessage>, String)>>>,
+    tag: String,
+}
+
+impl crate::assistant::AssistantBackend for WorkerTestBackend {
+    fn answer(
+        &self,
+        _system: &str,
+        history: &[crate::assistant::AssistantMessage],
+        prompt: &str,
+        _image: Option<&str>,
+    ) -> Result<String, String> {
+        let turn = {
+            let mut calls = self.calls.lock().expect("calls");
+            calls.push((self.tag.clone(), history.to_vec(), prompt.to_owned()));
+            calls.len()
+        };
+        Ok(format!("{} reply #{turn}", self.tag))
+    }
+
+    fn worker_backend(
+        &self,
+        model: Option<&str>,
+        thinking: Option<&str>,
+    ) -> Option<Arc<dyn crate::assistant::AssistantBackend>> {
+        if model.is_none() && thinking.is_none() {
+            return None;
+        }
+        Some(Arc::new(Self {
+            calls: Arc::clone(&self.calls),
+            tag: format!(
+                "{}/{}",
+                model.unwrap_or("inherited"),
+                thinking.unwrap_or("inherited")
+            ),
+        }))
+    }
+}
+
+#[test]
+fn worker_runs_with_own_history_model_backend_and_bounded_wait() {
+    let (root, mut ctx) = fixture();
+    let parent_assistant = ctx
+        .store
+        .get_or_create_assistant_session(&ctx.project_scope_id)
+        .expect("parent assistant session");
+    let parent_assistant_id = parent_assistant.id.clone();
+    ctx.session_id = parent_assistant_id.clone();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let backend: Arc<dyn crate::assistant::AssistantBackend> = Arc::new(WorkerTestBackend {
+        calls: Arc::clone(&calls),
+        tag: "parent".to_owned(),
+    });
+    let store = Arc::clone(&ctx.store);
+    let runtime = Arc::new(SubagentRuntime {
+        root: root.clone(),
+        terminal: Arc::new(crate::terminal::SessionRegistry::new()),
+        backend,
+        system: "parent system".to_owned(),
+        context: "parent context".to_owned(),
+        cancel: fnscope_agent::CancelToken::new(),
+        ui: Arc::new(crate::agent::ui_bridge::SseUiBridge::new(
+            Arc::clone(&store),
+            parent_assistant_id.clone(),
+            "s1".to_owned(),
+        )),
+        rescan: None,
+        mode: "build".to_owned(),
+        access: "full".to_owned(),
+        parent_seq: 1,
+        parent_session_id: parent_assistant_id,
+        project_scope_id: ctx.project_scope_id.clone(),
+    });
+    ctx.subagent = Some(runtime);
+    let spawn = SubagentTool {
+        name: "agent.spawn",
+        ctx: ctx.clone(),
+    }
+    .execute(&call(
+        "agent.spawn",
+        json!({
+            "description": "Independent worker",
+            "prompt": "First task",
+            "model": "worker-model",
+            "thinking": "high"
+        }),
+    ));
+    assert!(spawn.ok, "{}", spawn.summary);
+    let session_id = spawn.data["sessionId"].as_str().expect("id").to_owned();
+    let wait = SubagentTool {
+        name: "agent.wait",
+        ctx: ctx.clone(),
+    };
+    let first = wait.execute(&call(
+        "agent.wait",
+        json!({ "sessionId": session_id, "timeoutSeconds": 5 }),
+    ));
+    assert!(first.ok, "{}", first.summary);
+    assert_eq!(first.data["timedOut"], false);
+    assert_eq!(first.data["status"], "idle");
+    assert_eq!(first.data["latestReply"], "worker-model/high reply #1");
+    {
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "worker-model/high");
+        assert!(calls[0].1.is_empty(), "first turn has no prior history");
+        assert!(calls[0].2.contains("First task"));
+    }
+
+    let sent = SubagentTool {
+        name: "agent.send",
+        ctx: ctx.clone(),
+    }
+    .execute(&call(
+        "agent.send",
+        json!({ "sessionId": session_id, "message": "Second task" }),
+    ));
+    assert!(sent.ok, "{}", sent.summary);
+    let second = wait.execute(&call(
+        "agent.wait",
+        json!({ "sessionId": session_id, "timeoutSeconds": 5 }),
+    ));
+    assert!(second.ok, "{}", second.summary);
+    assert_eq!(second.data["timedOut"], false);
+    assert_eq!(second.data["latestReply"], "worker-model/high reply #2");
+    let calls = calls.lock().expect("calls");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1.len(), 2, "second turn sees its own transcript");
+    assert_eq!(calls[1].1[0].role, "user");
+    assert_eq!(calls[1].1[0].content, "First task");
+    assert_eq!(calls[1].1[1].role, "assistant");
+    assert_eq!(calls[1].1[1].content, "worker-model/high reply #1");
+    assert!(calls[1].2.contains("Second task"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn dangling_subagent_rows_park_as_suspended_on_recovery() {
     let (root, ctx) = fixture();
     let spawn = SubagentTool {

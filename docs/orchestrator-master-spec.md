@@ -41,7 +41,7 @@ The source prompt's Era B accessibility line is completed as: **per-app allow/de
 | Temporal clock and receipts ledger | `NOT PRESENT` | Only scattered row timestamps (`turns`, `assistant_messages`, `watcher_claims`, `watcher_scope_state`, `durability_journal`, etc.) and a UTC date string in the prompt footer exist. There is no clock/receipts service, no `last_edit`/`last_test_pass`/`last_watcher_nudge`/`last_user_input`/`last_worker_run` API, and no cadence/budget ledger. |
 | Global vs workspace skill resolution | `BUILT` (Wave 3, schema 40) | Project `.agents/skills` plus user-global `<store-dir>/skills`, `global_skills`/`skill_promotions` tables, propose/approve/reject promotion gate, project > global > builtin precedence with conflict provenance and Plan UI panel (contract §70, decision 0014). Per-worker skill mix remains Wave 4. |
 | Project-scoped read-only Watchers | `BUILT` with gaps | Real watcher profiles, per-project enablement, deterministic checks, read-only engine turns, verdict parsing, countdown/auto-continue, durable claims, coordination and UI panels exist. They require a stored project scope and the running workspace server; countdown presence is in memory. |
-| Multi-instance specialist Workers with their own sub-agents | `PARTIAL` / `BUILT` registry (Wave 4, schema 41) | Built-in `agent.spawn/send/inspect/compact/close` plus Wave 4 worker profiles (`worker_profiles`), assignments/scorecards (`worker_assignments`), concurrency leases (`worker_leases`), per-worker skill mix via Wave 3 precedence, pause/resume, profile allowed tools, nested worker spawning and `/api/worker-profiles` + `/api/scopes/{id}/workers`. Still missing: independent per-worker backend/history/model enforcement and git worktree/branch locking. |
+| Multi-instance specialist Workers with their own sub-agents | `PARTIAL` / `BUILT` registry (Wave 4, schema 41; Wave 7 runtime) | Built-in `agent.spawn/send/inspect/wait/compact/close` plus Wave 4 worker profiles (`worker_profiles`), assignments/scorecards (`worker_assignments`), concurrency leases (`worker_leases`), per-worker skill mix via Wave 3 precedence, pause/resume, profile allowed tools, nested worker spawning and `/api/worker-profiles` + `/api/scopes/{id}/workers`. Wave 7 adds durable worker-owned transcript history, `AssistantBackend::worker_backend` model/thinking retargeting (isolated `OpenAiAssistant` copy, fallback shared backend) and bounded `agent.wait`. Still missing: git worktree/branch locking and durable cross-turn worker waits. |
 | Lightweight closed-circle HUD + detached window | `PARTIAL` | In-app Live Operator HUD exists and can pop the Assistant panel into a Tauri secondary window. It requires a project scope, defaults off, is not an OS-level always-on-top/tray surface, and cannot exist when the fnscope desktop/CLI process is not running. |
 | Move into project / break out to global home | `NOT PRESENT` | `ScopeRegistry` lists stored projects and the UI keeps a `scopeId`; there is no global home state, no active/recent-project orchestrator registry, no cross-project worker/project overview, and the HUD is hidden when `scope` is null. |
 
@@ -177,11 +177,11 @@ Verified existing facts:
 
 Gaps against the target:
 - No `WorkerRegistry`, named specialist profiles (e.g. reusable `review`/`impl`/`research` profiles), user-editable strengths/weaknesses/allowed-tools/isolation policy, `maxConcurrent`, or durable runtime scorecard metrics (retries, pass rate, escalations, cost).
-- Worker profiles are not configurable beyond three fixed `subagentType` values; `model`/`thinking` args are stored on the session row but the worker executes with the parent turn's `AssistantBackend` (`SubagentRuntime` borrows `backend`, `system`, `context`, `cancel`).
+- Wave 4 adds worker profiles, assignments, leases and skill mix; Wave 7 applies stored `model`/`thinking` through `AssistantBackend::worker_backend` when the backend supports retargeting (isolated `OpenAiAssistant` copy) and otherwise falls back to the shared parent `AssistantBackend`. System prompt, project context and cancel token are still borrowed from the parent runtime.
 - Worker turns are not independent sessions in practice: `worker.rs` calls `execute_scope_with_ui` with `session_id = parent_session_id`, `history = []`, and the parent's `context` + worker label; the child has its own `agent_sessions` row/event scope but no independent transcript history or durable per-worker assistant session.
 - The built-in main turn registers durable sub-agent tools regardless of `EngineCapabilities.subagents = false`; descriptors/guidance are inconsistent.
 - Nested sub-agents are blocked: `orchestrator.subagent` is only `Some` when `!scope_id.contains('.')`, and worker scopes are `s<parent>.<seq>`; so a worker cannot spawn its own sub-agents.
-- No pause primitive, no reactive wait on a child (the parent must poll via `agent.inspect`; `agent.send` can queue more work), no scope/worktree/branch locking, no lease per worker. `wait.for` is only wired to durable main/turn context; it does not provide worker-targeted wake routing.
+- Wave 4 adds `agent.pause`/`agent.resume` and worker leases; Wave 7 adds bounded in-turn `agent.wait` for a child's completion. Still missing: scope/worktree/branch locking, durable cross-turn parent waits and `wait.for` worker-targeted wake routing.
 - External engines get no durable `agent.spawn/...` tools because the MCP registry passes `subagent: None`.
 
 ### E. Sub-agents (inside each worker)
@@ -192,7 +192,7 @@ Status: `PARTIAL` for built-in/OpenCode visibility and read-only enforcement; "i
 - OpenCode can spawn children through its native `task` tool; registered as read-only subagent rows, events are forwarded into `s<parent>.<k>`, and parent cancellation cascades. Its registration sets `parent_session_id: None`, using `parent_action_id` and `event_scope_id` as the link.
 - Read-only enforcement is server-side: `POST /api/scopes/{id}/assistant` with `targetSessionId` rejects any session whose `interaction_mode != "interactive"` (403); `assistant_entry`/`lib.rs` also documents the watcher path as read-only. Built-in worker `execute_scope_with_ui` sets `read_only = (interaction_mode == "read_only")` and `mode = plan|build`.
 - UI: `ui/src/assistant/ActiveSubagents.tsx` + `subagentRail.ts` show a capped, read-only active-subagent rail; `sessionViewer.ts` and `AssistantPanel` show a session breadcrumb/sibling/read-only banner. There is no spawn/steer/close/navigate control in the rail (by design in the current pack).
-- Sub-agent inheritance today is partial: backend, system prompt, context, cancel token, project root and access level are borrowed from the parent at spawn/worker time; skill choice, per-child allowed tools, per-child model/thinking, and independent worker history are absent.
+- Sub-agent inheritance today is partial: system prompt, context, cancel token, project root and access level are borrowed from the parent; Wave 4 adds per-worker skills/allowed tools and Wave 7 adds durable worker-owned history plus `worker_backend` model/thinking retargeting for built-in workers. Per-child independent worktree isolation and durable parent wake remain absent.
 
 ### F. Watchers (project-scoped read-only supervisors)
 
@@ -307,7 +307,7 @@ Source requirements that must remain in the design (all unbuilt):
 | HUD / detached window | `LiveOperatorHud.tsx` + `AssistantProvider`; Tauri panel windows; route tabs/status bar/shortcuts | Always-on closed-circle HUD independent of app process; no-project HUD; HUD expand-to-own-detached-window; tray/always-on-top; standalone window without main workspace |
 | Clock / receipts | Wave 1 schema 39 `work_receipts` + `cadence_counters`, read-only `ClockSnapshot`, prompt clock section, `clock.get`, receipt hooks; row timestamps; UTC date in prompt footer; usage/duration fields; token ceilings/step caps | Daemon uptime/temporal service, global cost/usage accounting, budget enforcement loop, receipt UI/routes |
 | Skills / strategy | Project `.agents/skills`, `.agents/strategy.yaml`, bundled builtins, legacy JSON, archive marker/DB state, validation/routing/API/UI; Wave 3 user-global skills, promotion gate, precedence/provenance/UI (schema 40) | Per-worker skill mix (Wave 4) |
-| Workers | Durable built-in `agent.spawn/send/inspect/compact/close`, `subagent_messages`, multiple concurrent workers, OpenCode task children, read-only viewer | Worker registry/specialist profiles, engine/model/thinking enforcement, per-worker tools/isolation/lease/concurrency cap, scorecard/retry/cost metrics, pause, reactive wait, nested worker sub-agents, independent worker history, worktree/branch locking |
+| Workers | Durable built-in `agent.spawn/send/inspect/wait/compact/pause/resume/close`, `subagent_messages`, multiple concurrent workers, OpenCode task children, read-only viewer, Wave 4 profiles/leases/skill mix/nested workers, Wave 7 worker-owned history, model/thinking backend retargeting and bounded wait | Remaining: git worktree/branch locking or per-worker worktrees, durable cross-turn parent waits/wake, cost metrics, independent per-worker worktree isolation |
 | Sub-agents | Child sessions, `read_only`/`supervised` modes, server-side POST rejection, ActiveSubagents rail, session viewer, OpenCode child forwarding/cancel cascade | Nested sub-agents inside built-in workers; uniform parentage across engines; per-child skills/tool policy/model/history; per-worker orchestration |
 | Watchers | Profiles, per-project enablement, deterministic checks, read-only engines/allowlist, verdict parser, modes `nudge/auto_continue/audit_only`, countdown, claims/fencing/freshness/dedupe/halt veto, manual/chat, compact UI | daemon-owned durable countdown service, event-predicate triggers beyond final seal/manual/chat, global/goal watchers, clock/receipt integration, explicit worker-spawn denial invariant, persistent-service restart behavior |
 | Turn coordinator | Durable `turns`, per-conversation active+FIFO queue, owner kinds/policies, human preemption, scoped cancel, status, leases, durable checkpoints; startup stays parked with explicit Resume/Discard | Process-local queue/lease; worker top-level turn lease unused; wait/question wake owner semantics; wait.for forced lease release |
@@ -330,13 +330,13 @@ Resolved in Wave 1 (drift D-150..D-152, contract §68):
 
 Remaining risks (not Wave 1):
 
-1. **Durable built-in "workers" are not yet independent persistent sessions.** Worker runs reuse `parent_session_id`, empty history and the parent's backend/context/cancel token; `model`/`thinking` are stored but not applied; `agent.compact` only journals; no parent notification/wait, worker registry/scorecard/limits/worktree lease; nested spawning is blocked by the `scope_id.contains('.')` guard (Wave 4).
+1. **Durable built-in "workers" are partially independent persistent sessions.** Waves 4 and 7 add profiles, leases, skill mix, pause/resume, nested spawning, worker-owned durable history, per-worker model/thinking backend retargeting and bounded `agent.wait`. Workers still borrow the parent session id/context/system/cancel token; `agent.compact` only journals; no durable cross-turn parent wake, no git worktree/branch locks or per-worker worktrees.
 2. **Wait/wake and question routes still default to the main session.** Wave 1 stores `owner_key`/`sessionId` metadata, but `wait.list`, question listing/answering and `wake_session` still resolve the scope's main session; `wait.for` only tells the model to end the turn and does not force lease release. Per-worker/watcher routing remains Wave 4.
 3. **Watcher durability/cadence independence still requires the daemon.** Countdowns live in `WatcherPresence`, claims expire on restart, profiles are global with per-project enablement, and every enabled watcher can trigger a bounded model call after each clean final seal until Wave 5 enforces the budget ledger.
 4. **No inbound auth for a service/daemon.** Current HTTP has Host/Origin/site checks only; no per-install bearer token/ACL/authenticated SSE/daemon discovery handshake. `server.json` is a forwarding hint. Wave 2 prerequisite.
 5. **HUD/detached windows are app-bound.** `LiveOperatorHud` requires a project and defaults off; expand opens the drawer; Tauri panel windows share the desktop process; closing app/CLI stops the server. No tray/always-on-top/standalone HUD (Wave 2).
 6. **Global Orchestrator service and global home remain absent.** No `fnscope-daemon`, service installer, autostart, global project/worker overview, global session or move-in/out state (Wave 2; service docs still `Status: Planned`).
-7. **Worker registry/leases and per-worker skill mix are partially delivered (Wave 4).** Wave 4 adds specialist profiles, assignments/scorecards, concurrency leases, per-worker skill mix, pause/resume and nested workers (contract §71); independent per-worker backend/history, model enforcement and git worktree/branch locks remain follow-up work.
+7. **Worker registry/leases, per-worker skill mix and runtime independence are partially delivered (Waves 4 and 7).** Wave 4 adds specialist profiles, assignments/scorecards, concurrency leases, per-worker skill mix, pause/resume and nested workers (contract §71); Wave 7 adds worker-owned durable history, per-worker model/thinking backend retargeting and bounded `agent.wait` (contract §74). Git worktree/branch locks and durable cross-turn worker waits remain follow-up work.
 8. **Store is one per-OS-user SQLite DB (schema 39, 59 tables).** New `work_receipts`/`cadence_counters` are cleaned for canonical and derived project keys on forget; global rows remain. Windows and WSL keep separate stores unless `FNSCOPE_DB` points both at one file.
 9. **Recovery/leave-behind risk on process exit remains.** Desktop shuts the in-process server down on `RunEvent::Exit`; CLI owns the server in its terminal process. Only SQLite rows/claims survive; no daemon supervisor yet.
 10. **Era B host execution remains NOT PRESENT (policy seam delivered in Wave 6).** Schema 42 and `/api/host/capabilities` now provide default-deny policy, per-app allow/deny matching, kill switch and audit (contract §73); actual OS screen capture, input injection, accessibility automation, desktop consent UI and kill-switch hotkey remain future work.
@@ -441,3 +441,23 @@ Wave 6 lands the Era B consent/policy boundary while keeping OS host execution e
 
 Remaining Era B work: OS screen feed/OCR/redaction, input injection, accessibility automation,
 desktop consent UI, global kill-switch hotkey and platform sandboxing/review.
+
+## 13. Wave 7 delivery update (2027-01-02)
+
+Wave 7 closes the Wave 4 worker runtime gaps without a schema change (contract §74, decision 0018):
+
+- Workers rebuild each turn's history from their own prior delivered `subagent_messages` (`parent`
+  -> user, `subagent` -> assistant; current/queued excluded), so follow-ups continue the worker's
+  own transcript instead of an empty parent history.
+- Additive `AssistantBackend::worker_backend(model, thinking)` defaults to `None`; `OpenAiAssistant`
+  returns an isolated retargeted copy applying normalized model/thinking, a fresh session id and
+  its own usage slot. The worker loop uses stored session model/thinking and falls back to the
+  shared parent backend for providers that cannot retarget.
+- `agent.wait { sessionId, timeoutSeconds? }` adds bounded in-turn reactive waiting (default 30s,
+  max 300s) returning status, timeout/active flags, latest worker reply and reply count with no
+  model call or queue mutation.
+
+Remaining worker work: git worktree/branch locks or automatic worktrees, durable worker wait rows
+and cross-turn parent wake routing; remaining Era A work is still the Global Orchestrator home/
+session, cross-project overview/HUD, durable watcher countdowns/event predicates and token-cost
+budget accounting.

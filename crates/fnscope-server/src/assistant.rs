@@ -21,6 +21,8 @@ pub use crate::assistant_context::{
 #[path = "assistant_question.rs"]
 mod assistant_question;
 pub use assistant_question::{compose_tail_question, normalize_question};
+#[path = "assistant_worker.rs"]
+mod assistant_worker;
 mod retry;
 mod retry_stream;
 
@@ -722,6 +724,15 @@ pub trait AssistantBackend: Send + Sync {
         None
     }
 
+    /// Returns an isolated backend retargeted to a worker model/thinking override.
+    fn worker_backend(
+        &self,
+        _model: Option<&str>,
+        _thinking: Option<&str>,
+    ) -> Option<std::sync::Arc<dyn AssistantBackend>> {
+        None
+    }
+
     /// Answers with an advertised native tool list. Older/fake backends fall back
     /// to a plain text answer with no tool calls.
     fn answer_with_tools(
@@ -969,43 +980,6 @@ impl OpenAiAssistant {
             max_output_tokens: std::sync::atomic::AtomicU32::new(max_answer_tokens()),
             use_max_completion_tokens: std::sync::atomic::AtomicBool::new(false),
         })
-    }
-
-    /// Sets the saved reasoning/thinking variant sent as `reasoning_effort`.
-    ///
-    /// A hand-edited settings file can carry a stale or unsafe token, so it is
-    /// normalized with the same rule curated model variants use; an invalid
-    /// value becomes empty and is never sent to the provider.
-    pub fn with_thinking(mut self, thinking: &str) -> Self {
-        self.thinking = crate::agent::curated::normalize_thinking(thinking);
-        self
-    }
-
-    /// Applies the saved reasoning effort to one request body.
-    ///
-    /// Temperature is never sent: OpenCode's `temperature()` is undefined for
-    /// this model and the provider's default sampling is the parity target.
-    fn apply_model_options(&self, body: &mut serde_json::Value) {
-        if !self.thinking.is_empty() {
-            body["reasoning_effort"] = serde_json::json!(self.thinking);
-        }
-    }
-
-    /// Writes the current output ceiling into the field this provider accepts.
-    ///
-    /// The field name and value are per-backend state because a provider can
-    /// reject one name or one value at runtime; retries must use the adapted
-    /// shape instead of the configured default.
-    fn apply_output_limit(&self, body: &mut serde_json::Value) {
-        let limit = self.max_output_tokens.load(Ordering::Relaxed);
-        if self.use_max_completion_tokens.load(Ordering::Relaxed) {
-            if let Some(object) = body.as_object_mut() {
-                object.remove("max_tokens");
-            }
-            body["max_completion_tokens"] = serde_json::json!(limit);
-        } else {
-            body["max_tokens"] = serde_json::json!(limit);
-        }
     }
 
     /// Adapts the output limit after a provider rejects it, returning whether
@@ -1301,6 +1275,14 @@ impl AssistantBackend for OpenAiAssistant {
                 self.use_max_completion_tokens.load(Ordering::Relaxed),
             ),
         }))
+    }
+
+    fn worker_backend(
+        &self,
+        model: Option<&str>,
+        thinking: Option<&str>,
+    ) -> Option<std::sync::Arc<dyn AssistantBackend>> {
+        Some(std::sync::Arc::new(self.worker_variant(model, thinking)))
     }
 
     fn answer_with_tools(
@@ -2936,5 +2918,6 @@ mod tests {
                 .expect_err("native streaming is unsupported"),
             NATIVE_MESSAGES_UNSUPPORTED
         );
+        assert!(backend.worker_backend(Some("m"), Some("high")).is_none());
     }
 }
