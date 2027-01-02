@@ -25,6 +25,8 @@ mod core;
 mod global_skill_routes;
 #[path = "goals_parts/helpers.rs"]
 mod helpers;
+#[path = "goals_parts/host_capability_routes.rs"]
+mod host_capability_routes;
 #[path = "goals_parts/strategy_routes.rs"]
 mod strategy_routes;
 #[path = "goals_parts/worker_routes.rs"]
@@ -35,6 +37,7 @@ pub(crate) fn strategy_router() -> axum::Router<std::sync::Arc<AppState>> {
     strategy_routes::router()
         .merge(global_skill_routes::router())
         .merge(worker_routes::router())
+        .merge(host_capability_routes::router())
 }
 pub(crate) use core::approve_goal;
 use core::bad_request;

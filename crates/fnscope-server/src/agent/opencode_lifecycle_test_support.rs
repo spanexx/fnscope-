@@ -200,8 +200,10 @@ impl FakeSidecar {
 
 impl IdleSidecar for FakeSidecar {
     fn shutdown_idle(&self) {
-        self.log.shutdowns.fetch_add(1, Ordering::SeqCst);
+        // Remove the temp dir before signaling shutdown so waiters that poll
+        // `shutdowns` never observe the directory still present.
         let _ = fs::remove_dir_all(&self.temp_dir);
+        self.log.shutdowns.fetch_add(1, Ordering::SeqCst);
     }
 
     fn release_temp_ownership(&self) {
