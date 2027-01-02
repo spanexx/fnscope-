@@ -165,6 +165,21 @@ Reviewed against the `hospitality` assistant export and its backing OpenCode ses
 - Tests: `opencode_v2_tests.rs` (v2 normalization/events/config/catalog/permission reply and
   failed-spawn cleanup), `opencode_permission_tests.rs`, updated config/health/permission
   tests and modularity debt ceilings.
+## Spill/temp cleanup (2027-01-02, D-161)
+
+- **Failed-spawn cleanup** - `spawn_sidecar` wraps its per-scope temp directory in
+  `agent::temp_dirs::DirCleanupGuard`, writes a `.owner` pid marker and disarms the guard only
+  after health succeeds; all spawn/exit/incompatible/timeout error paths drop the entire
+  directory. `prune_stale`/`prune_stale_in` moved to `agent/temp_dirs` behind unchanged
+  wrappers in `opencode.rs`.
+- **Dead-owner sweep** - `fnscope_agent::temp_owner::sweep_dead_at` removes `.owner` dirs whose
+  pid is no longer alive; workspace startup sweeps `fnscope-opencode` and `fnscope-engines`
+  (plus spill) before the legacy age prune.
+- **Trace rotation** - `agent/trace.rs` rotates plain `fnscope-trace.log` mirrors to `.1`
+  before crossing `TRACE_LOG_CAP_BYTES` (1 MiB), covering both OpenCode and external engines.
+- **Docs/drift** - contract section 75, drift row D-161 and origin pack
+  `docs/features/workspace-spill-cleanup/` record the change; verification remains pending
+  orchestrator gates.
 
 ## Known limits
 

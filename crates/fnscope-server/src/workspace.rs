@@ -945,11 +945,8 @@ impl WorkspaceServer {
     /// Binds the listener and starts serving on the current Tokio runtime.
     pub async fn start(config: WorkspaceConfig) -> anyhow::Result<Self> {
         validate_workspace_config(&config).map_err(anyhow::Error::msg)?;
-        // Remove spill folders left behind by older turns before serving new ones.
-        let _ = fnscope_agent::spill::cleanup_stale(fnscope_agent::spill::STALE_AFTER);
-        let stale = std::time::Duration::from_secs(24 * 60 * 60);
-        let _ = crate::agent::opencode::prune_stale(stale);
-        let _ = crate::agent::engine::prune_stale_engines(stale);
+        // Sweep spill/worker temp state owned by dead processes, then legacy leftovers.
+        let _ = crate::agent::temp_dirs::startup_sweep();
         if let Some(path) = config.db_path.as_ref() {
             let store = Store::open(path)?;
             // A previous process can die with an in-flight placeholder; never let a

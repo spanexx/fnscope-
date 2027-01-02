@@ -130,6 +130,54 @@ mod tests {
     }
 
     #[test]
+    fn absolute_project_paths_work_for_read_search_list_and_write() {
+        let root = temp_root();
+        let absolute_file = root.join("src/greet.ts").to_string_lossy().into_owned();
+        let reader = ReadFileTool::new(&root);
+        let read = reader.execute(&ToolCall {
+            id: "call-abs-read".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({ "path": absolute_file }),
+        });
+        assert!(read.ok, "{}", read.summary);
+        assert!(read.data["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("export function greet"));
+        let searcher = SearchFileTool::new(&root);
+        let found = searcher.execute(&ToolCall {
+            id: "call-abs-search".to_owned(),
+            name: "workspace.search_file".to_owned(),
+            args: json!({ "path": absolute_file, "pattern": "greet" }),
+        });
+        assert!(found.ok, "{}", found.summary);
+        assert_eq!(found.data["totalMatches"], 1);
+        let lister = ListDirTool::new(&root);
+        let listed = lister.execute(&ToolCall {
+            id: "call-abs-list".to_owned(),
+            name: "workspace.list_dir".to_owned(),
+            args: json!({ "path": root.to_string_lossy() }),
+        });
+        assert!(listed.ok, "{}", listed.summary);
+        let entries = listed.data["entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(entries.iter().any(|entry| entry == "src/"));
+        let store = std::sync::Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let writer = WriteFileTool::new(root.clone(), store);
+        let absolute_new = root.join("src/added.ts").to_string_lossy().into_owned();
+        let wrote = writer.execute(&ToolCall {
+            id: "call-abs-write".to_owned(),
+            name: "workspace.write_file".to_owned(),
+            args: json!({ "path": absolute_new, "content": "export function added() {}\n" }),
+        });
+        assert!(wrote.ok, "{}", wrote.summary);
+        assert!(root.join("src/added.ts").is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn read_file_reaches_another_registered_root() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

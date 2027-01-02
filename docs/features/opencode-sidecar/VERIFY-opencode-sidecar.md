@@ -59,6 +59,18 @@ Status: implementation complete; orchestrator gates and live system-OpenCode smo
   and a live smoke against the installed system OpenCode 2.7.0 with the configured provider
   plus browser/desktop UI status showing the system path/version and no install action.
 
+## Spill/temp cleanup delivery (2027-01-02, D-161)
+
+Status: author wrote focused tests but did not run cargo/UI/surface commands.
+
+- Added `sidecar_lifecycle_tests::failed_sidecar_spawn_removes_the_scope_temp_directory`
+  proving a failed spawn leaves no per-scope temp directory.
+- Added `agent/temp_dirs` dead-owner sweep tests for sidecar and engine temp roots; startup
+  wiring is in `workspace.rs` through `temp_dirs::startup_sweep`.
+- Added `trace::tests::trace_log_rotates_to_backup_before_exceeding_the_cap`.
+- Orchestrator gates (`cargo fmt --all -- --check`, workspace tests, UI check/tests,
+  `check-modularity.sh`, `check-culture.sh`, surfaces) remain PENDING for this worktree.
+
 ### Known limits (do not read as passes)
 
 - The author has not run any Rust test/check, UI build, browser lane or surface install;

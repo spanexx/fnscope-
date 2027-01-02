@@ -10,9 +10,12 @@ use serde::Serialize;
 use serde_json::Value;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Size cap for one plain-text `fnscope-trace.log` before it rotates to `.1`.
+pub const TRACE_LOG_CAP_BYTES: u64 = 1_048_576;
 
 /// One trace entry as the browser and the session export read it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -121,17 +124,40 @@ impl Tracer {
             Err(_) => unix_millis_text(),
         };
         if let Some(path) = &self.log_path {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-                let line = match &data_json {
-                    Some(data) => format!("{at} [{}] {stage}: {message} {data}\n", self.scope_id),
-                    None => format!("{at} [{}] {stage}: {message}\n", self.scope_id),
-                };
-                let _ = file.write_all(line.as_bytes());
-            }
+            let line = match &data_json {
+                Some(data) => format!("{at} [{}] {stage}: {message} {data}\n", self.scope_id),
+                None => format!("{at} [{}] {stage}: {message}\n", self.scope_id),
+            };
+            append_trace_line(path, &line);
         }
+    }
+}
+
+/// Backup path keeping the previous rotated trace log.
+fn rotated_log_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// Appends one line to the plain trace mirror, rotating once it would pass the cap.
+fn append_trace_line(path: &Path, line: &str) {
+    append_trace_line_capped(path, line, TRACE_LOG_CAP_BYTES);
+}
+
+/// Testable bounded append; rotates the current log to `.1` before overflow.
+fn append_trace_line_capped(path: &Path, line: &str, cap: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let existing = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    if existing > 0 && existing.saturating_add(line.len() as u64) > cap {
+        let backup = rotated_log_path(path);
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(path, &backup);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
     }
 }
 
@@ -201,6 +227,29 @@ mod tests {
         let text = std::fs::read_to_string(&log_path).expect("log file");
         assert!(text.contains("[s1] turn.start: runtime=opencode"));
         assert!(text.contains("[s1] turn.finish: reason=final"));
+    }
+
+    #[test]
+    fn trace_log_rotates_to_backup_before_exceeding_the_cap() {
+        let root = std::env::temp_dir().join(format!(
+            "fnscope-trace-rotate-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let log = root.join("fnscope-trace.log");
+        let first = format!("first {}\n", "a".repeat(80));
+        let second = format!("second {}\n", "b".repeat(80));
+        append_trace_line_capped(&log, &first, 120);
+        append_trace_line_capped(&log, &second, 120);
+        let rotated = rotated_log_path(&log);
+        assert!(rotated.is_file(), "previous log rotated to .1");
+        assert_eq!(std::fs::read_to_string(&rotated).expect("rotated"), first);
+        assert_eq!(std::fs::read_to_string(&log).expect("current"), second);
+        assert!(std::fs::metadata(&log).expect("meta").len() <= 120);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

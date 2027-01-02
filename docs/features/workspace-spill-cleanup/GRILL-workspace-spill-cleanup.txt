@@ -1,0 +1,56 @@
+Status: Locked
+Date: 2027-01-02
+Decisions by: agent (delegated by user, issue #183)
+Pack: workspace-spill-cleanup
+Scope: Windows absolute spill-path containment and bounded automatic cleanup of spill, sidecar and runner temp state.
+
+SOURCE
+GitHub issue #183 "fix(workspace): fix Windows absolute spill paths and automate spill/temp cleanup":
+contained() canonicalizes roots to \\?\C:\... on Windows but compares joined absolute paths
+without the prefix, blocking read_file/search_file/delete_temp_file/list_dir; spill storage
+has no per-scope cap, turn cleanup, dead-instance sweep, failed-spawn cleanup, trace rotation
+or runner-cache bounds.
+
+DECISIONS
+
+[agent decision] D1. Resolve absolute paths directly and compare paths through a shared
+prefix/case-normalizing predicate.
+A: `contained(root, path)` uses an absolute `path` as the candidate instead of joining it onto
+the canonical root, canonicalizes existing candidates, and compares canonical/normalized paths
+with verbatim-prefix stripping (and Windows case-insensitive component comparison). Relative
+paths keep the existing join+lexical-normalize+canonicalize flow.
+WHY: the exact absolute spillPath returned by fnscope tools must be readable, searchable and
+deletable on Windows as well as Linux/WSL without weakening escape checks.
+SOURCE: docs/contract/rust-api.md section 30; issue #183 problem statement.
+
+[agent decision] D2. Enforce a per-scope spill cap in addition to the global root cap.
+A: `SCOPE_CAP_BYTES = 8 MiB` trims files inside the active scope folder while protecting only the
+just-written file; `ROOT_CAP_BYTES = 64 MiB` still evicts oldest files outside the active folder.
+WHY: a long turn must stay bounded without making its newest spill unreadable.
+SOURCE: issue #183 proposed solution 2 and acceptance criteria.
+
+[agent decision] D3. Clean turn-owned spill files at turn end and expire abandoned files by TTL.
+A: `TurnScopeGuard` removes the scope folder on drop for built-in, OpenCode and external turns;
+`TURN_TTL = 30 min` expires abandoned turn files opportunistically on writes and via explicit
+cleanup calls; `cleanup_turn` forgets the scope in the shutdown registry.
+WHY: crashes or early returns must not leave spill files until a later 24-hour startup.
+SOURCE: issue #183 proposed solution 2 and acceptance criteria.
+
+[agent decision] D4. Use process ownership markers for prompt dead-instance startup sweeps.
+A: `fnscope_agent::temp_owner` writes a `.owner` pid marker into spill, sidecar and engine temp
+directories; startup sweeps dead-owner folders for `fnscope-spill`, `fnscope-opencode` and
+`fnscope-engines`, keeping the age-based sweep as a legacy fallback for unmarked folders.
+WHY: leftovers from dead processes should be removed promptly while live siblings stay intact.
+SOURCE: issue #183 proposed solution 3 and acceptance criteria.
+
+[agent decision] D5. Remove the whole failed sidecar temp directory and bound trace logs/caches.
+A: `spawn_sidecar` wraps its temp directory in `DirCleanupGuard`, disarming only after health
+succeeds; `Tracer` rotates `fnscope-trace.log` to `.1` before passing `TRACE_LOG_CAP_BYTES = 1 MiB`;
+runner caches (`fnscope-rust-target`, `fnscope-go-cache`) are pruned by 7-day staleness and a
+512 MiB combined cap at startup and after Go/Rust invocations.
+WHY: failed spawns, diagnostic logs and compile caches must not accumulate unbounded temp data.
+SOURCE: issue #183 proposed solutions 4 and 5 and acceptance criteria.
+
+NON-GOALS
+- No change to the observation/spill JSON schema or workspace tool names.
+- No change to the locked Rust API names in docs/contract/rust-api.md.

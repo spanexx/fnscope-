@@ -51,6 +51,7 @@ pub mod step_guard;
 pub mod store;
 pub mod stream;
 pub mod subagents;
+pub(crate) mod temp_dirs;
 pub mod tools;
 pub mod trace;
 pub mod turns;

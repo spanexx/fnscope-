@@ -120,6 +120,11 @@ Status: Implemented (W1-W5); native multi-OS CI matrix remains the release gate
   desktop hides the HTML menu fallback. `tauri-plugin-single-instance` is
   registered first in `main.rs`; its callback opens a path argument relative
   to the second instance cwd or focuses the main window.
+- **Absolute-path containment (2027-01-02, D-161):** `contained()` treats absolute inputs as
+  candidates and compares canonical/lexical paths after stripping Windows `\\?\` verbatim
+  prefixes (case-insensitive components on Windows), so exact absolute spill and project paths
+  work with `workspace.read_file`, `workspace.search_file`, `workspace.delete_temp_file` and
+  `workspace.list_dir`; relative paths keep the join + lexical normalize + canonicalize checks.
 - **Native shell addendum (2027-01-01):** the native Edit/View menu is attached only to `main`
   on Windows/Linux (`app.set_menu` stays macOS-only global; macOS caveat documented); detached
   panel/API windows have no OS menu bar there. `MENU_COMMAND_IDS`/`NATIVE_MENU_COMMAND_IDS`

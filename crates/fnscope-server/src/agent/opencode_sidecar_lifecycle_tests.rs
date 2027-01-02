@@ -90,6 +90,40 @@ fn sidecar_release_temp_ownership_protects_replacement_directory() {
 }
 
 #[test]
+fn failed_sidecar_spawn_removes_the_scope_temp_directory() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let key = format!("failed-spawn-{}-{stamp}", std::process::id());
+    let directory = env::temp_dir()
+        .join(SIDECAR_TEMP_DIR)
+        .join(sanitize_component(&key));
+    let root = env::temp_dir();
+    let missing_binary = root.join(format!("fnscope-missing-opencode-{stamp}"));
+    let result = spawn_sidecar(
+        &missing_binary,
+        &key,
+        "project",
+        &root,
+        "http://127.0.0.1:1",
+        None,
+        "{}",
+        "mcp",
+        "build",
+        "full",
+        None,
+        None,
+    );
+    assert!(result.is_err(), "missing binary must fail startup");
+    assert!(
+        !directory.exists(),
+        "failed spawn must remove its per-scope temp directory"
+    );
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
 fn sidecar_drop_terminates_process_and_removes_directory() {
     let dir = temp_sidecar_dir("drop");
     let sidecar = sidecar_for(dir.clone(), idle_child());

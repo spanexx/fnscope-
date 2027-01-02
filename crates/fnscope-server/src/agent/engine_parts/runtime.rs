@@ -51,11 +51,17 @@ pub fn run_external_turn(
         &input.mode,
         "Execution Scope",
     )?;
+    let trace_path = external_trace_path(&engine_id, &input.project_scope_id);
+    if let Some(parent) = trace_path.parent() {
+        let _ = fs::create_dir_all(parent);
+        let _ = fnscope_agent::temp_owner::write_owner(parent);
+    }
+    let _spill_guard = fnscope_agent::spill::TurnScopeGuard::new(&scope_id);
     let tracer = Arc::new(Tracer::new(
         Arc::clone(&input.store),
         input.session_id.clone(),
         scope_id.clone(),
-        Some(external_trace_path(&engine_id, &input.project_scope_id)),
+        Some(trace_path),
     ));
     tracer.record(
         "turn.start",
