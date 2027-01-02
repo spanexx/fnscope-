@@ -417,7 +417,9 @@ fn v2_permission_reply_uses_session_endpoint_and_decision_body() {
         .expect("reply");
     let request = server.join().expect("server");
     assert!(request.starts_with("POST /api/session/ses_1/permission/req_1/reply "));
-    assert!(request.contains("Authorization: Basic "));
+    assert!(request
+        .to_ascii_lowercase()
+        .contains("authorization: basic "));
     let body = request
         .split_once("\r\n\r\n")
         .map(|(_, body)| body)
