@@ -128,9 +128,11 @@ pub(crate) async fn remove_scope(
     // Spill folders are keyed by execution scope and those scope rows cascade
     // with the project, so remove them before forgetting it.
     crate::workspace::remove_project_spill(&store, &root);
+    let terminal_root = PathBuf::from(&root);
     let removed = tokio::task::spawn_blocking(move || store.forget(Path::new(&root))).await;
     match removed {
         Ok(Ok(true)) => {
+            state.terminal.remove_for_project(&id, &terminal_root);
             state.opencode.cleanup_project(&id);
             state.engines.cleanup_project(&id);
             Json(json!({ "ok": true, "removed": id })).into_response()

@@ -23,6 +23,7 @@ const VERB_MAP: Record<string, string> = {
   terminal: 'Shell',
   'terminal.run': 'Shell',
   'terminal.send': 'Shell',
+  'terminal.close': 'Shell',
   send: 'Shell',
   blueprint: 'Blueprint',
   thought: 'Thought',

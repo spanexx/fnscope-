@@ -1751,7 +1751,6 @@ fn tool_suffix(tool: &str) -> &str {
 }
 
 /// Maps a prefixed or MCP-underscored tool back to the canonical fnscope catalog name.
-///
 /// `tool_suffix` and this helper only see OpenCode event strings, while the shared
 /// `tool_names::resolve_tool_name` resolver needs the registry's known names, so the
 /// static namespace table stays here. Registry-backed dispatch and `tools.discover`
@@ -1805,6 +1804,7 @@ pub(crate) fn tool_is_mutating(tool: &str, input: &Value) -> bool {
         | "plan_delete"
         | "strategy_select"
         | "change_preview"
+        | "terminal_close"
         | "bash"
         | "write"
         | "edit"

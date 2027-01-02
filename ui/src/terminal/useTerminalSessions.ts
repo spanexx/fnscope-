@@ -165,8 +165,9 @@ export function useTerminalSessions({
       });
   }, [open, tab, sessionId, sessions, setSessions]);
 
-  // Agent runs create sessions while the dock is open; a quiet merge poll adds
-  // their tabs and status dots without changing the user's selection.
+  // Agent runs create sessions while the dock is open; a quiet reconcile poll
+  // adds new tabs, refreshes status dots and drops sessions the server reaped
+  // without changing the user's selection while it is still live.
   useEffect(() => {
     if (!open) return;
     let cancelled = false;

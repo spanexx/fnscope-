@@ -1,6 +1,7 @@
 //! Tool-registry assembly for one scope; kept separate so the run loop stays small.
 
 use super::*;
+use crate::agent::tools::terminal_close::TerminalCloseTool;
 
 /// Builds the tool registry for one scope; only the parent gets `task`.
 #[allow(clippy::too_many_arguments)]
@@ -126,6 +127,7 @@ pub(crate) fn build_registry_with_code(
                 .with_scope(scope_id)
                 .with_store(Arc::clone(store)),
         ));
+        registry.register(Box::new(TerminalCloseTool::new(Arc::clone(terminal))));
         registry.register(Box::new(UpsertSchemaTool::new(
             root.to_path_buf(),
             Arc::clone(store),

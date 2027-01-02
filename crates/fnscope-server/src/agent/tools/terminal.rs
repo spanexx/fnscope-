@@ -21,6 +21,8 @@ const POLL: Duration = Duration::from_millis(25);
 const BACKGROUND_SETTLE: Duration = Duration::from_millis(350);
 /// Quiet window after writing into an existing session before reading its tail.
 const TARGET_QUIET_WINDOW: Duration = Duration::from_millis(400);
+/// Short UI grace before an exited one-off agent command session is reaped.
+const RESULT_RETIRE_GRACE: Duration = Duration::from_millis(1_200);
 /// Lines returned in the session-aware `tail` field.
 const TERMINAL_TAIL_LINES: usize = 25;
 /// Cleaned command output kept inline before it is spilled to a temp file.
@@ -349,6 +351,7 @@ impl Tool for TerminalRunTool {
         let Some(session) = self.terminal.get(&view.id) else {
             return ToolResult::failed("the agent shell disappeared after it was created");
         };
+        session.set_retire_grace(RESULT_RETIRE_GRACE);
         let started = Instant::now();
         if background {
             return self.start_background(&view.id, &session, command_text, started);

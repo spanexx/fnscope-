@@ -13,7 +13,9 @@ for xterm.js and ANSI-stripped digests for the assistant.
 - The output route returns the stripped tail, command, exit code, duration and digest.
 - Digest: header + newest 5 lines on exit 0, newest 25 on non-zero, 1,200 chars.
 - Deleting a session kills the child/process group and removes it.
-- At most 32 sessions; rows/cols clamped; session ids registry-generated.
+- At most 32 sessions; rows/cols clamped; session ids registry-generated. At the cap the oldest
+  exited session is evicted; exited sessions expire by owner TTL (see terminal-lifecycle); server
+  shutdown and project removal kill owned process trees.
 - All routes return 403 when the listener is not loopback.
 
 ## Non-goals

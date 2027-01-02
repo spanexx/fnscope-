@@ -87,10 +87,11 @@ The UI sends two independent controls with a turn:
 | Access | `full` (default), `limited` | Full Access runs standard reads, writes, patches, blueprint mutations, codegen, invoke, focus, UI commands and shells without prompting. Limited Access asks before mutating or shell actions. |
 
 Under **Limited Access**, the agent pauses for approval on `terminal.run`, `terminal.send`,
-`workspace.write_file`, `workspace.patch_file`, a non-dry-run `workspace.generateCode`, and
-`blueprint.deleteSchema` / `blueprint.deleteDraft`. The prompt previews the exact command or
-diff, and an `Always` rule can be remembered per session. Permission prompts time out after
-600 seconds. Explicit deny rules are kept even under Full Access.
+`terminal.close`, `workspace.write_file`, `workspace.patch_file`, a non-dry-run
+`workspace.generateCode`, and `blueprint.deleteSchema` / `blueprint.deleteDraft`. The prompt
+previews the exact command or diff, and an `Always` rule can be remembered per session.
+Permission prompts time out after 600 seconds. Explicit deny rules are kept even under Full
+Access.
 
 ### Todo list and discovery
 
@@ -112,7 +113,7 @@ The catalog is grouped by job. The exact JSON Schemas are served to the model, n
 | Build and run | `workspace.scanProject`, `workspace.generateCode`, `workspace.invokeFn` |
 | Focus and UI | `workspace.setFocus`, `workspace.clearFocus`, `ui.switchView`, `ui.selectBlock`, `ui.focusBlock`, `ui.openDrawer`, `ui.closeDrawer`, `ui.toggleTerminal`, `ui.captureViewport`, `ui.newProject` |
 | Embodied app control | `app.navigate`, `app.focus`, `app.openPanel`, `app.highlight`, `app.selectNode`, `app.setInvokeMode` |
-| Terminal | `terminal.run`, `terminal.send`, `terminal.read`, `terminal.open` |
+| Terminal | `terminal.run`, `terminal.send`, `terminal.read`, `terminal.open`, `terminal.close` |
 | Delegation | `task` (parent scope only) |
 
 `workspace.invokeFn` runs the configured invocation; live TypeScript results are returned with

@@ -81,3 +81,6 @@
   8 passed including `terminal_scope_cwd_starts_a_session_in_the_canonical_scope_root`.
 - Verification follow-up: shortcut help still said `Clear the Cards terminal log` after the
   Cards → Commands relabel; `SHORTCUT_CATALOG` now says `Clear the Commands terminal log`.
+- Issue #182 lifecycle follow-up: `mergeTerminalSessions` now reconciles against the authoritative
+  server list and drops reaped/evicted tabs; see `docs/features/terminal-lifecycle/` and contract
+  §75.

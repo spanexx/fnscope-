@@ -1038,6 +1038,8 @@ impl WorkspaceServer {
 
     /// Requests graceful shutdown and waits for the axum task to finish.
     pub async fn shutdown(mut self) {
+        // Kill terminal process trees first so open SSE streams close for graceful shutdown.
+        self.state.terminal.shutdown_all();
         if let Some(watcher) = self.watcher.as_mut() {
             watcher.stop();
         }
@@ -1045,10 +1047,8 @@ impl WorkspaceServer {
             let _ = sender.send(());
         }
         let _ = self.task.await;
-        // Remove exactly the spill folders this process created; startup still
-        // sweeps folders left by earlier processes. Unit tests run many servers
-        // in one process, where draining this shared registry would delete a
-        // concurrent test's spill folder, so the drain runs only in a real server.
+        // Remove spill folders this process created; startup sweeps older ones.
+        // Unit tests sharing the registry only drain in a real server.
         #[cfg(not(test))]
         let _ = fnscope_agent::spill::remove_created_dirs();
         // Stop every agent engine process and remove its temp state before exiting.

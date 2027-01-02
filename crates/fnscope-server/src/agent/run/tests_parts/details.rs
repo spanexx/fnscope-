@@ -78,6 +78,7 @@ pub(super) fn wave1_golden_tool_manifest_and_typed_specs() {
         "strategy.get",
         "strategy.list",
         "strategy.select",
+        "terminal.close",
         "terminal.open",
         "terminal.read",
         "terminal.run",

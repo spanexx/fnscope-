@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal::MAX_SESSIONS;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn root() -> PathBuf {
@@ -227,6 +228,52 @@ fn targeted_run_rejects_unknown_and_exited_sessions() {
     assert!(!exited.ok);
     assert!(exited.summary.contains("has exited"));
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn more_than_the_session_cap_of_sequential_commands_succeed() {
+    let root = root();
+    let registry = Arc::new(SessionRegistry::new());
+    let tool = TerminalRunTool::new(root.clone(), Arc::clone(&registry));
+    for index in 0..(MAX_SESSIONS + 2) {
+        let result = tool.execute(&ToolCall {
+            id: format!("c{index}"),
+            name: "terminal.run".to_owned(),
+            args: json!({ "command": format!("echo auto-{index}"), "timeoutMs": 30000 }),
+        });
+        assert!(result.ok, "command {index}: {}", result.summary);
+        assert!(result.data["shellId"].is_string(), "missing shell id");
+    }
+    assert!(registry.list().len() <= MAX_SESSIONS);
+    registry.shutdown_all();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_finished_agent_command_session_is_auto_retired_after_a_short_grace() {
+    let root = root();
+    let registry = Arc::new(SessionRegistry::new());
+    let tool = TerminalRunTool::new(root.clone(), Arc::clone(&registry));
+    let result = tool.execute(&ToolCall {
+        id: "c".to_owned(),
+        name: "terminal.run".to_owned(),
+        args: json!({ "command": "echo retire-me", "timeoutMs": 30000 }),
+    });
+    assert!(result.ok, "{}", result.summary);
+    let session_id = result.data["shellId"]
+        .as_str()
+        .expect("shell id")
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if registry.get(&session_id).is_none() {
+            registry.shutdown_all();
+            let _ = std::fs::remove_dir_all(root);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("exited agent command session {session_id} was not auto-retired");
 }
 
 #[test]

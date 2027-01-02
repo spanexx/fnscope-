@@ -78,11 +78,13 @@ hidden OS processes (Start-Process -WindowStyle Hidden, nohup, background `&`).\
 - Pass `background: true` for servers, watchers or long jobs and keep `sessionId`; inspect with \
 `terminal.read`, answer with `terminal.send` (Ctrl+C is `\\x03`), and reuse `sessionId` on \
 `terminal.run` to keep cwd and environment.\n\
+- Close finished or unwanted sessions with `terminal.close` (sessionId) to kill their process \
+tree and free the slot; exited agent commands retire automatically.\n\
 - Match the host shell (PowerShell on Windows, POSIX sh elsewhere); never assume bash syntax on Windows.";
 
 /// Short CLI-mode reminder: the shell is the CLI transport, so only the core rule fits the budget.
 const CLI_SHELL_RULE: &str =
-    "Shells: use `terminal.run` background for long jobs, not hidden processes.";
+    "Shells: `terminal.run` background; `terminal.close` when done; no hidden.";
 
 /// MCP tool interface: the `fnscope_*` bridge and its exact behavior hints.
 fn mcp_interface() -> &'static str {

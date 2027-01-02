@@ -50,6 +50,7 @@ impl Policy {
             Rule::new("*", "*", Effect::Allow),
             Rule::new("terminal.run", "*", Effect::Ask),
             Rule::new("terminal.send", "*", Effect::Ask),
+            Rule::new("terminal.close", "*", Effect::Ask),
             Rule::new("blueprint.deleteSchema", "*", Effect::Ask),
             Rule::new("blueprint.deleteDraft", "*", Effect::Ask),
         ])

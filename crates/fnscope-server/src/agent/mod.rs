@@ -12,6 +12,7 @@ mod catalog_goalref_tests;
 mod catalog_plan;
 mod catalog_shapes;
 mod catalog_strategy;
+mod catalog_terminal;
 pub(crate) mod clock_hooks;
 mod clock_tool;
 pub(crate) mod code_manifest;

@@ -1,17 +1,20 @@
 //! Detached PTY session registry shared by the browser and desktop shells.
 
 pub mod ansi;
+pub mod lifecycle;
 pub mod session;
 
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+use lifecycle::{prune_expired_locked, LifecyclePolicy};
 use session::{CreateRequest, Session, SessionView};
 #[cfg(test)]
 use session::{Owner, SessionStatus};
@@ -21,8 +24,10 @@ pub const MAX_SESSIONS: usize = 32;
 
 /// Registry keyed by stable session id.
 pub struct SessionRegistry {
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     next: AtomicU64,
+    policy: LifecyclePolicy,
+    max_sessions: usize,
 }
 
 impl Default for SessionRegistry {
@@ -31,68 +36,122 @@ impl Default for SessionRegistry {
     }
 }
 
+impl Drop for SessionRegistry {
+    fn drop(&mut self) {
+        self.shutdown_all();
+    }
+}
+
 impl SessionRegistry {
-    /// Empty registry; sessions are created on demand.
+    /// Empty registry with the default lifecycle policy and cap.
     pub fn new() -> Self {
+        Self::with_policy(LifecyclePolicy::default())
+    }
+
+    /// Empty registry with an explicit cleanup timing policy.
+    pub fn with_policy(policy: LifecyclePolicy) -> Self {
+        Self::build(policy, MAX_SESSIONS)
+    }
+
+    fn build(policy: LifecyclePolicy, max_sessions: usize) -> Self {
+        let sessions = Arc::new(Mutex::new(HashMap::new()));
+        spawn_reaper(Arc::downgrade(&sessions), policy);
         Self {
-            sessions: Mutex::new(HashMap::new()),
+            sessions,
             next: AtomicU64::new(1),
+            policy,
+            max_sessions,
         }
     }
 
-    /// Spawns a user shell or an agent command session.
+    #[cfg(test)]
+    fn with_max_sessions(mut self, max_sessions: usize) -> Self {
+        self.max_sessions = max_sessions;
+        self
+    }
+
+    /// Validates cwd before evicting anything, matching `Session::spawn`.
+    fn validate_cwd(request: &CreateRequest) -> Result<(), String> {
+        if let Some(value) = request.cwd.as_deref() {
+            if !Path::new(value).is_dir() {
+                return Err(format!("cwd is not a directory: {value}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Spawns a user shell or an agent command session, evicting the oldest exited
+    /// session when the cap is reached.
     pub fn create(&self, request: CreateRequest) -> Result<SessionView, String> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if sessions.len() >= MAX_SESSIONS {
-            return Err(format!(
-                "too many terminal sessions (limit {MAX_SESSIONS}); close one first"
-            ));
-        }
-        let sequence = self.next.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let id = format!("term-{sequence}-{nanos:x}");
-        let session = Session::spawn(id.clone(), &request)?;
-        let view = session.view();
-        sessions.insert(id, session);
-        Ok(view)
+        Self::validate_cwd(&request)?;
+        let mut evicted = Vec::new();
+        let result = {
+            let mut sessions = self.lock();
+            prune_expired_locked(&mut sessions, Instant::now(), &self.policy, &mut evicted);
+            if sessions.len() >= self.max_sessions {
+                if let Some(id) = oldest_exited_id(&sessions) {
+                    if let Some(session) = sessions.remove(&id) {
+                        evicted.push(session);
+                    }
+                }
+            }
+            if sessions.len() >= self.max_sessions {
+                Err(format!(
+                    "too many terminal sessions (limit {}); close one first",
+                    self.max_sessions
+                ))
+            } else {
+                let sequence = self.next.fetch_add(1, Ordering::Relaxed);
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let id = format!("term-{sequence}-{nanos:x}");
+                Session::spawn(id.clone(), &request).map(|session| {
+                    let view = session.view();
+                    sessions.insert(id, session);
+                    view
+                })
+            }
+        };
+        kill_all(evicted);
+        result
     }
 
-    /// Active sessions, oldest first.
+    /// Active sessions, oldest first, after reaping expired rows.
     pub fn list(&self) -> Vec<SessionView> {
-        let sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut views: Vec<(std::time::Instant, SessionView)> = sessions
-            .values()
-            .map(|session| (session.started(), session.view()))
-            .collect();
+        let mut expired = Vec::new();
+        let mut views: Vec<(Instant, SessionView)> = {
+            let mut sessions = self.lock();
+            prune_expired_locked(&mut sessions, Instant::now(), &self.policy, &mut expired);
+            sessions
+                .values()
+                .map(|session| (session.started(), session.view()))
+                .collect()
+        };
+        kill_all(expired);
         views.sort_by_key(|(started, _)| *started);
         views.into_iter().map(|(_, view)| view).collect()
     }
 
-    /// One session by id.
+    /// One session by id after reaping expired rows.
     pub fn get(&self, id: &str) -> Option<Arc<Session>> {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(id)
-            .cloned()
+        let mut expired = Vec::new();
+        let session = {
+            let mut sessions = self.lock();
+            prune_expired_locked(&mut sessions, Instant::now(), &self.policy, &mut expired);
+            sessions.get(id).cloned()
+        };
+        kill_all(expired);
+        session
     }
 
     /// Kills and removes one session.
     pub fn remove(&self, id: &str) -> bool {
-        let session = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(id);
+        let session = {
+            let mut sessions = self.lock();
+            sessions.remove(id)
+        };
         if let Some(session) = session {
             session.kill();
             true
@@ -100,6 +159,83 @@ impl SessionRegistry {
             false
         }
     }
+
+    /// Kills and removes sessions bound to one project scope or rooted under it.
+    pub fn remove_for_project(&self, scope_id: &str, root: &Path) -> usize {
+        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let removed: Vec<Arc<Session>> = {
+            let mut sessions = self.lock();
+            let ids: Vec<String> = sessions
+                .iter()
+                .filter(|(_, session)| {
+                    session.scope_id.as_deref() == Some(scope_id)
+                        || session.cwd().is_some_and(|cwd| {
+                            cwd == canonical.as_path() || cwd.starts_with(&canonical)
+                        })
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| sessions.remove(&id))
+                .collect()
+        };
+        let count = removed.len();
+        kill_all(removed);
+        count
+    }
+
+    /// Kills every owned session and clears the registry on shutdown.
+    pub fn shutdown_all(&self) -> usize {
+        let removed: Vec<Arc<Session>> = {
+            let mut sessions = self.lock();
+            sessions.drain().map(|(_, session)| session).collect()
+        };
+        let count = removed.len();
+        kill_all(removed);
+        count
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Session>>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Longest-lived exited session by creation order, the first eviction candidate.
+fn oldest_exited_id(sessions: &HashMap<String, Arc<Session>>) -> Option<String> {
+    sessions
+        .iter()
+        .filter(|(_, session)| session.is_done())
+        .min_by_key(|(_, session)| session.started())
+        .map(|(id, _)| id.clone())
+}
+
+/// Kills removed sessions outside the registry lock.
+fn kill_all(sessions: Vec<Arc<Session>>) {
+    for session in sessions {
+        session.kill();
+    }
+}
+
+/// Background sweeper that reaps expired exited sessions without a request.
+fn spawn_reaper(sessions: Weak<Mutex<HashMap<String, Arc<Session>>>>, policy: LifecyclePolicy) {
+    let _ = std::thread::Builder::new()
+        .name("fnscope-terminal-reaper".to_owned())
+        .spawn(move || loop {
+            std::thread::sleep(policy.sweep_interval);
+            let Some(sessions) = sessions.upgrade() else {
+                break;
+            };
+            let mut removed = Vec::new();
+            {
+                let mut map = sessions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                prune_expired_locked(&mut map, Instant::now(), &policy, &mut removed);
+            }
+            kill_all(removed);
+        });
 }
 
 /// The lifecycle state of a session as text for tests and previews.
@@ -123,155 +259,5 @@ pub fn owner_label(owner: Owner) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    fn command_request(command: &str) -> CreateRequest {
-        CreateRequest {
-            owner: "agent".to_owned(),
-            title: None,
-            command: Some(command.to_owned()),
-            cwd: None,
-            scope_id: None,
-            rows: Some(24),
-            cols: Some(80),
-        }
-    }
-
-    fn user_request() -> CreateRequest {
-        CreateRequest {
-            owner: "user".to_owned(),
-            title: None,
-            command: None,
-            cwd: None,
-            scope_id: None,
-            rows: Some(24),
-            cols: Some(80),
-        }
-    }
-
-    fn wait_until_done(session: &Arc<Session>) -> bool {
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) {
-            if session.is_done() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        false
-    }
-
-    #[test]
-    fn a_command_session_exits_with_a_clean_digest() {
-        let registry = SessionRegistry::new();
-        let view = registry
-            .create(command_request("printf terminal-ok"))
-            .expect("create");
-        assert_eq!(owner_label(view.owner), "agent");
-        let session = registry.get(&view.id).expect("session");
-        assert!(wait_until_done(&session), "command did not finish");
-        let code = session.exit_code().expect("exit code");
-        let digest = session.digest("printf terminal-ok", code, session.elapsed_ms());
-        assert!(digest.contains("terminal-ok"), "digest: {digest}");
-        assert!(!digest.contains('\u{1b}'), "digest contains an escape");
-        assert!(digest.starts_with("printf terminal-ok \u{b7} exit 0"));
-        assert!(registry.remove(&view.id));
-        assert!(registry.get(&view.id).is_none());
-    }
-
-    #[test]
-    fn a_user_shell_accepts_input_and_returns_a_tail() {
-        let registry = SessionRegistry::new();
-        let view = registry.create(user_request()).expect("create");
-        let session = registry.get(&view.id).expect("session");
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(5) {
-            let tail = session.tail(25);
-            if tail.contains('$') || tail.contains('#') || tail.contains('>') {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        // The typed text keeps `$((1+1))`; only an executed shell can print
-        // `shell-2-ok`, so this asserts command output rather than echo.
-        session.write("echo shell-$((1+1))-ok\r").expect("write");
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) {
-            if session.tail(25).contains("shell-2-ok") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        let tail = session.tail(25);
-        assert!(
-            tail.contains("shell-2-ok"),
-            "tail: {tail:?} status: {:?} exit: {:?}",
-            session.status(),
-            session.exit_code()
-        );
-        registry.remove(&view.id);
-    }
-
-    #[test]
-    fn a_command_session_accepts_input() {
-        // `cat` is a Unix stdin echo; PowerShell's `cat` alias is not. Read one
-        // line explicitly on Windows so the assertion is about command input,
-        // not about which executable named `cat` happens to be on PATH.
-        let command = if cfg!(windows) {
-            "$line = [Console]::In.ReadLine(); Write-Output $line"
-        } else {
-            "cat"
-        };
-        let registry = SessionRegistry::new();
-        let view = registry.create(command_request(command)).expect("create");
-        let session = registry.get(&view.id).expect("session");
-        std::thread::sleep(Duration::from_millis(300));
-        session.write("hello-input\r").expect("write");
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) {
-            if session.tail(25).contains("hello-input") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        let tail = session.tail(25);
-        assert!(tail.contains("hello-input"), "tail: {tail:?}");
-        registry.remove(&view.id);
-    }
-
-    #[test]
-    fn list_is_oldest_first_and_resize_is_accepted() {
-        let registry = SessionRegistry::new();
-        let first = registry.create(user_request()).expect("first");
-        let second = registry.create(user_request()).expect("second");
-        let sessions = registry.list();
-        assert_eq!(
-            sessions.first().map(|view| view.id.as_str()),
-            Some(first.id.as_str())
-        );
-        assert!(sessions.iter().any(|view| view.id == second.id));
-        let session = registry.get(&second.id).expect("second session");
-        session.resize(40, 100).expect("resize");
-        registry.remove(&first.id);
-        registry.remove(&second.id);
-    }
-
-    #[test]
-    fn status_and_owner_labels_are_stable() {
-        assert_eq!(status_label(SessionStatus::AwaitingInput), "awaiting_input");
-        assert_eq!(owner_label(Owner::Agent), "agent");
-    }
-
-    #[test]
-    fn awaiting_input_keeps_its_explicit_wire_name() {
-        assert_eq!(
-            serde_json::to_string(&SessionStatus::AwaitingInput).expect("serialize"),
-            "\"awaiting_input\""
-        );
-        assert_eq!(
-            serde_json::to_string(&SessionStatus::Running).expect("serialize"),
-            "\"running\""
-        );
-    }
-}
+#[path = "registry_tests.rs"]
+mod tests;

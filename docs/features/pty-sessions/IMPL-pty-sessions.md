@@ -31,6 +31,9 @@
 3. Input writes raw bytes to the master writer; resize updates the master.
 4. Exit marks `exited`, records the code, broadcasts status and signals `done`.
 5. Delete kills the process group (Unix) or the child (Windows), then removes the session.
+6. Issue #182 lifecycle follow-up adds owner TTL cleanup, oldest-exited eviction at the 32 cap,
+   process-tree teardown on shutdown/project removal and `terminal.close`; see
+   `docs/features/terminal-lifecycle/` and contract §75.
 
 ## Decisions
 
